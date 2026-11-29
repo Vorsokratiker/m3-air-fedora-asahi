@@ -1,4 +1,4 @@
-# Fedora Asahi on the 16 GB MacBook Air M3: GPU, camera and video decoding
+# Fedora Asahi on the 16 GB MacBook Air M3: GPU, camera, video decoding and external display
 
 > [!WARNING]
 > **Experimental, tested on one laptop.** This runs an early research GPU
@@ -11,7 +11,9 @@ This repository adds what it takes to run the
 **16 GB** MacBook Air 13" M3 (J613) under **Fedora Asahi Remix** with the
 normal **KDE Plasma (KWin Wayland)** desktop. Upstream was built for the 24 GB
 model on Arch Linux with Hyprland. It also gets the **camera** working (a
-driver fix for a known Asahi bug) and turns on **hardware video decoding**.
+driver fix for a known Asahi bug), turns on **hardware video decoding**, and
+ports upstream's optional **external display** (front USB-C port) to Fedora,
+which also brings back the **screen brightness keys**.
 
 What it adds on top of upstream:
 
@@ -25,7 +27,12 @@ What it adds on top of upstream:
 | [scripts/install-plasma-session.sh](scripts/install-plasma-session.sh) | Loads the driver at boot and runs your Plasma session on the GPU, while the login screen stays on the CPU. |
 | [scripts/g15-test-16gb.sh](scripts/g15-test-16gb.sh) | An optional step-by-step driver load on the text console, for the first test. |
 | [patches/0002-isp-j613-camera-firmware-14.7.patch](patches/0002-isp-j613-camera-firmware-14.7.patch) | The camera was found but never delivered a picture ([AsahiLinux/linux#630](https://github.com/AsahiLinux/linux/issues/630)), on Fedora's kernel too. Two fixes from [omacom/linux-aurora](https://github.com/omacom/linux-aurora/pull/203): the M3's PMU address had an extra zero, and the device tree's temporal filter 1 yields no frames with firmware 14.7. |
-| [scripts/install-camera-fix.sh](scripts/install-camera-fix.sh) | Puts the fixed camera module into a G15 kernel you already installed. |
+| [patches/kernel-config-usb4.patch](patches/kernel-config-usb4.patch) | Builds the USB4/Thunderbolt and CIO reset drivers as modules, as Fedora's kernel does. Without them the USB-C port controllers wait forever for their `cio` supplier, so a monitor is never detected. |
+| [patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch](patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch) | The M3's USB-C PHY only has a known HBR2 DisplayPort setup, but the display driver offered HBR3. With an HBR3-capable hub the link failed ("only HBR2 link setup is known (asked 3)"). |
+| [scripts/install-module-fixes.sh](scripts/install-module-fixes.sh) | Puts the rebuilt camera, display and USB4 modules into a G15 kernel you already installed. |
+| [scripts/build-m1n1-display.sh](scripts/build-m1n1-display.sh) | Builds Fedora's own m1n1 plus upstream's display patch in a throwaway container, with Fedora's spec and flags. |
+| [scripts/backup-boot.sh](scripts/backup-boot.sh), [docs/RECOVERY.md](docs/RECOVERY.md) | Backs up the boot loader, including a copy that macOS or Recovery can restore without Linux, and the steps to do that. |
+| [scripts/install-display.sh](scripts/install-display.sh) | The Fedora version of upstream's display installer (which targets Arch's mkinitcpio): the m1n1 and device trees via Fedora's `update-m1n1`, the startup service, and per-entry kernel options. |
 
 ## Status
 
@@ -35,15 +42,23 @@ Fedora Asahi Remix 45, Plasma 6.8:
 - The driver loads with `crashed=0` and KWin composites on the GPU. KWin's
   support information reports `OpenGL ES 3.0 Mesa 26.3.0-devel`, renderer
   `Apple M3 (G15G C0)`. plasmashell renders on the GPU too.
-- The picture goes to the panel through `simpledrm`, the basic boot
-  framebuffer, because the Apple display driver from upstream's `display/`
-  isn't used. KWin copies each frame from the GPU to it.
+- Without the display setup (step 12), the picture goes to the panel
+  through `simpledrm`, the basic boot framebuffer, and KWin copies each frame
+  from the GPU to it. There is no brightness control then.
 - `es2gears_wayland` runs at about 50 FPS.
 - **Camera:** works in Kamoso with the camera patch. The kernel log says
   `using temporal filter 0 on J613/J615 firmware 14.7`.
 - **Video decoding:** the hardware decoder works once the `avd-fw` package is
   installed. H.264, VP9 and AV1 decode bit-exactly against software, at about
   400–600 frames per second for 1080p. HEVC wasn't tested.
+- **External display and brightness** (step 12): an Anker USB-C hub with
+  HDMI in the front USB-C port drives a monitor at 2560x1440. The internal
+  panel runs on the Apple display driver and the brightness keys work
+  (`apple-panel-bl`). Tested with the session on the CPU renderer
+  (`~/.config/g15-plasma-cpu`). The GPU session on the Apple display driver
+  needs the generator's plain-buffer settings and is **not tested yet**.
+  Only one USB-C plug orientation works for the display; in the other one the
+  hub's USB devices come up but no picture.
 - **Known problems:** the G15 Mesa silently skips drawing it doesn't support,
   so some KWin effects may come out blank. Shutting down has hung once, after
   the system log had already stopped.
@@ -80,6 +95,7 @@ git clone https://github.com/vartia-ai/m3_gpu.git m3_gpu
 git -C m3_gpu checkout 232d2d8          # the upstream revision this was tested with
 git clone https://github.com/Vorsokratiker/m3-air-fedora-asahi.git
 git -C m3_gpu apply ../m3-air-fedora-asahi/patches/kernel-config-fedora-selinux.patch
+git -C m3_gpu apply ../m3-air-fedora-asahi/patches/kernel-config-usb4.patch
 ```
 
 ### 2. Build container
@@ -95,17 +111,19 @@ podman run -d --name g15-compiler -v "$HOME/g15:$HOME/g15:z" g15-builder
 podman exec g15-compiler bash -c "PATH=\$RUST_1981:\$PATH $HOME/g15/m3_gpu/kernel/build.sh $HOME/g15/kernel"
 ```
 
-### 4. Apply the 16 GB and camera fixes and rebuild the modules
+### 4. Apply the 16 GB, camera and display fixes and rebuild the modules
 
 Upstream's `build.sh` checks that the source matches what was tested, so the
-patches go in after the first build. Only `g15_dt_overlay.ko` and the camera
-module `apple-isp.ko` change.
+patches go in after the first build. Only `g15_dt_overlay.ko`, the camera
+module `apple-isp.ko` and the display module `appledrm.ko` change. The device
+trees are built too; the external display (step 12) needs them.
 
 ```sh
 git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0001-g15-overlay-16gb-uat-regions.patch
 git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0002-isp-j613-camera-firmware-14.7.patch
+git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch
 podman exec g15-compiler bash -c "PATH=\$RUST_1981:\$PATH make -C $HOME/g15/kernel/linux \
-    O=$HOME/g15/kernel/build LOCALVERSION= -j\$(nproc) modules"
+    O=$HOME/g15/kernel/build LOCALVERSION= -j\$(nproc) modules dtbs"
 podman exec g15-compiler bash -c "make -C $HOME/g15/kernel/linux O=$HOME/g15/kernel/build \
     LOCALVERSION= INSTALL_MOD_PATH=$HOME/g15/module-stage modules_install"
 ```
@@ -184,19 +202,8 @@ journalctl -k -b | grep -iE 'temporal filter 0|isp.*timed out'
 You want `using temporal filter 0 on J613/J615 firmware 14.7` and no
 `timed out` lines.
 
-**If you installed the G15 kernel before this fix**, apply patch 0002 as in
-step 4, rebuild only the camera module and install it:
-
-```sh
-git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0002-isp-j613-camera-firmware-14.7.patch
-podman start g15-compiler
-podman exec g15-compiler bash -c "make -C $HOME/g15/kernel/linux O=$HOME/g15/kernel/build \
-    LOCALVERSION= M=drivers/media/platform/apple/isp modules"
-sudo ~/g15/m3-air-fedora-asahi/scripts/install-camera-fix.sh ~/g15/kernel
-```
-
-Reboot into the GPU-Test entry. `install-camera-fix.sh --undo` restores the
-original module.
+**If you installed the G15 kernel before this fix**, see
+[Updating an existing install](#updating-an-existing-install).
 
 Fedora's own kernel still has the bug (checked with
 `7.2.12-402.asahi.fc45`), so the camera only works on the patched kernel until
@@ -232,10 +239,103 @@ FFmpeg-based programs (mpv, VLC, Firefox, Chromium) still decode in software:
 Fedora packages neither FFmpeg's V4L2 request support nor the VA-API bridge
 `libva-v4l2-request`.
 
+### 12. External display and brightness (optional, changes the boot loader)
+
+The front USB-C port (the one nearer to you) can drive a monitor, through a
+USB-C to HDMI adapter or a hub with HDMI. This is upstream's
+[display/](https://github.com/vartia-ai/m3_gpu/blob/main/display/README.md)
+feature, ported to Fedora. It also moves the internal panel to the Apple
+display driver, which is what makes the **brightness keys** work.
+
+> [!CAUTION]
+> This replaces **m1n1**, the boot stage every Linux entry shares, and both
+> kernels then boot with the G15 device trees. If m1n1 breaks, no Linux entry
+> starts and you restore it from macOS or Recovery
+> ([docs/RECOVERY.md](docs/RECOVERY.md)). Read that page first and check that
+> holding the power button at startup shows "Options".
+
+Why each part is needed:
+
+- m1n1 must reserve the external display controller's firmware memory before
+  Linux starts. It only does that if its device tree has that controller, and
+  Fedora's device trees have no display controllers at all, so the G15
+  kernel's device trees go into the boot image.
+- Fedora's entries get `module_blacklist=appledrm`, so Fedora's kernel stays
+  on the boot framebuffer as before, now with the G15 device trees.
+- The G15 entry gets `modprobe.blacklist=sn201202x`: the USB-C controller
+  driver may only load after the display route exists. Fedora's kernel also
+  has this driver, so it can't be blacklisted system-wide.
+
+Steps (the kernel from steps 3–6 must include `kernel-config-usb4.patch` and
+patch 0003, and `make dtbs` must have run):
+
+```sh
+sudo ~/g15/m3-air-fedora-asahi/scripts/backup-boot.sh
+~/g15/m3-air-fedora-asahi/scripts/build-m1n1-display.sh ~/g15/m3_gpu ~/g15/m1n1-display
+sudo ~/g15/m3-air-fedora-asahi/scripts/install-display.sh ~/g15/m1n1-display/m1n1.bin ~/g15/kernel ~/g15/m3_gpu
+```
+
+`install-plasma-session.sh` (step 8) installs the session generator. If you
+set up the session before updating this repository, run it again with the
+same Mesa path (`sudo ~/g15/m3-air-fedora-asahi/scripts/install-plasma-session.sh ~/g15/mesa`),
+so the generator has the settings for the Apple display driver. On the **first** boot, log in with the CPU renderer
+in case the GPU session stays black:
+
+```sh
+touch ~/.config/g15-plasma-cpu
+```
+
+Connect the monitor or hub to the front port, boot the GPU-Test entry, and
+check:
+
+```sh
+sudo /usr/local/libexec/j613-display-check-reservations   # PASS: all four ... reserved
+systemctl status j613-display.service                     # External display controller ready
+cat /sys/class/drm/card*-DP-1/status                      # connected
+ls /sys/class/backlight                                   # apple-panel-bl
+```
+
+If the monitor stays dark, flip the USB-C plug: the M3 PHY code only knows
+one orientation. Then try the GPU session: `rm ~/.config/g15-plasma-cpu`, log
+out and in. If it stays black, press Ctrl+Alt+F3, log in, `touch
+~/.config/g15-plasma-cpu` and `reboot`.
+
+Upstream's limits apply: front port only, no Thunderbolt docks, HBR2 (enough
+for 2560x1440 at 60 Hz or 4K at 30 Hz), and a harmless `atcphy_mux_set`
+warning when replugging. Hubs that use DisplayLink or MST won't work.
+
+**Undo:** `sudo ~/g15/m3-air-fedora-asahi/scripts/install-display.sh --undo`
+restores the m1n1 settings, rebuilds `boot.bin` from them and removes the
+service and the kernel options.
+
+## Updating an existing install
+
+If your G15 kernel was installed before the camera, display or USB4 fixes,
+add them to the existing build and install only the changed modules:
+
+```sh
+cd ~/g15/kernel/linux
+git apply ~/g15/m3-air-fedora-asahi/patches/0002-isp-j613-camera-firmware-14.7.patch
+git apply ~/g15/m3-air-fedora-asahi/patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch
+scripts/config --file ../build/.config -m USB4 -m USB4_APPLE_SOC -m RESET_APPLE_CIO
+podman start g15-compiler
+podman exec g15-compiler bash -c "PATH=\$RUST_1981:\$PATH make -C $HOME/g15/kernel/linux \
+    O=$HOME/g15/kernel/build LOCALVERSION= olddefconfig"
+podman exec g15-compiler bash -c "PATH=\$RUST_1981:\$PATH make -C $HOME/g15/kernel/linux \
+    O=$HOME/g15/kernel/build LOCALVERSION= -j\$(nproc) modules dtbs"
+sudo ~/g15/m3-air-fedora-asahi/scripts/install-module-fixes.sh ~/g15/kernel
+```
+
+Always build with `PATH=$RUST_1981:$PATH`: without it, `olddefconfig` records
+the container's newer rustc in `.config`, and the Rust modules (the GPU
+driver) are rebuilt with a compiler the installed kernel wasn't built with.
+`install-module-fixes.sh --undo` restores the original modules.
+
 ## When something goes wrong
 
-The normal Fedora entry is never changed, so you can always boot it and read
-the failed boot's logs from there:
+The normal Fedora entry keeps working (with the display setup it only gets
+`module_blacklist=appledrm`), so you can boot it and read the failed boot's
+logs from there:
 
 ```sh
 journalctl --user -b -1 -u plasma-kwin_wayland     # your session's KWin
@@ -252,6 +352,12 @@ journalctl -b -1 _UID=$(id -u plasmalogin)         # the login screen
 | The desktop freezes | Probably a GPU hang. Only a reboot helps. |
 | The camera app stays black; the kernel log shows `IO: timed out ... OPCODE 0x0101` | The camera fix isn't loaded (step 10). After a failed attempt the camera stays stuck until you reboot. |
 | `Direct firmware load for apple/avd-fw-v4-t0.bin failed` | The decoder firmware is missing: `sudo dnf install avd-fw` (step 11). |
+| No Linux entry starts after `install-display.sh` | Restore m1n1 from macOS or Recovery: [docs/RECOVERY.md](docs/RECOVERY.md). |
+| Black desktop after login, login screen fine (display setup) | KWin used scanout buffers the G15 Mesa can't render into. Ctrl+Alt+F3, `touch ~/.config/g15-plasma-cpu`, reboot; make sure the generator has the `KWIN_DRM_USE_MODIFIERS=0` block (step 12). |
+| Monitor stays dark, `card*-DP-1` says `disconnected`, `spmi 1-0a: deferred probe pending` | The USB4/CIO modules are missing: `kernel-config-usb4.patch`, then `install-module-fixes.sh`. |
+| `t8122: only HBR2 link setup is known (asked 3)` | Patch 0003 isn't in `appledrm.ko`. |
+| Monitor dark, no link messages after `dcp_dptx_connect` | Flip the USB-C plug (only one orientation works). |
+| No brightness control, `/sys/class/backlight` empty | The panel is on the boot framebuffer; brightness needs the display setup (step 12). |
 
 **Use the CPU renderer for a while:** run `touch ~/.config/g15-plasma-cpu`
 and log in again. Remove the file to go back to the GPU.
@@ -271,7 +377,10 @@ the `*7.2.2-display-driver-g15.conf` entry in `/boot/loader/entries`.
 The G15 kernel driver, the Mesa patch, `files/g15-load` and
 `files/modprobe-g15.conf` come from
 [vartia-ai/m3_gpu](https://github.com/vartia-ai/m3_gpu) (MIT, see
-[NOTICE](NOTICE)). The camera patch is based on work in
+[NOTICE](NOTICE)). The display setup uses upstream's `display/` files
+(`m1n1.patch`, `start`, `check-reservations.py`, `j613-display.service`) from
+your m3_gpu checkout. The camera patch is based on work in
 [omacom/linux-aurora](https://github.com/omacom/linux-aurora) (#134, #199,
-#203) and, like the kernel file it changes, is GPL-2.0. Everything else here is
-MIT licensed, see [LICENSE](LICENSE).
+#203) and, like the kernel file it changes, is GPL-2.0. Patch 0003 is
+GPL-2.0 OR MIT, like `dptxep.c`. Everything else here is MIT licensed, see
+[LICENSE](LICENSE).

@@ -1,0 +1,35 @@
+diff --git a/kernel/config b/kernel/config
+index 8c517a0..a2ce4bd 100755
+--- a/kernel/config
++++ b/kernel/config
+@@ -3153,6 +3153,7 @@ CONFIG_IEEE802154_ATUSB=m
+ # end of Wireless WAN
+ 
+ # CONFIG_VMXNET3 is not set
++# CONFIG_USB4_NET is not set
+ # CONFIG_NETDEVSIM is not set
+ CONFIG_NET_FAILOVER=m
+ 
+@@ -8015,7 +8016,7 @@ CONFIG_APPLE_AIC=y
+ 
+ # CONFIG_IPACK_BUS is not set
+ CONFIG_RESET_CONTROLLER=y
+-# CONFIG_RESET_APPLE_CIO is not set
++CONFIG_RESET_APPLE_CIO=m
+ # CONFIG_RESET_GPIO is not set
+ # CONFIG_RESET_SIMPLE is not set
+ # CONFIG_RESET_TI_SYSCON is not set
+@@ -8080,7 +8081,12 @@ CONFIG_APPLE_M1_CPU_PMU=y
+ # end of Performance monitor support
+ 
+ CONFIG_RAS=y
+-# CONFIG_USB4 is not set
++CONFIG_USB4=m
++CONFIG_USB4_CONFIGFS=m
++# CONFIG_USB4_DEBUGFS_WRITE is not set
++# CONFIG_USB4_DMA_TEST is not set
++# CONFIG_USB4_STREAM is not set
++CONFIG_USB4_APPLE_SOC=m
+ 
+ #
+ # Android

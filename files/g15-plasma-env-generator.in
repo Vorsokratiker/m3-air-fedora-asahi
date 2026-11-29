@@ -57,3 +57,12 @@ for card in /sys/class/drm/card[0-9]*; do
 done
 devs=${apple:-$other}
 [ -z "$devs" ] || echo "KWIN_DRM_DEVICES=$devs"
+# On the Apple display driver KWin otherwise picks tiled/compressed or 10-bit
+# scanout buffers, which the G15 Mesa refuses to render into (black screen
+# after login, "agx_g15_render_target_supported" in the log). Ask for plain
+# 8-bit buffers without modifiers, and log the reason if a target is refused.
+if [ -n "$apple" ]; then
+    echo KWIN_DRM_USE_MODIFIERS=0
+    echo KWIN_DRM_PREFER_COLOR_DEPTH=24
+    echo AGX_G15_TRACE_TARGET=1
+fi

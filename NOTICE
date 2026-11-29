@@ -3,6 +3,15 @@ patches/0002-isp-j613-camera-firmware-14.7.patch changes the Linux kernel
 like that file. Its fixes follow omacom/linux-aurora pull requests #134,
 #199 and #203 (https://github.com/omacom/linux-aurora).
 
+patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch changes
+drivers/gpu/drm/apple/dptxep.c and is licensed GPL-2.0-only OR MIT, like
+that file.
+
+scripts/build-m1n1-display.sh and scripts/install-display.sh use, without
+copying them here, display/m1n1.patch, display/start,
+display/check-reservations.py and display/j613-display.service from the
+user's m3_gpu checkout (MIT, license below).
+
 files/g15-load and files/modprobe-g15.conf are copied unchanged from
 https://github.com/vartia-ai/m3_gpu (revision 232d2d8), and
 patches/kernel-config-fedora-selinux.patch modifies its kernel/config. That

@@ -1,0 +1,44 @@
+From: Vorsokratiker <47345848+Vorsokratiker@users.noreply.github.com>
+Subject: [PATCH] drm: apple: dptx: offer at most HBR2 on t8122 (M3)
+
+The t8122 ATC PHY only has a known HBR2 DisplayPort setup sequence
+(atcphy_dp_configure_t8122). dptxport_call_get_max_link_rate always offered
+HBR3, so with an HBR3-capable sink (here an Anker USB-C hub with an HDMI
+port) DCP trained at HBR3 and the link setup failed:
+
+  phy-apple-atc b03000000.phy: t8122: only HBR2 link setup is known (asked 3)
+
+Offer HBR2 as the maximum on t8122. Tested on a J613 with the hub at
+2560x1440.
+
+SPDX-License-Identifier: GPL-2.0-only OR MIT (same as the file it changes)
+---
+diff --git a/drivers/gpu/drm/apple/dptxep.c b/drivers/gpu/drm/apple/dptxep.c
+index 1ea00602d..a26bfe8f7 100644
+--- a/drivers/gpu/drm/apple/dptxep.c
++++ b/drivers/gpu/drm/apple/dptxep.c
+@@ -5,6 +5,7 @@
+ #include <linux/completion.h>
+ #include <linux/phy/phy.h>
+ #include <linux/delay.h>
++#include <linux/of.h>
+ 
+ #include "afk.h"
+ #include "dcp.h"
+@@ -240,7 +241,15 @@ static int dptxport_call_get_max_link_rate(struct apple_epic_service *service,
+ 		return -EINVAL;
+ 
+ 	reply->retcode = cpu_to_le32(0);
+-	reply->link_rate = cpu_to_le32(LINK_RATE_HBR3);
++	/*
++	 * The t8122 (M3) ATC PHY only has a known HBR2 setup sequence
++	 * (atcphy_dp_configure_t8122); offering HBR3 makes DCP train at HBR3
++	 * with HBR3-capable sinks and the link setup then fails.
++	 */
++	if (of_machine_is_compatible("apple,t8122"))
++		reply->link_rate = cpu_to_le32(LINK_RATE_HBR2);
++	else
++		reply->link_rate = cpu_to_le32(LINK_RATE_HBR3);
+ 
+ 	return 0;
+ }
