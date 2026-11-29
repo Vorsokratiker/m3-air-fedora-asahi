@@ -1,0 +1,59 @@
+#!/bin/bash
+# systemd user environment generator, installed by
+# scripts/install-plasma-session.sh as
+#   /etc/systemd/user-environment-generators/70-g15-plasma
+# On the G15 kernel, puts the Plasma session of normal users (uid >= 1000) on
+# the G15 Mesa: KWin, plasmashell and every app started from the session.
+# The plasmalogin greeter (a system user) is left alone; it stays on the CPU
+# renderer through its own drop-in (files/g15-greeter.conf).
+# On any other kernel this prints nothing.
+#
+# Kill switch: touch ~/.config/g15-plasma-cpu  -> session uses the CPU renderer.
+case "$(uname -r)" in *-display-driver-g15) ;; *) exit 0 ;; esac
+[ "$(id -u)" -ge 1000 ] || exit 0
+[ ! -e "$HOME/.cache/m3gpu-harness-boot" ] || exit 0
+
+G15_MESA=@G15_MESA@
+
+cpu() {
+    echo MESA_LOADER_DRIVER_OVERRIDE=kms_swrast
+    echo LIBGL_ALWAYS_SOFTWARE=1
+    echo KWIN_FORCE_SW_CURSOR=1
+    exit 0
+}
+[ ! -e "$HOME/.config/g15-plasma-cpu" ] || cpu
+grep -q '^asahi ' /proc/modules || cpu
+[ -r "$G15_MESA/50_g15_mesa.json" ] || cpu
+
+# KWin has cap_sys_nice, so glibc ignores LD_LIBRARY_PATH for it; the G15 Mesa
+# libraries carry a RUNPATH instead (scripts/fix-mesa-runpath.sh). The variable
+# still helps every other process pick the G15 libgbm/libEGL_mesa.
+echo "LD_LIBRARY_PATH=$G15_MESA/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+echo "GBM_BACKENDS_PATH=$G15_MESA/lib/gbm"
+echo "__EGL_VENDOR_LIBRARY_FILENAMES=$G15_MESA/50_g15_mesa.json"
+echo ASAHI_G15_GRAPHICS=1
+# The G15 Mesa offers GLES 3.0 but desktop GL only at 2.1: run KWin on GLES.
+echo KWIN_COMPOSE=O2ES
+# simpledrm has no cursor plane; the hardware cursor path left trails.
+echo KWIN_FORCE_SW_CURSOR=1
+# The G15 Mesa cannot render to 10-bit (B10G10R10A2) buffers and silently skips
+# those draws; apps that pick the deepest EGL config (es2gears) drew nothing.
+echo allow_rgb10_configs=false
+# GTK4: no Vulkan on G15 and its GL renderer draws blank windows; use cairo.
+echo GSK_RENDERER=cairo
+# Scan out only on display devices, never on the GPU's own node (it has no
+# screen). Prefer the Apple display controllers (j613 display driver); without
+# them the panel is the boot framebuffer (simpledrm). KWin still renders on
+# the GPU render node. Card numbers change with the GPU and external display.
+apple= other=
+for card in /sys/class/drm/card[0-9]*; do
+    case "$card" in *-*) continue ;; esac
+    drv=$(basename "$(readlink -f "$card/device/driver")")
+    case "$drv" in
+        asahi) ;;
+        apple-drm) apple="${apple:+$apple:}/dev/dri/${card##*/}" ;;
+        *) other="${other:+$other:}/dev/dri/${card##*/}" ;;
+    esac
+done
+devs=${apple:-$other}
+[ -z "$devs" ] || echo "KWIN_DRM_DEVICES=$devs"

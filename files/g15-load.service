@@ -1,0 +1,14 @@
+[Unit]
+Description=Load the G15 GPU driver for the Fedora graphical test
+ConditionKernelVersion=7.2.2-display-driver-g15
+After=local-fs.target sys-kernel-debug.mount systemd-udev-trigger.service j613-display.service
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/g15-load
+RemainAfterExit=yes
+TimeoutStartSec=60
+
+[Install]
+WantedBy=graphical.target
