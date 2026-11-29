@@ -296,8 +296,9 @@ ls /sys/class/backlight                                   # apple-panel-bl
 ```
 
 If the monitor stays dark, flip the USB-C plug: the M3 PHY code only knows
-one orientation. Then try the GPU session: `rm ~/.config/g15-plasma-cpu`, log
-out and in. If it stays black, press Ctrl+Alt+F3, log in, `touch
+one orientation. Then try the GPU session: `rm ~/.config/g15-plasma-cpu` and
+**reboot** (logging out is not enough: the user services keep the CPU
+renderer's variables, and KWin then can't open any GPU device). If it stays black, press Ctrl+Alt+F3, log in, `touch
 ~/.config/g15-plasma-cpu` and `reboot`.
 
 Upstream's limits apply: front port only, no Thunderbolt docks, HBR2 (enough
@@ -360,7 +361,9 @@ journalctl -b -1 _UID=$(id -u plasmalogin)         # the login screen
 | No brightness control, `/sys/class/backlight` empty | The panel is on the boot framebuffer; brightness needs the display setup (step 12). |
 
 **Use the CPU renderer for a while:** run `touch ~/.config/g15-plasma-cpu`
-and log in again. Remove the file to go back to the GPU.
+and reboot. Remove the file and reboot to go back to the GPU. Logging out and
+in is not enough: the user services keep the old variables, and a GPU session
+then fails with "Failed to create gbm device" for every device.
 
 **Undo the GPU session:**
 
