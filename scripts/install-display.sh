@@ -22,6 +22,8 @@
 #     Fedora's entries get module_blacklist=appledrm, so they stay on the boot
 #     framebuffer as before (the G15 device trees enable the display
 #     controller, which Fedora's kernel was never tested with).
+#     The G15 entry also gets appledrm.no_10bit_formats=1 (patch 0004): the
+#     G15 Mesa can't render into the 10-bit buffers KWin would pick.
 set -euo pipefail
 G15=7.2.2-display-driver-g15
 G15_IMAGE=/boot/g15/Image
@@ -42,7 +44,8 @@ if [[ ${1:-} == --undo ]]; then
           /usr/local/libexec/j613-display-check-reservations
     rm -rf /var/lib/j613-display
     systemctl daemon-reload
-    [[ -e $G15_IMAGE ]] && grubby --update-kernel="$G15_IMAGE" --remove-args='modprobe.blacklist=sn201202x'
+    [[ -e $G15_IMAGE ]] && grubby --update-kernel="$G15_IMAGE" \
+        --remove-args='modprobe.blacklist=sn201202x appledrm.no_10bit_formats=1'
     for k in $(stock_kernels); do grubby --update-kernel="$k" --remove-args='module_blacklist=appledrm'; done
     if [[ -e $CONF_BAK ]]; then
         cp -p "$CONF_BAK" "$CONF"
@@ -77,6 +80,9 @@ for m in $MODULES; do
     modinfo -k "$G15" "$m" >/dev/null 2>&1 \
         || { echo "module $m missing in $G15 (see README: kernel-config-usb4.patch, install-module-fixes.sh)" >&2; exit 1; }
 done
+
+modinfo -k "$G15" -F parm appledrm | grep -q '^no_10bit_formats:' \
+    || { echo 'appledrm lacks no_10bit_formats: apply patch 0004 and install-module-fixes.sh' >&2; exit 1; }
 
 # --- 1. m1n1 + device trees ---
 install -d -m 0755 "$LIB/dtb/apple"
@@ -113,7 +119,7 @@ systemctl daemon-reload
 systemctl enable j613-display.service
 
 # --- 3. kernel command lines ---
-grubby --update-kernel="$G15_IMAGE" --args='modprobe.blacklist=sn201202x'
+grubby --update-kernel="$G15_IMAGE" --args='modprobe.blacklist=sn201202x appledrm.no_10bit_formats=1'
 for k in $(stock_kernels); do grubby --update-kernel="$k" --args='module_blacklist=appledrm'; done
 echo
 grubby --info=ALL | grep -E '^(kernel|args)='

@@ -51,6 +51,12 @@ sudo ~/g15/m3-air-fedora-asahi/scripts/install-display.sh --undo
 
 ## If only the desktop stays black
 
-That is not a boot problem and needs no Recovery: press **Ctrl+Alt+F3**, log
-in, run `touch ~/.config/g15-plasma-cpu` and `reboot`. The session then
-renders on the CPU.
+That is not a boot problem and needs no Recovery. Ctrl+Alt+F3 does not bring
+up a text console on the Apple display driver, so:
+
+- Hold the power button until the Mac turns off and start it again. If you
+  tried the GPU with `~/.config/g15-plasma-gpu-once`, this boot is back on the
+  CPU renderer by itself.
+- If you had made the GPU permanent (`~/.config/g15-plasma-gpu`), pick
+  Fedora's normal entry in the boot menu instead, remove that file there, and
+  reboot into the GPU-Test entry.

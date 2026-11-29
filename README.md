@@ -29,6 +29,7 @@ What it adds on top of upstream:
 | [patches/0002-isp-j613-camera-firmware-14.7.patch](patches/0002-isp-j613-camera-firmware-14.7.patch) | The camera was found but never delivered a picture ([AsahiLinux/linux#630](https://github.com/AsahiLinux/linux/issues/630)), on Fedora's kernel too. Two fixes from [omacom/linux-aurora](https://github.com/omacom/linux-aurora/pull/203): the M3's PMU address had an extra zero, and the device tree's temporal filter 1 yields no frames with firmware 14.7. |
 | [patches/kernel-config-usb4.patch](patches/kernel-config-usb4.patch) | Builds the USB4/Thunderbolt and CIO reset drivers as modules, as Fedora's kernel does. Without them the USB-C port controllers wait forever for their `cio` supplier, so a monitor is never detected. |
 | [patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch](patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch) | The M3's USB-C PHY only has a known HBR2 DisplayPort setup, but the display driver offered HBR3. With an HBR3-capable hub the link failed ("only HBR2 link setup is known (asked 3)"). |
+| [patches/0004-drm-apple-no-10bit-formats-option.patch](patches/0004-drm-apple-no-10bit-formats-option.patch) | Adds `appledrm.no_10bit_formats`. On the Apple display driver KWin picked a 10-bit format the G15 Mesa can't render into, so the GPU desktop stayed black. `KWIN_DRM_PREFER_COLOR_DEPTH` doesn't help: the driver has no "max bpc" property. |
 | [scripts/install-module-fixes.sh](scripts/install-module-fixes.sh) | Puts the rebuilt camera, display and USB4 modules into a G15 kernel you already installed. |
 | [scripts/build-m1n1-display.sh](scripts/build-m1n1-display.sh) | Builds Fedora's own m1n1 plus upstream's display patch in a throwaway container, with Fedora's spec and flags. |
 | [scripts/backup-boot.sh](scripts/backup-boot.sh), [docs/RECOVERY.md](docs/RECOVERY.md) | Backs up the boot loader, including a copy that macOS or Recovery can restore without Linux, and the steps to do that. |
@@ -54,11 +55,13 @@ Fedora Asahi Remix 45, Plasma 6.8:
 - **External display and brightness** (step 12): an Anker USB-C hub with
   HDMI in the front USB-C port drives a monitor at 2560x1440. The internal
   panel runs on the Apple display driver and the brightness keys work
-  (`apple-panel-bl`). Tested with the session on the CPU renderer
-  (`~/.config/g15-plasma-cpu`). The GPU session on the Apple display driver
-  needs the generator's plain-buffer settings and is **not tested yet**.
-  Only one USB-C plug orientation works for the display; in the other one the
-  hub's USB devices come up but no picture.
+  (`apple-panel-bl`). KWin composites on the G15 GPU there too (renderer
+  `Apple M3 (G15G C0)`, 8-bit formats via patch 0004, no refused draws), and
+  `es2gears_wayland` runs at 60 FPS (the refresh rate).
+- **External display limits:** the monitor is only detected on the **first**
+  plug after each boot (before or after booting); after unplugging it takes a
+  reboot. Only one USB-C plug orientation gives a picture; in the other one
+  the hub's USB devices come up but no picture.
 - **Known problems:** the G15 Mesa silently skips drawing it doesn't support,
   so some KWin effects may come out blank. Shutting down has hung once, after
   the system log had already stopped.
@@ -122,6 +125,7 @@ trees are built too; the external display (step 12) needs them.
 git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0001-g15-overlay-16gb-uat-regions.patch
 git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0002-isp-j613-camera-firmware-14.7.patch
 git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch
+git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0004-drm-apple-no-10bit-formats-option.patch
 podman exec g15-compiler bash -c "PATH=\$RUST_1981:\$PATH make -C $HOME/g15/kernel/linux \
     O=$HOME/g15/kernel/build LOCALVERSION= -j\$(nproc) modules dtbs"
 podman exec g15-compiler bash -c "make -C $HOME/g15/kernel/linux O=$HOME/g15/kernel/build \
@@ -278,12 +282,21 @@ sudo ~/g15/m3-air-fedora-asahi/scripts/install-display.sh ~/g15/m1n1-display/m1n
 `install-plasma-session.sh` (step 8) installs the session generator. If you
 set up the session before updating this repository, run it again with the
 same Mesa path (`sudo ~/g15/m3-air-fedora-asahi/scripts/install-plasma-session.sh ~/g15/mesa`),
-so the generator has the settings for the Apple display driver. On the **first** boot, log in with the CPU renderer
-in case the GPU session stays black:
+so the generator has the settings for the Apple display driver.
 
-```sh
-touch ~/.config/g15-plasma-cpu
-```
+On the Apple display driver the generator puts the session on the **CPU
+renderer** by default, because a black GPU desktop there can't be left with
+Ctrl+Alt+F3 (no text console comes up). The GPU is opt-in:
+
+| File | Effect |
+|---|---|
+| `~/.config/g15-plasma-gpu-once` | GPU for the next boot only. Any later boot, also after holding the power button, is back on the CPU. Use this to try the GPU. |
+| `~/.config/g15-plasma-gpu` | GPU on every boot, once the trial worked. |
+| `~/.config/g15-plasma-cpu` | CPU always, overrides both. |
+
+Each change takes effect at the next **boot**: logging out is not enough,
+because the user services keep the previous variables, and a GPU session then
+fails with "Failed to create gbm device".
 
 Connect the monitor or hub to the front port, boot the GPU-Test entry, and
 check:
@@ -296,14 +309,32 @@ ls /sys/class/backlight                                   # apple-panel-bl
 ```
 
 If the monitor stays dark, flip the USB-C plug: the M3 PHY code only knows
-one orientation. Then try the GPU session: `rm ~/.config/g15-plasma-cpu` and
-**reboot** (logging out is not enough: the user services keep the CPU
-renderer's variables, and KWin then can't open any GPU device). If it stays black, press Ctrl+Alt+F3, log in, `touch
-~/.config/g15-plasma-cpu` and `reboot`.
+one orientation. Then try the GPU session:
+
+```sh
+touch ~/.config/g15-plasma-gpu-once
+reboot
+# black? hold the power button, start again: you're back on the CPU
+qdbus-qt6 org.kde.KWin /KWin org.kde.KWin.supportInformation | grep 'OpenGL renderer'   # Apple M3 (G15G C0)
+touch ~/.config/g15-plasma-gpu     # keep the GPU
+```
+
+To make the boot menu always show (so Fedora's entry is one key away), run
+`sudo grub2-editenv - unset menu_auto_hide` once.
 
 Upstream's limits apply: front port only, no Thunderbolt docks, HBR2 (enough
 for 2560x1440 at 60 Hz or 4K at 30 Hz), and a harmless `atcphy_mux_set`
-warning when replugging. Hubs that use DisplayLink or MST won't work.
+warning when plugging. Hubs that use DisplayLink or MST won't work.
+
+**Replugging** doesn't work yet: after the first unplug of a boot, the
+external display controller's firmware never finds the hub's DP-to-HDMI
+converter again (no `AppleDCPDP2HDMI` service), although the PHY, the
+USB-C controller and the hot-plug signal all behave exactly as on the first
+plug. With `appledrm.soft_poweroff_ext=0` the controller at least powers down
+cleanly on unplug and reacts to the next plug, but still finds no sink.
+Suspects: the PHY's DisplayPort block not being reset after the HBR2 setup,
+or the USB 3 side of the hub (every unplug logs "Failed to lock
+pipehandler"; upstream's test adapter had no USB 3).
 
 **Undo:** `sudo ~/g15/m3-air-fedora-asahi/scripts/install-display.sh --undo`
 restores the m1n1 settings, rebuilds `boot.bin` from them and removes the
@@ -318,6 +349,7 @@ add them to the existing build and install only the changed modules:
 cd ~/g15/kernel/linux
 git apply ~/g15/m3-air-fedora-asahi/patches/0002-isp-j613-camera-firmware-14.7.patch
 git apply ~/g15/m3-air-fedora-asahi/patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch
+git apply ~/g15/m3-air-fedora-asahi/patches/0004-drm-apple-no-10bit-formats-option.patch
 scripts/config --file ../build/.config -m USB4 -m USB4_APPLE_SOC -m RESET_APPLE_CIO
 podman start g15-compiler
 podman exec g15-compiler bash -c "PATH=\$RUST_1981:\$PATH make -C $HOME/g15/kernel/linux \
@@ -354,7 +386,8 @@ journalctl -b -1 _UID=$(id -u plasmalogin)         # the login screen
 | The camera app stays black; the kernel log shows `IO: timed out ... OPCODE 0x0101` | The camera fix isn't loaded (step 10). After a failed attempt the camera stays stuck until you reboot. |
 | `Direct firmware load for apple/avd-fw-v4-t0.bin failed` | The decoder firmware is missing: `sudo dnf install avd-fw` (step 11). |
 | No Linux entry starts after `install-display.sh` | Restore m1n1 from macOS or Recovery: [docs/RECOVERY.md](docs/RECOVERY.md). |
-| Black desktop after login, login screen fine (display setup) | KWin used scanout buffers the G15 Mesa can't render into. Ctrl+Alt+F3, `touch ~/.config/g15-plasma-cpu`, reboot; make sure the generator has the `KWIN_DRM_USE_MODIFIERS=0` block (step 12). |
+| Black desktop after login, login screen fine (display setup) | Hold the power button and start again: without `~/.config/g15-plasma-gpu` the next boot is on the CPU (Ctrl+Alt+F3 doesn't work there). In the log: "G15 colour target refused: b10g10r10a2" means `appledrm.no_10bit_formats=1` is missing (patch 0004, step 12); refused tiled/compressed targets mean the generator lacks `KWIN_DRM_USE_MODIFIERS=0`; "Failed to create gbm device" means you switched renderers by logging out instead of rebooting. |
+| Monitor works once, not after replugging | Known limit (step 12): reboot with the hub connected. |
 | Monitor stays dark, `card*-DP-1` says `disconnected`, `spmi 1-0a: deferred probe pending` | The USB4/CIO modules are missing: `kernel-config-usb4.patch`, then `install-module-fixes.sh`. |
 | `t8122: only HBR2 link setup is known (asked 3)` | Patch 0003 isn't in `appledrm.ko`. |
 | Monitor dark, no link messages after `dcp_dptx_connect` | Flip the USB-C plug (only one orientation works). |
@@ -384,6 +417,6 @@ The G15 kernel driver, the Mesa patch, `files/g15-load` and
 (`m1n1.patch`, `start`, `check-reservations.py`, `j613-display.service`) from
 your m3_gpu checkout. The camera patch is based on work in
 [omacom/linux-aurora](https://github.com/omacom/linux-aurora) (#134, #199,
-#203) and, like the kernel file it changes, is GPL-2.0. Patch 0003 is
-GPL-2.0 OR MIT, like `dptxep.c`. Everything else here is MIT licensed, see
+#203) and, like the kernel file it changes, is GPL-2.0. Patches 0003 and
+0004 are GPL-2.0 OR MIT, like `dptxep.c` and `apple_drv.c`. Everything else here is MIT licensed, see
 [LICENSE](LICENSE).

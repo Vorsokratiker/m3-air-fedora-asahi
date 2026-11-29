@@ -5,7 +5,8 @@ like that file. Its fixes follow omacom/linux-aurora pull requests #134,
 
 patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch changes
 drivers/gpu/drm/apple/dptxep.c and is licensed GPL-2.0-only OR MIT, like
-that file.
+that file. patches/0004-drm-apple-no-10bit-formats-option.patch changes
+drivers/gpu/drm/apple/apple_drv.c under the same terms.
 
 scripts/build-m1n1-display.sh and scripts/install-display.sh use, without
 copying them here, display/m1n1.patch, display/start,

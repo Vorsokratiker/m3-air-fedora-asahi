@@ -25,6 +25,31 @@ cpu() {
 grep -q '^asahi ' /proc/modules || cpu
 [ -r "$G15_MESA/50_g15_mesa.json" ] || cpu
 
+# On the Apple display driver (external display setup) the GPU session is not
+# proven yet, and a black desktop there could only be left via Recovery. So it
+# uses the CPU renderer unless asked for:
+#   touch ~/.config/g15-plasma-gpu-once  -> GPU for the next boot only; any
+#                                           later boot (also after holding the
+#                                           power button) is back on the CPU
+#   touch ~/.config/g15-plasma-gpu       -> GPU always
+apple_drm=
+for card in /sys/class/drm/card[0-9]*; do
+    case "$card" in *-*) continue ;; esac
+    [ "$(basename "$(readlink -f "$card/device/driver")")" = apple-drm ] && apple_drm=1
+done
+if [ -n "$apple_drm" ] && [ ! -e "$HOME/.config/g15-plasma-gpu" ]; then
+    once=$HOME/.config/g15-plasma-gpu-once
+    boot=$(cat /proc/sys/kernel/random/boot_id)
+    [ -e "$once" ] || cpu
+    used=$(cat "$once" 2>/dev/null)
+    if [ -z "$used" ]; then
+        echo "$boot" > "$once"          # this boot is the trial boot
+    elif [ "$used" != "$boot" ]; then
+        rm -f "$once"                   # trial is over
+        cpu
+    fi
+fi
+
 # KWin has cap_sys_nice, so glibc ignores LD_LIBRARY_PATH for it; the G15 Mesa
 # libraries carry a RUNPATH instead (scripts/fix-mesa-runpath.sh). The variable
 # still helps every other process pick the G15 libgbm/libEGL_mesa.

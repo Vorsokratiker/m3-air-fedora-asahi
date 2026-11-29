@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install rebuilt modules into a G15 kernel that is already installed, after
-# applying patches 0002/0003 and kernel-config-usb4.patch to its tree and
+# applying patches 0002-0004 and kernel-config-usb4.patch to its tree and
 # running `make modules` (README, "Updating an existing install"). New installs
 # don't need this: install-kernel.sh copies all modules.
 #
@@ -8,7 +8,8 @@
 #   sudo scripts/install-module-fixes.sh --undo
 #
 #   apple-isp.ko          camera fix (patch 0002)
-#   appledrm.ko           DisplayPort link at most HBR2 on M3 (patch 0003)
+#   appledrm.ko           DisplayPort link at most HBR2 on M3 (patch 0003),
+#                         no_10bit_formats option (patch 0004)
 #   thunderbolt.ko, thunderbolt_apple.ko, reset-apple-cio.ko
 #                         USB4/CIO drivers (kernel-config-usb4.patch); without
 #                         them the USB-C PD controllers never probe, so no

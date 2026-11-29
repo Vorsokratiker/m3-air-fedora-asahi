@@ -1,0 +1,45 @@
+From: Vorsokratiker <47345848+Vorsokratiker@users.noreply.github.com>
+Subject: [PATCH] drm: apple: add no_10bit_formats to offer only 8-bit RGB planes
+
+The experimental G15 (M3) Mesa cannot render into 10-bit (2101010) buffers.
+With the internal panel on the Apple display driver, KWin picks
+XRGB2101010 for the primary plane first and the G15 Mesa then refuses every
+frame ("G15 colour target refused: b10g10r10a2_unorm"), so the desktop
+stays black. KWIN_DRM_PREFER_COLOR_DEPTH has no effect because the driver
+has no "max bpc" property.
+
+no_10bit_formats=1 uses the existing 8-bit format lists (as for the 12.x
+firmware). Default off. Tested on a J613 with appledrm.no_10bit_formats=1:
+KWin composites on the G15 GPU, es2gears_wayland runs at 60 FPS.
+
+SPDX-License-Identifier: GPL-2.0-only OR MIT (same as the file it changes)
+---
+diff --git a/drivers/gpu/drm/apple/apple_drv.c b/drivers/gpu/drm/apple/apple_drv.c
+index 2c4da02b5..d71698595 100644
+--- a/drivers/gpu/drm/apple/apple_drv.c
++++ b/drivers/gpu/drm/apple/apple_drv.c
+@@ -264,6 +264,15 @@ static const struct drm_crtc_helper_funcs apple_crtc_helper_funcs = {
+ 	.mode_fixup		= dcp_crtc_mode_fixup,
+ };
+ 
++/*
++ * Hide the 10-bit (2101010) plane formats, as for the 12.x firmware. The
++ * experimental G15 (M3) Mesa cannot render into 10-bit buffers, and KWin picks
++ * them first; there is no "max bpc" property to stop it.
++ */
++static bool no_10bit_formats;
++module_param(no_10bit_formats, bool, 0444);
++MODULE_PARM_DESC(no_10bit_formats, "Offer only 8-bit RGB plane formats (default: false)");
++
+ static int apple_probe_per_dcp(struct device *dev,
+ 			       struct drm_device *drm,
+ 			       struct platform_device *dcp,
+@@ -277,7 +286,7 @@ static int apple_probe_per_dcp(struct device *dev,
+ 	int ret;
+ 	u32 surf;
+ 	int zpos = 0;
+-	bool supports_l10r = !dcp_fw_compat_is_12_x(dcp);
++	bool supports_l10r = !dcp_fw_compat_is_12_x(dcp) && !no_10bit_formats;
+ 	enum drm_plane_type plane_type;
+ 
+ 	for_each_set_bit(surf, iomfb_surfaces, DCP_MAX_PLANES) {
