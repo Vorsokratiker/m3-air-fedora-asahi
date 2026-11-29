@@ -1,3 +1,8 @@
+patches/0002-isp-j613-camera-firmware-14.7.patch changes the Linux kernel
+(drivers/media/platform/apple/isp/isp-drv.c) and is licensed GPL-2.0-only,
+like that file. Its fixes follow omacom/linux-aurora pull requests #134,
+#199 and #203 (https://github.com/omacom/linux-aurora).
+
 files/g15-load and files/modprobe-g15.conf are copied unchanged from
 https://github.com/vartia-ai/m3_gpu (revision 232d2d8), and
 patches/kernel-config-fedora-selinux.patch modifies its kernel/config. That

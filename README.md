@@ -1,4 +1,4 @@
-# M3 GPU on the 16 GB MacBook Air, with Fedora and KDE Plasma
+# Fedora Asahi on the 16 GB MacBook Air M3: GPU, camera and video decoding
 
 > [!WARNING]
 > **Experimental, tested on one laptop.** This runs an early research GPU
@@ -10,7 +10,8 @@ This repository adds what it takes to run the
 [vartia-ai/m3_gpu](https://github.com/vartia-ai/m3_gpu) G15 GPU driver on a
 **16 GB** MacBook Air 13" M3 (J613) under **Fedora Asahi Remix** with the
 normal **KDE Plasma (KWin Wayland)** desktop. Upstream was built for the 24 GB
-model on Arch Linux with Hyprland.
+model on Arch Linux with Hyprland. It also gets the **camera** working (a
+driver fix for a known Asahi bug) and turns on **hardware video decoding**.
 
 What it adds on top of upstream:
 
@@ -23,6 +24,8 @@ What it adds on top of upstream:
 | [scripts/install-kernel.sh](scripts/install-kernel.sh) | Installs the kernel, a dracut initramfs and a separate GRUB entry, *"Fedora Asahi – M3 GPU-Test"*. |
 | [scripts/install-plasma-session.sh](scripts/install-plasma-session.sh) | Loads the driver at boot and runs your Plasma session on the GPU, while the login screen stays on the CPU. |
 | [scripts/g15-test-16gb.sh](scripts/g15-test-16gb.sh) | An optional step-by-step driver load on the text console, for the first test. |
+| [patches/0002-isp-j613-camera-firmware-14.7.patch](patches/0002-isp-j613-camera-firmware-14.7.patch) | The camera was found but never delivered a picture ([AsahiLinux/linux#630](https://github.com/AsahiLinux/linux/issues/630)), on Fedora's kernel too. Two fixes from [omacom/linux-aurora](https://github.com/omacom/linux-aurora/pull/203): the M3's PMU address had an extra zero, and the device tree's temporal filter 1 yields no frames with firmware 14.7. |
+| [scripts/install-camera-fix.sh](scripts/install-camera-fix.sh) | Puts the fixed camera module into a G15 kernel you already installed. |
 
 ## Status
 
@@ -36,6 +39,11 @@ Fedora Asahi Remix 45, Plasma 6.8:
   framebuffer, because the Apple display driver from upstream's `display/`
   isn't used. KWin copies each frame from the GPU to it.
 - `es2gears_wayland` runs at about 50 FPS.
+- **Camera:** works in Kamoso with the camera patch. The kernel log says
+  `using temporal filter 0 on J613/J615 firmware 14.7`.
+- **Video decoding:** the hardware decoder works once the `avd-fw` package is
+  installed. H.264, VP9 and AV1 decode bit-exactly against software, at about
+  400–600 frames per second for 1080p. HEVC wasn't tested.
 - **Known problems:** the G15 Mesa silently skips drawing it doesn't support,
   so some KWin effects may come out blank. Shutting down has hung once, after
   the system log had already stopped.
@@ -70,14 +78,14 @@ inside and outside the container, because the Mesa install records it.
 mkdir -p ~/g15 && cd ~/g15
 git clone https://github.com/vartia-ai/m3_gpu.git m3_gpu
 git -C m3_gpu checkout 232d2d8          # the upstream revision this was tested with
-git clone https://github.com/Vorsokratiker/m3-gpu-16gb.git
-git -C m3_gpu apply ../m3-gpu-16gb/patches/kernel-config-fedora-selinux.patch
+git clone https://github.com/Vorsokratiker/m3-air-fedora-asahi.git
+git -C m3_gpu apply ../m3-air-fedora-asahi/patches/kernel-config-fedora-selinux.patch
 ```
 
 ### 2. Build container
 
 ```sh
-podman build -t g15-builder m3-gpu-16gb/container
+podman build -t g15-builder m3-air-fedora-asahi/container
 podman run -d --name g15-compiler -v "$HOME/g15:$HOME/g15:z" g15-builder
 ```
 
@@ -87,13 +95,15 @@ podman run -d --name g15-compiler -v "$HOME/g15:$HOME/g15:z" g15-builder
 podman exec g15-compiler bash -c "PATH=\$RUST_1981:\$PATH $HOME/g15/m3_gpu/kernel/build.sh $HOME/g15/kernel"
 ```
 
-### 4. Apply the 16 GB fix and rebuild the modules
+### 4. Apply the 16 GB and camera fixes and rebuild the modules
 
 Upstream's `build.sh` checks that the source matches what was tested, so the
-16 GB patch goes in after the first build. Only `g15_dt_overlay.ko` changes.
+patches go in after the first build. Only `g15_dt_overlay.ko` and the camera
+module `apple-isp.ko` change.
 
 ```sh
-git -C ~/g15/kernel/linux apply ~/g15/m3-gpu-16gb/patches/0001-g15-overlay-16gb-uat-regions.patch
+git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0001-g15-overlay-16gb-uat-regions.patch
+git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0002-isp-j613-camera-firmware-14.7.patch
 podman exec g15-compiler bash -c "PATH=\$RUST_1981:\$PATH make -C $HOME/g15/kernel/linux \
     O=$HOME/g15/kernel/build LOCALVERSION= -j\$(nproc) modules"
 podman exec g15-compiler bash -c "make -C $HOME/g15/kernel/linux O=$HOME/g15/kernel/build \
@@ -112,13 +122,13 @@ od -An -tx1 -v ~/g15/kernel/build/drivers/gpu/drm/asahi/g15_dt_overlay.ko | tr -
 ```sh
 podman exec g15-compiler $HOME/g15/m3_gpu/mesa/build.sh $HOME/g15/mesa-src $HOME/g15/mesa
 sudo dnf install patchelf
-~/g15/m3-gpu-16gb/scripts/fix-mesa-runpath.sh ~/g15/mesa
+~/g15/m3-air-fedora-asahi/scripts/fix-mesa-runpath.sh ~/g15/mesa
 ```
 
 ### 6. Install the kernel and the GRUB entry
 
 ```sh
-sudo ~/g15/m3-gpu-16gb/scripts/install-kernel.sh ~/g15/kernel ~/g15/module-stage
+sudo ~/g15/m3-air-fedora-asahi/scripts/install-kernel.sh ~/g15/kernel ~/g15/module-stage
 ```
 
 It ends by printing the default kernel, which must still be your Fedora one.
@@ -133,7 +143,7 @@ the screen with a phone:
 sudo grubby --update-kernel=/boot/g15/Image --remove-args="systemd.unit=graphical.target rhgb quiet" \
     --args="systemd.unit=multi-user.target ignore_loglevel"
 # reboot, pick "Fedora Asahi – M3 GPU-Test", log in, then:
-sudo ~/g15/m3-gpu-16gb/scripts/g15-test-16gb.sh
+sudo ~/g15/m3-air-fedora-asahi/scripts/g15-test-16gb.sh
 ```
 
 A line `G15 driver loaded` with `crashed=0` means the driver works. Reboot
@@ -144,7 +154,7 @@ into Fedora's normal entry afterwards.
 Under the normal Fedora kernel:
 
 ```sh
-sudo ~/g15/m3-gpu-16gb/scripts/install-plasma-session.sh ~/g15/mesa
+sudo ~/g15/m3-air-fedora-asahi/scripts/install-plasma-session.sh ~/g15/mesa
 ```
 
 Reboot, pick **"Fedora Asahi – M3 GPU-Test"** and log in with
@@ -161,6 +171,66 @@ It should report `OpenGL ES` and `Apple M3 (G15G C0)`. To watch the GPU's job
 counters live, run
 `sudo watch -n1 cat /sys/kernel/debug/asahi/g15_accounting`. The
 `submissions` number climbs as you move windows, and `crashed` stays at `0`.
+
+### 10. Camera
+
+If you followed step 4, the camera fix is already in the kernel. Open Kamoso
+(or any camera app) under the GPU-Test entry. To check that the fix is active:
+
+```sh
+journalctl -k -b | grep -iE 'temporal filter 0|isp.*timed out'
+```
+
+You want `using temporal filter 0 on J613/J615 firmware 14.7` and no
+`timed out` lines.
+
+**If you installed the G15 kernel before this fix**, apply patch 0002 as in
+step 4, rebuild only the camera module and install it:
+
+```sh
+git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0002-isp-j613-camera-firmware-14.7.patch
+podman start g15-compiler
+podman exec g15-compiler bash -c "make -C $HOME/g15/kernel/linux O=$HOME/g15/kernel/build \
+    LOCALVERSION= M=drivers/media/platform/apple/isp modules"
+sudo ~/g15/m3-air-fedora-asahi/scripts/install-camera-fix.sh ~/g15/kernel
+```
+
+Reboot into the GPU-Test entry. `install-camera-fix.sh --undo` restores the
+original module.
+
+Fedora's own kernel still has the bug (checked with
+`7.2.12-402.asahi.fc45`), so the camera only works on the patched kernel until
+the fix lands in Asahi.
+
+### 11. Hardware video decoding
+
+This works on both kernels and needs no patch, only the firmware for the
+decoder (Asahi's own open firmware, MIT licensed):
+
+```sh
+sudo dnf install avd-fw
+sudo modprobe -r apple_avd && sudo modprobe apple_avd    # or reboot
+journalctl -k -b | grep -i avd    # should end with "booting hw version: 40000"
+```
+
+The decoder then appears as a second video device named `avd`
+(`cat /sys/class/video4linux/video*/name`). GStreamer's `v4l2codecs` plugin
+(in `gstreamer1-plugins-bad-free`) provides `v4l2slh264dec`, `v4l2slh265dec`,
+`v4l2slvp9dec` and `v4l2slav1dec`. They rank above the software decoders, so
+GStreamer players (`gst-play-1.0`, Showtime, Clapper) use them on their own.
+A quick test, which should print a frame rate far above real time:
+
+```sh
+ffmpeg -f lavfi -i testsrc2=size=1920x1080:rate=30 -t 10 -c:v libvpx-vp9 \
+    -deadline realtime -cpu-used 8 /tmp/test.webm
+gst-launch-1.0 filesrc location=/tmp/test.webm ! matroskademux ! vp9parse ! \
+    v4l2slvp9dec ! fpsdisplaysink video-sink=fakesink text-overlay=false sync=false -v \
+    | grep -m3 average
+```
+
+FFmpeg-based programs (mpv, VLC, Firefox, Chromium) still decode in software:
+Fedora packages neither FFmpeg's V4L2 request support nor the VA-API bridge
+`libva-v4l2-request`.
 
 ## When something goes wrong
 
@@ -180,6 +250,8 @@ journalctl -b -1 _UID=$(id -u plasmalogin)         # the login screen
 | Mouse trails on the login screen | The login wallpaper ran on the GPU and drew nothing. `install-plasma-session.sh` keeps it on the CPU. |
 | A window stays empty | The G15 Mesa skipped its drawing. Run the app with `AGX_G15_TRACE_TARGET=1` to see why. |
 | The desktop freezes | Probably a GPU hang. Only a reboot helps. |
+| The camera app stays black; the kernel log shows `IO: timed out ... OPCODE 0x0101` | The camera fix isn't loaded (step 10). After a failed attempt the camera stays stuck until you reboot. |
+| `Direct firmware load for apple/avd-fw-v4-t0.bin failed` | The decoder firmware is missing: `sudo dnf install avd-fw` (step 11). |
 
 **Use the CPU renderer for a while:** run `touch ~/.config/g15-plasma-cpu`
 and log in again. Remove the file to go back to the GPU.
@@ -187,7 +259,7 @@ and log in again. Remove the file to go back to the GPU.
 **Undo the GPU session:**
 
 ```sh
-sudo ~/g15/m3-gpu-16gb/scripts/install-plasma-session.sh --undo
+sudo ~/g15/m3-air-fedora-asahi/scripts/install-plasma-session.sh --undo
 ```
 
 To remove everything, also delete `/boot/g15`,
@@ -199,5 +271,7 @@ the `*7.2.2-display-driver-g15.conf` entry in `/boot/loader/entries`.
 The G15 kernel driver, the Mesa patch, `files/g15-load` and
 `files/modprobe-g15.conf` come from
 [vartia-ai/m3_gpu](https://github.com/vartia-ai/m3_gpu) (MIT, see
-[NOTICE](NOTICE)). Everything else here is MIT licensed, see
-[LICENSE](LICENSE).
+[NOTICE](NOTICE)). The camera patch is based on work in
+[omacom/linux-aurora](https://github.com/omacom/linux-aurora) (#134, #199,
+#203) and, like the kernel file it changes, is GPL-2.0. Everything else here is
+MIT licensed, see [LICENSE](LICENSE).
