@@ -1,21 +1,40 @@
 #!/usr/bin/env bash
-# Install "Firefox (G15 GPU)" and "Chrome (G15 GPU)" for the current user.
+# Make the normal Firefox and Google Chrome render on the G15 GPU.
 #
 #   scripts/install-browser-launchers.sh MESA_PREFIX
 #   scripts/install-browser-launchers.sh --undo
 #
 # MESA_PREFIX: a G15 Mesa install built with
 # patches/mesa-0001-g15-browser-emulation.patch (e.g. ~/g15/mesa).
-# No root needed. The normal browsers and their profiles are not touched.
+# No root needed. Installs files/g15-browser.in as ~/.local/bin/firefox and
+# ~/.local/bin/google-chrome(-stable), and per-user copies of the browsers'
+# menu entries that run it. The normal profiles are used; on another kernel
+# the browsers start as usual. Kill switch: touch ~/.config/g15-browsers-cpu
 set -euo pipefail
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 bin=$HOME/.local/bin
 apps=${XDG_DATA_HOME:-$HOME/.local/share}/applications
+entries="org.mozilla.firefox.desktop google-chrome.desktop com.google.Chrome.desktop"
+links="firefox google-chrome google-chrome-stable firefox-g15 chrome-g15"
+
+remove() {
+    for f in $entries firefox-g15.desktop chrome-g15.desktop; do
+        [[ -f $apps/$f ]] && grep -q 'g15-browser' "$apps/$f" && rm -f "$apps/$f"
+    done
+    rm -f "$apps/firefox-g15.desktop" "$apps/chrome-g15.desktop"
+    for l in $links; do
+        [[ -e $bin/$l ]] && grep -q 'g15-browser\|G15_MESA' "$bin/$l" 2>/dev/null && rm -f "$bin/$l"
+        [[ -L $bin/$l ]] && rm -f "$bin/$l"
+    done
+    rm -f "$bin/g15-browser"
+    update-desktop-database "$apps" 2>/dev/null || true
+}
 
 if [[ ${1:-} == --undo ]]; then
-    rm -f "$bin/firefox-g15" "$bin/chrome-g15" "$apps/firefox-g15.desktop" "$apps/chrome-g15.desktop"
-    update-desktop-database "$apps" 2>/dev/null || true
-    echo "Launchers removed. The profiles in ~/.local/share/g15-browsers are kept."
+    remove
+    echo "Removed. Firefox and Chrome start as usual again. The g15-browser block"
+    echo "in Firefox's user.js stays until you delete it (between the // >>> and"
+    echo "// <<< g15-browser lines)."
     exit 0
 fi
 
@@ -25,28 +44,19 @@ lib=$(ls "$mesa"/lib/libgallium-*.so 2>/dev/null | head -1)
 [[ -n $lib ]] && grep -q 'ASAHI_G15_FAKE_MSAA' "$lib" \
     || { echo "$mesa lacks the browser emulation patch (mesa-0001)" >&2; exit 1; }
 
+remove
 install -d "$bin" "$apps"
-sed "s|@G15_MESA@|$mesa|" "$here/../files/g15-browser.in" > "$bin/firefox-g15"
-chmod 0755 "$bin/firefox-g15"
-ln -sf firefox-g15 "$bin/chrome-g15"
+sed "s|@G15_MESA@|$mesa|" "$here/../files/g15-browser.in" > "$bin/g15-browser"
+chmod 0755 "$bin/g15-browser"
+for l in firefox google-chrome google-chrome-stable; do ln -sf g15-browser "$bin/$l"; done
 
-desktop() { # id name exec icon wmclass
-    cat > "$apps/$1.desktop" <<DESKTOP
-[Desktop Entry]
-Type=Application
-Name=$2
-GenericName=Web Browser (G15 GPU, experimental)
-Comment=Renders on the experimental M3 G15 GPU driver
-Exec=$3 %U
-Icon=$4
-Terminal=false
-Categories=Network;WebBrowser;
-MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;
-StartupWMClass=$5
-DESKTOP
-}
-desktop firefox-g15 "Firefox (G15 GPU)" "$bin/firefox-g15" firefox firefox-g15
-command -v google-chrome >/dev/null \
-    && desktop chrome-g15 "Chrome (G15 GPU)" "$bin/chrome-g15" google-chrome chrome-g15
+# Per-user copies of the menu entries, every Exec= pointed at the launcher.
+for f in $entries; do
+    src=/usr/share/applications/$f
+    [[ -f $src ]] || continue
+    case $f in *firefox*) target=$bin/firefox ;; *) target=$bin/google-chrome-stable ;; esac
+    sed -E "s#^Exec=[^ ]+#Exec=$target#; 1a X-G15-Note=g15-browser: renders on the G15 GPU" "$src" > "$apps/$f"
+done
 update-desktop-database "$apps" 2>/dev/null || true
-echo "Installed: $(ls "$apps" | grep -E '^(firefox|chrome)-g15' | tr '\n' ' ')"
+echo "Installed: $(ls "$apps" | grep -E "^(${entries// /|})\$" | tr '\n' ' ')"
+echo "Quit Firefox and Chrome completely once; their next start uses the G15 GPU."

@@ -32,7 +32,7 @@ What it adds on top of upstream:
 | [patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch](patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch) | The M3's USB-C PHY only has a known HBR2 DisplayPort setup, but the display driver offered HBR3. With an HBR3-capable hub the link failed ("only HBR2 link setup is known (asked 3)"). |
 | [patches/0004-drm-apple-no-10bit-formats-option.patch](patches/0004-drm-apple-no-10bit-formats-option.patch) | Adds `appledrm.no_10bit_formats`. On the Apple display driver KWin picked a 10-bit format the G15 Mesa can't render into, so the GPU desktop stayed black. `KWIN_DRM_PREFER_COLOR_DEPTH` doesn't help: the driver has no "max bpc" property. |
 | [patches/mesa-0001-g15-browser-emulation.patch](patches/mesa-0001-g15-browser-emulation.patch) | Opt-in Mesa emulation so browsers render on G15: 1- and 2-channel 8-bit textures stored as RGBA8, the draw-parameters table and flat varyings admitted, a minimum render size, and fake robustness and multisampling for Chrome's ANGLE. Without the environment variables nothing changes. |
-| [scripts/install-browser-launchers.sh](scripts/install-browser-launchers.sh), [files/g15-browser.in](files/g15-browser.in) | Menu entries "Firefox (G15 GPU)" and "Chrome (G15 GPU)" with the right variables, switches and their own profiles. |
+| [scripts/install-browser-launchers.sh](scripts/install-browser-launchers.sh), [files/g15-browser.in](files/g15-browser.in) | Makes the normal Firefox and Google Chrome (menu entries and commands, normal profiles) start with the right variables and switches; on another kernel they start as usual. |
 | [scripts/install-module-fixes.sh](scripts/install-module-fixes.sh) | Puts the rebuilt camera, display and USB4 modules into a G15 kernel you already installed. |
 | [scripts/build-m1n1-display.sh](scripts/build-m1n1-display.sh) | Builds Fedora's own m1n1 plus upstream's display patch in a throwaway container, with Fedora's spec and flags. |
 | [scripts/backup-boot.sh](scripts/backup-boot.sh), [docs/RECOVERY.md](docs/RECOVERY.md) | Backs up the boot loader, including a copy that macOS or Recovery can restore without Linux, and the steps to do that. |
@@ -62,7 +62,7 @@ Fedora Asahi Remix 45, Plasma 6.8:
   `Apple M3 (G15G C0)`, 8-bit formats via patch 0004, no refused draws), and
   `es2gears_wayland` runs at 60 FPS (the refresh rate).
 - **Browsers on the GPU** (step 13, experimental): YouTube plays in sync in
-  "Firefox (G15 GPU)" and "Chrome (G15 GPU)". The Chrome GPU process dropped
+  Firefox and Chrome (step 13 points their normal entries at the GPU). The Chrome GPU process dropped
   from 94 % of one core (its CPU mode) to about 26 %, Firefox from about 140 %
   to 36 %. No GPU faults in testing, but two of the admitted features had
   never run on this hardware before; a GPU hang is possible. Some drawing is
@@ -374,10 +374,18 @@ behind the sound. With the Mesa patch from step 5:
 ~/g15/m3-air-fedora-asahi/scripts/install-browser-launchers.sh ~/g15/mesa
 ```
 
-This adds **Firefox (G15 GPU)** and **Chrome (G15 GPU)** to the menu. They
-use their own profiles in `~/.local/share/g15-browsers`, so the normal
-browsers stay on the CPU as a fallback. On another kernel the launchers just
-start the normal browser. `--undo` removes them.
+After that the normal **Firefox** and **Google Chrome** render on the GPU:
+the script installs a launcher as `~/.local/bin/firefox` and
+`~/.local/bin/google-chrome` (ahead of `/usr/bin` in the search path) and
+per-user copies of their menu entries that run it. They keep their normal
+profiles. On Fedora's kernel, or when the GPU driver isn't loaded, they start
+as usual. Quit both browsers completely once after installing.
+
+Firefox keeps its renderer choice in the profile, so the launcher rewrites a
+marked block in the default profile's `user.js` at every start (GPU renderer
+on G15, Firefox's software renderer otherwise). To put both browsers back on
+the CPU without uninstalling, `touch ~/.config/g15-browsers-cpu`; `--undo`
+removes the launcher and the menu copies.
 
 What the launchers set, and why:
 
@@ -443,8 +451,9 @@ journalctl -b -1 _UID=$(id -u plasmalogin)         # the login screen
 | No Linux entry starts after `install-display.sh` | Restore m1n1 from macOS or Recovery: [docs/RECOVERY.md](docs/RECOVERY.md). |
 | Black desktop after login, login screen fine (display setup) | Hold the power button and start again: without `~/.config/g15-plasma-gpu` the next boot is on the CPU (Ctrl+Alt+F3 doesn't work there). In the log: "G15 colour target refused: b10g10r10a2" means `appledrm.no_10bit_formats=1` is missing (patch 0004, step 12); refused tiled/compressed targets mean the generator lacks `KWIN_DRM_USE_MODIFIERS=0`; "Failed to create gbm device" means you switched renderers by logging out instead of rebooting. |
 | Monitor works once, not after replugging | Known limit (step 12): reboot with the hub connected. |
-| A browser window stays empty and the desktop gets mouse trails | The browser renders on G15 without the emulation: use the "(G15 GPU)" launchers (step 13), or the normal browser, which renders on the CPU. |
-| YouTube's picture lags behind the sound | CPU rendering can't keep up at 2560x1600: use the "(G15 GPU)" launchers (step 13). |
+| A browser window stays empty and the desktop gets mouse trails | The browser renders on G15 without the emulation, e.g. started as `/usr/bin/firefox` instead of the launcher (step 13). |
+| YouTube's picture lags behind the sound | CPU rendering can't keep up at 2560x1600: install the browser launcher (step 13). |
+| A page looks broken in Firefox or Chrome | Some drawing is still skipped on G15: `touch ~/.config/g15-browsers-cpu` and restart the browser to render on the CPU. |
 | Monitor stays dark, `card*-DP-1` says `disconnected`, `spmi 1-0a: deferred probe pending` | The USB4/CIO modules are missing: `kernel-config-usb4.patch`, then `install-module-fixes.sh`. |
 | `t8122: only HBR2 link setup is known (asked 3)` | Patch 0003 isn't in `appledrm.ko`. |
 | Monitor dark, no link messages after `dcp_dptx_connect` | Flip the USB-C plug (only one orientation works). |

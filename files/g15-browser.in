@@ -1,57 +1,88 @@
 #!/bin/bash
-# Firefox / Chrome on the G15 GPU (experimental), installed by
-# scripts/install-browser-launchers.sh as ~/.local/bin/firefox-g15 and
-# ~/.local/bin/chrome-g15. Needs a Mesa built with
+# Firefox and Chrome on the G15 GPU (experimental), with the normal profiles.
+# Installed by scripts/install-browser-launchers.sh as ~/.local/bin/firefox,
+# ~/.local/bin/google-chrome (and google-chrome-stable); the normal menu
+# entries are pointed here too. Needs a Mesa built with
 # patches/mesa-0001-g15-browser-emulation.patch; every feature it uses is an
 # opt-in environment variable, so the desktop is not affected.
-# Not on the G15 kernel (or without the GPU driver loaded): starts the normal
-# browser instead. Each browser gets its own profile here, so the normal
-# browser keeps working on the CPU as a fallback.
+#
+# On the G15 kernel with the GPU driver loaded the browser renders on G15;
+# otherwise (Fedora's kernel, CPU desktop) it starts as usual. Firefox's
+# renderer setting lives in the profile, so this rewrites a marked block in
+# the default profile's user.js on every start (read at Firefox's startup;
+# a window opened in an already running Firefox keeps its mode).
 G15_MESA=@G15_MESA@
-browser=${0##*/}
-browser=${browser%-g15}
-profiles=${XDG_DATA_HOME:-$HOME/.local/share}/g15-browsers
+FIREFOX=/usr/bin/firefox
+CHROME=/usr/bin/google-chrome-stable
 
-normal() { case "$browser" in firefox) exec firefox "$@" ;; *) exec google-chrome "$@" ;; esac; }
-case "$(uname -r)" in *-display-driver-g15) ;; *) normal "$@" ;; esac
-grep -q '^asahi ' /proc/modules || normal "$@"
-[ -r "$G15_MESA/50_g15_mesa.json" ] || normal "$@"
+name=${0##*/}
+case "$name" in
+    firefox*) browser=firefox ;;
+    google-chrome*|chrome*) browser=chrome ;;
+    *) echo "unknown browser: $name" >&2; exit 1 ;;
+esac
 
-unset LIBGL_ALWAYS_SOFTWARE MESA_LOADER_DRIVER_OVERRIDE
-export LD_LIBRARY_PATH=$G15_MESA/lib
-export GBM_BACKENDS_PATH=$G15_MESA/lib/gbm
-export __EGL_VENDOR_LIBRARY_FILENAMES=$G15_MESA/50_g15_mesa.json
-export ASAHI_G15_GRAPHICS=1 allow_rgb10_configs=false
-# The G15 emulation (patches/mesa-0001-g15-browser-emulation.patch).
-export ASAHI_G15_PROMOTE=1 ASAHI_G15_ALLOW_SYSVAL_TABLES=1 ASAHI_G15_ALLOW=all
-export ASAHI_G15_MIN_DIM=32
+gpu=1
+case "$(uname -r)" in *-display-driver-g15) ;; *) gpu= ;; esac
+grep -q '^asahi ' /proc/modules || gpu=
+[ -r "$G15_MESA/50_g15_mesa.json" ] || gpu=
+[ ! -e "$HOME/.config/g15-browsers-cpu" ] || gpu=   # kill switch
+
+# Firefox: write the renderer block into the default profile's user.js.
+firefox_prefs() {
+    local ini dir
+    for ini in "$HOME/.config/mozilla/firefox/profiles.ini" "$HOME/.mozilla/firefox/profiles.ini"; do
+        [ -r "$ini" ] || continue
+        dir=$(awk -F= '/^\[Install/{f=1;next} /^\[/{f=0} f&&$1=="Default"{print $2;exit}' "$ini")
+        [ -n "$dir" ] || dir=$(awk -F= '/^Path=/{p=$2} /^Default=1/{print p;exit}' "$ini")
+        [ -n "$dir" ] && [ -d "${ini%/*}/$dir" ] && break
+        dir=
+    done
+    [ -n "$dir" ] || return 0
+    local js="${ini%/*}/$dir/user.js" tmp
+    tmp=$(mktemp) || return 0
+    [ -e "$js" ] && sed '/^\/\/ >>> g15-browser/,/^\/\/ <<< g15-browser/d' "$js" > "$tmp"
+    {
+        echo "// >>> g15-browser (managed by ~/.local/bin/firefox, rewritten at start)"
+        if [ -n "$gpu" ]; then
+            echo 'user_pref("gfx.webrender.all", true);'
+            echo 'user_pref("gfx.webrender.software", false);'
+            echo 'user_pref("gfx.webrender.compositor", false);'
+            echo 'user_pref("gfx.webrender.compositor.force-enabled", false);'
+            echo 'user_pref("widget.dmabuf.force-enabled", false);'
+        else
+            echo 'user_pref("gfx.webrender.all", false);'
+            echo 'user_pref("gfx.webrender.software", true);'
+        fi
+        echo 'user_pref("media.hardware-video-decoding.enabled", false);'
+        echo "// <<< g15-browser"
+    } >> "$tmp"
+    cat "$tmp" > "$js"
+    rm -f "$tmp"
+}
+
+if [ -n "$gpu" ]; then
+    unset LIBGL_ALWAYS_SOFTWARE MESA_LOADER_DRIVER_OVERRIDE
+    export LD_LIBRARY_PATH=$G15_MESA/lib
+    export GBM_BACKENDS_PATH=$G15_MESA/lib/gbm
+    export __EGL_VENDOR_LIBRARY_FILENAMES=$G15_MESA/50_g15_mesa.json
+    export ASAHI_G15_GRAPHICS=1 allow_rgb10_configs=false
+    # The G15 emulation (patches/mesa-0001-g15-browser-emulation.patch).
+    export ASAHI_G15_PROMOTE=1 ASAHI_G15_ALLOW_SYSVAL_TABLES=1 ASAHI_G15_ALLOW=all
+    export ASAHI_G15_MIN_DIM=32
+fi
 
 case "$browser" in
 firefox)
-    dir=$profiles/firefox
-    mkdir -p "$dir"
-    [ -e "$dir/user.js" ] || cat > "$dir/user.js" <<'PREFS'
-// Firefox's GPU renderer on G15, one window buffer (no Wayland subsurface
-// tiles), no hardware video decoding (none on this machine).
-user_pref("gfx.webrender.all", true);
-user_pref("gfx.webrender.software", false);
-user_pref("gfx.webrender.compositor", false);
-user_pref("gfx.webrender.compositor.force-enabled", false);
-user_pref("widget.dmabuf.force-enabled", false);
-user_pref("media.hardware-video-decoding.enabled", false);
-user_pref("browser.shell.checkDefaultBrowser", false);
-PREFS
-    exec firefox --no-remote --name firefox-g15 --class firefox-g15 --profile "$dir" "$@"
+    firefox_prefs
+    exec "$FIREFOX" "$@"
     ;;
 chrome)
+    [ -n "$gpu" ] || exec "$CHROME" "$@"
     # ANGLE needs a robust ES 3.0 context with MAX_SAMPLES >= 4.
     export ASAHI_G15_FAKE_ROBUSTNESS=1 ASAHI_G15_FAKE_MSAA=1
     # sRGB avoids half-float layers; CPU raster avoids Skia's stencil paths.
-    exec google-chrome --user-data-dir="$profiles/chrome" --no-first-run \
-        --ignore-gpu-blocklist --force-color-profile=srgb \
-        --disable-gpu-rasterization --ozone-platform=wayland \
-        --class=chrome-g15 "$@"
+    exec "$CHROME" --ignore-gpu-blocklist --force-color-profile=srgb \
+        --disable-gpu-rasterization --ozone-platform=wayland "$@"
     ;;
 esac
-echo "unknown browser: $browser (call this as firefox-g15 or chrome-g15)" >&2
-exit 1
