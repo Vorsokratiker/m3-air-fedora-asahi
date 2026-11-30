@@ -24,6 +24,7 @@ if [[ ${1:-} == --undo ]]; then
     for unit in plasma-login-kwin_wayland.service plasma-login.service plasma-wallpaper.service; do
         rm -f "/etc/systemd/user/$unit.d/70-g15-greeter.conf"
     done
+    rm -f /etc/systemd/user/plasma-plasmashell.service.d/70-g15-cpu.conf "/etc/g15/plasmashell-$release.env"
     grubby --update-kernel="$image" --remove-args="systemd.unit=graphical.target" \
         --args="systemd.unit=multi-user.target"
     grubby --info="$image" | grep -E '^(title|args)'
@@ -52,6 +53,11 @@ install -Dm 0644 "$files/g15-greeter.env" "/etc/g15/greeter-$release.env"
 for unit in plasma-login-kwin_wayland.service plasma-login.service plasma-wallpaper.service; do
     install -Dm 0644 "$files/g15-greeter.conf" "/etc/systemd/user/$unit.d/70-g15-greeter.conf"
 done
+# plasmashell also stays on the CPU renderer: Qt Quick's stencil clipping is
+# beyond the G15 driver, so popups and on-screen displays came out empty.
+install -Dm 0644 "$files/g15-plasmashell-cpu.env" "/etc/g15/plasmashell-$release.env"
+install -Dm 0644 "$files/g15-plasmashell-cpu.conf" \
+    /etc/systemd/user/plasma-plasmashell.service.d/70-g15-cpu.conf
 restorecon -R /etc/g15 /etc/systemd/user
 
 # Plasma session on the G15 Mesa.
