@@ -8,6 +8,9 @@ drivers/gpu/drm/apple/dptxep.c and is licensed GPL-2.0-only OR MIT, like
 that file. patches/0004-drm-apple-no-10bit-formats-option.patch changes
 drivers/gpu/drm/apple/apple_drv.c under the same terms.
 
+patches/mesa-0001-g15-browser-emulation.patch changes Mesa
+(src/gallium/drivers/asahi, src/asahi/lib) and is MIT licensed, like Mesa.
+
 scripts/build-m1n1-display.sh and scripts/install-display.sh use, without
 copying them here, display/m1n1.patch, display/start,
 display/check-reservations.py and display/j613-display.service from the

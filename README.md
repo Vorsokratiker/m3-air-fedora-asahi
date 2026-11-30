@@ -1,4 +1,4 @@
-# Fedora Asahi on the 16 GB MacBook Air M3: GPU, camera, video decoding and external display
+# Fedora Asahi on the 16 GB MacBook Air M3: GPU, camera, video decoding, external display and browsers
 
 > [!WARNING]
 > **Experimental, tested on one laptop.** This runs an early research GPU
@@ -13,7 +13,8 @@ normal **KDE Plasma (KWin Wayland)** desktop. Upstream was built for the 24 GB
 model on Arch Linux with Hyprland. It also gets the **camera** working (a
 driver fix for a known Asahi bug), turns on **hardware video decoding**, and
 ports upstream's optional **external display** (front USB-C port) to Fedora,
-which also brings back the **screen brightness keys**.
+which also brings back the **screen brightness keys**. An experimental Mesa
+patch lets **Firefox and Chrome render on the G15 GPU**.
 
 What it adds on top of upstream:
 
@@ -30,6 +31,8 @@ What it adds on top of upstream:
 | [patches/kernel-config-usb4.patch](patches/kernel-config-usb4.patch) | Builds the USB4/Thunderbolt and CIO reset drivers as modules, as Fedora's kernel does. Without them the USB-C port controllers wait forever for their `cio` supplier, so a monitor is never detected. |
 | [patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch](patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch) | The M3's USB-C PHY only has a known HBR2 DisplayPort setup, but the display driver offered HBR3. With an HBR3-capable hub the link failed ("only HBR2 link setup is known (asked 3)"). |
 | [patches/0004-drm-apple-no-10bit-formats-option.patch](patches/0004-drm-apple-no-10bit-formats-option.patch) | Adds `appledrm.no_10bit_formats`. On the Apple display driver KWin picked a 10-bit format the G15 Mesa can't render into, so the GPU desktop stayed black. `KWIN_DRM_PREFER_COLOR_DEPTH` doesn't help: the driver has no "max bpc" property. |
+| [patches/mesa-0001-g15-browser-emulation.patch](patches/mesa-0001-g15-browser-emulation.patch) | Opt-in Mesa emulation so browsers render on G15: 1- and 2-channel 8-bit textures stored as RGBA8, the draw-parameters table and flat varyings admitted, a minimum render size, and fake robustness and multisampling for Chrome's ANGLE. Without the environment variables nothing changes. |
+| [scripts/install-browser-launchers.sh](scripts/install-browser-launchers.sh), [files/g15-browser.in](files/g15-browser.in) | Menu entries "Firefox (G15 GPU)" and "Chrome (G15 GPU)" with the right variables, switches and their own profiles. |
 | [scripts/install-module-fixes.sh](scripts/install-module-fixes.sh) | Puts the rebuilt camera, display and USB4 modules into a G15 kernel you already installed. |
 | [scripts/build-m1n1-display.sh](scripts/build-m1n1-display.sh) | Builds Fedora's own m1n1 plus upstream's display patch in a throwaway container, with Fedora's spec and flags. |
 | [scripts/backup-boot.sh](scripts/backup-boot.sh), [docs/RECOVERY.md](docs/RECOVERY.md) | Backs up the boot loader, including a copy that macOS or Recovery can restore without Linux, and the steps to do that. |
@@ -58,6 +61,13 @@ Fedora Asahi Remix 45, Plasma 6.8:
   (`apple-panel-bl`). KWin composites on the G15 GPU there too (renderer
   `Apple M3 (G15G C0)`, 8-bit formats via patch 0004, no refused draws), and
   `es2gears_wayland` runs at 60 FPS (the refresh rate).
+- **Browsers on the GPU** (step 13, experimental): YouTube plays in sync in
+  "Firefox (G15 GPU)" and "Chrome (G15 GPU)". The Chrome GPU process dropped
+  from 94 % of one core (its CPU mode) to about 26 %, Firefox from about 140 %
+  to 36 %. No GPU faults in testing, but two of the admitted features had
+  never run on this hardware before; a GPU hang is possible. Some drawing is
+  still skipped (tiled RGBA8 targets, very narrow depth buffers, compute), so
+  some pages may show gaps.
 - **External display limits:** the monitor is only detected on the **first**
   plug after each boot (before or after booting); after unplugging it takes a
   reboot. Only one USB-C plug orientation gives a picture; in the other one
@@ -146,6 +156,19 @@ podman exec g15-compiler $HOME/g15/m3_gpu/mesa/build.sh $HOME/g15/mesa-src $HOME
 sudo dnf install patchelf
 ~/g15/m3-air-fedora-asahi/scripts/fix-mesa-runpath.sh ~/g15/mesa
 ```
+
+To let browsers render on the GPU later (step 13), add the emulation patch
+and rebuild. `build.sh` must not run again afterwards: it re-applies its own
+patch and stops if the tree has other changes, so rebuild with `ninja`:
+
+```sh
+git -C ~/g15/mesa-src apply ~/g15/m3-air-fedora-asahi/patches/mesa-0001-g15-browser-emulation.patch
+podman exec g15-compiler ninja -C $HOME/g15/mesa-src/build install
+~/g15/m3-air-fedora-asahi/scripts/fix-mesa-runpath.sh ~/g15/mesa
+```
+
+Every feature of the patch is off unless a program sets its variable, so the
+desktop behaves exactly as before.
 
 ### 6. Install the kernel and the GRUB entry
 
@@ -340,6 +363,38 @@ pipehandler"; upstream's test adapter had no USB 3).
 restores the m1n1 settings, rebuilds `boot.bin` from them and removes the
 service and the kernel options.
 
+### 13. Browsers on the GPU (experimental)
+
+Without this, browsers can't use G15: Firefox's GPU renderer shows an empty
+window (and the desktop gets mouse trails), Chrome can't even create its GL
+context, and both fall back to CPU rendering, where YouTube's picture lags
+behind the sound. With the Mesa patch from step 5:
+
+```sh
+~/g15/m3-air-fedora-asahi/scripts/install-browser-launchers.sh ~/g15/mesa
+```
+
+This adds **Firefox (G15 GPU)** and **Chrome (G15 GPU)** to the menu. They
+use their own profiles in `~/.local/share/g15-browsers`, so the normal
+browsers stay on the CPU as a fallback. On another kernel the launchers just
+start the normal browser. `--undo` removes them.
+
+What the launchers set, and why:
+
+| Setting | Why |
+|---|---|
+| `ASAHI_G15_PROMOTE=1` | Firefox renders masks into R8 textures; G15 only renders RGBA8/BGRA8. |
+| `ASAHI_G15_ALLOW_SYSVAL_TABLES=1`, `ASAHI_G15_ALLOW=all` | Firefox's and Chrome's shaders read draw parameters and use flat varyings; without them nearly every shader was rejected. |
+| `ASAHI_G15_MIN_DIM=32` | The kernel rejected a 3x766 render and the browser aborted. |
+| `ASAHI_G15_FAKE_ROBUSTNESS=1` (Chrome) | Chrome only takes robust contexts. |
+| `ASAHI_G15_FAKE_MSAA=1` (Chrome) | ANGLE offers ES 3.0 only with `MAX_SAMPLES >= 4`; G15 has none, so multisampled buffers are created single-sampled (no anti-aliasing). |
+| Firefox: `gfx.webrender.all`, `gfx.webrender.compositor=false` | GPU renderer, one window buffer. |
+| Chrome: `--force-color-profile=srgb`, `--disable-gpu-rasterization` | No half-float layers, and page content is rasterized on the CPU (Skia's stencil paths need stencil, which G15 lacks); compositing and video stay on the GPU. |
+
+If a page looks wrong in one of them, use the normal browser for it. To see
+what G15 skipped, start the launcher from a terminal with
+`AGX_G15_TRACE_TARGET=1`.
+
 ## Updating an existing install
 
 If your G15 kernel was installed before the camera, display or USB4 fixes,
@@ -388,6 +443,8 @@ journalctl -b -1 _UID=$(id -u plasmalogin)         # the login screen
 | No Linux entry starts after `install-display.sh` | Restore m1n1 from macOS or Recovery: [docs/RECOVERY.md](docs/RECOVERY.md). |
 | Black desktop after login, login screen fine (display setup) | Hold the power button and start again: without `~/.config/g15-plasma-gpu` the next boot is on the CPU (Ctrl+Alt+F3 doesn't work there). In the log: "G15 colour target refused: b10g10r10a2" means `appledrm.no_10bit_formats=1` is missing (patch 0004, step 12); refused tiled/compressed targets mean the generator lacks `KWIN_DRM_USE_MODIFIERS=0`; "Failed to create gbm device" means you switched renderers by logging out instead of rebooting. |
 | Monitor works once, not after replugging | Known limit (step 12): reboot with the hub connected. |
+| A browser window stays empty and the desktop gets mouse trails | The browser renders on G15 without the emulation: use the "(G15 GPU)" launchers (step 13), or the normal browser, which renders on the CPU. |
+| YouTube's picture lags behind the sound | CPU rendering can't keep up at 2560x1600: use the "(G15 GPU)" launchers (step 13). |
 | Monitor stays dark, `card*-DP-1` says `disconnected`, `spmi 1-0a: deferred probe pending` | The USB4/CIO modules are missing: `kernel-config-usb4.patch`, then `install-module-fixes.sh`. |
 | `t8122: only HBR2 link setup is known (asked 3)` | Patch 0003 isn't in `appledrm.ko`. |
 | Monitor dark, no link messages after `dcp_dptx_connect` | Flip the USB-C plug (only one orientation works). |
@@ -418,5 +475,6 @@ The G15 kernel driver, the Mesa patch, `files/g15-load` and
 your m3_gpu checkout. The camera patch is based on work in
 [omacom/linux-aurora](https://github.com/omacom/linux-aurora) (#134, #199,
 #203) and, like the kernel file it changes, is GPL-2.0. Patches 0003 and
-0004 are GPL-2.0 OR MIT, like `dptxep.c` and `apple_drv.c`. Everything else here is MIT licensed, see
+0004 are GPL-2.0 OR MIT, like `dptxep.c` and `apple_drv.c`; the Mesa patch is
+MIT, like Mesa. Everything else here is MIT licensed, see
 [LICENSE](LICENSE).
