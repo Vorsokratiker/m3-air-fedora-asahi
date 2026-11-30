@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Make the normal Firefox and Google Chrome render on the G15 GPU.
 #
-#   scripts/install-browser-launchers.sh MESA_PREFIX
+#   scripts/install-browser-launchers.sh MESA_PREFIX [VA_DRIVER_DIR]
 #   scripts/install-browser-launchers.sh --undo
 #
 # MESA_PREFIX: a G15 Mesa install built with
 # patches/mesa-0001-g15-browser-emulation.patch (e.g. ~/g15/mesa).
+# VA_DRIVER_DIR (optional): folder with v4l2_request_drv_video.so from
+# scripts/build-libva-v4l2-request.sh; Chrome then decodes video on the AVD.
 # No root needed. Installs files/g15-browser.in as ~/.local/bin/firefox and
 # ~/.local/bin/google-chrome(-stable), and per-user copies of the browsers'
 # menu entries that run it. The normal profiles are used; on another kernel
@@ -38,7 +40,13 @@ if [[ ${1:-} == --undo ]]; then
     exit 0
 fi
 
-mesa=$(cd -- "${1:?usage: $0 MESA_PREFIX | --undo}" && pwd)
+mesa=$(cd -- "${1:?usage: $0 MESA_PREFIX [VA_DRIVER_DIR] | --undo}" && pwd)
+vadir=
+if [[ -n ${2:-} ]]; then
+    vadir=$(cd -- "$2" && pwd)
+    [[ -r $vadir/v4l2_request_drv_video.so ]] \
+        || { echo "no v4l2_request_drv_video.so in $vadir" >&2; exit 1; }
+fi
 [[ -r $mesa/50_g15_mesa.json ]] || { echo "no G15 Mesa at $mesa" >&2; exit 1; }
 lib=$(ls "$mesa"/lib/libgallium-*.so 2>/dev/null | head -1)
 [[ -n $lib ]] && grep -q 'ASAHI_G15_FAKE_MSAA' "$lib" \
@@ -46,7 +54,8 @@ lib=$(ls "$mesa"/lib/libgallium-*.so 2>/dev/null | head -1)
 
 remove
 install -d "$bin" "$apps"
-sed "s|@G15_MESA@|$mesa|" "$here/../files/g15-browser.in" > "$bin/g15-browser"
+sed -e "s|@G15_MESA@|$mesa|" -e "s|@VA_DRIVER_DIR@|$vadir|" \
+    "$here/../files/g15-browser.in" > "$bin/g15-browser"
 chmod 0755 "$bin/g15-browser"
 for l in firefox google-chrome google-chrome-stable; do ln -sf g15-browser "$bin/$l"; done
 

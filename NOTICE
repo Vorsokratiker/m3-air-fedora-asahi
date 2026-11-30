@@ -11,6 +11,10 @@ drivers/gpu/drm/apple/apple_drv.c under the same terms.
 patches/mesa-0001-g15-browser-emulation.patch changes Mesa
 (src/gallium/drivers/asahi, src/asahi/lib) and is MIT licensed, like Mesa.
 
+patches/libva-v4l2-request-0001-apple-avd-chrome.patch changes Ondrej
+Jirman's libva-v4l2_request (https://xff.cz/git/libva-v4l2_request/) and is
+licensed GPL-3.0-or-later, like that project.
+
 scripts/build-m1n1-display.sh and scripts/install-display.sh use, without
 copying them here, display/m1n1.patch, display/start,
 display/check-reservations.py and display/j613-display.service from the

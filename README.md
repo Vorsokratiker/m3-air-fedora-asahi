@@ -33,6 +33,7 @@ What it adds on top of upstream:
 | [patches/0004-drm-apple-no-10bit-formats-option.patch](patches/0004-drm-apple-no-10bit-formats-option.patch) | Adds `appledrm.no_10bit_formats`. On the Apple display driver KWin picked a 10-bit format the G15 Mesa can't render into, so the GPU desktop stayed black. `KWIN_DRM_PREFER_COLOR_DEPTH` doesn't help: the driver has no "max bpc" property. |
 | [patches/mesa-0001-g15-browser-emulation.patch](patches/mesa-0001-g15-browser-emulation.patch) | Opt-in Mesa emulation so browsers render on G15: 1- and 2-channel 8-bit textures stored as RGBA8, the draw-parameters table and flat varyings admitted, a minimum render size, and fake robustness and multisampling for Chrome's ANGLE. Without the environment variables nothing changes. |
 | [scripts/install-browser-launchers.sh](scripts/install-browser-launchers.sh), [files/g15-browser.in](files/g15-browser.in) | Makes the normal Firefox and Google Chrome (menu entries and commands, normal profiles) start with the right variables and switches; on another kernel they start as usual. |
+| [patches/libva-v4l2-request-0001-apple-avd-chrome.patch](patches/libva-v4l2-request-0001-apple-avd-chrome.patch), [scripts/build-libva-v4l2-request.sh](scripts/build-libva-v4l2-request.sh) | Fixes megi's VA-API driver for V4L2 stateless decoders so Chrome decodes video on the M3's AVD: frames Chrome imports before decoding stayed empty (green), AV1 buffers in Chrome's order were dropped, a teardown race crashed ffmpeg. Fedora's packaged version is from 2019 and doesn't work. |
 | [scripts/install-module-fixes.sh](scripts/install-module-fixes.sh) | Puts the rebuilt camera, display and USB4 modules into a G15 kernel you already installed. |
 | [scripts/build-m1n1-display.sh](scripts/build-m1n1-display.sh) | Builds Fedora's own m1n1 plus upstream's display patch in a throwaway container, with Fedora's spec and flags. |
 | [scripts/backup-boot.sh](scripts/backup-boot.sh), [docs/RECOVERY.md](docs/RECOVERY.md) | Backs up the boot loader, including a copy that macOS or Recovery can restore without Linux, and the steps to do that. |
@@ -68,6 +69,10 @@ Fedora Asahi Remix 45, Plasma 6.8:
   never run on this hardware before; a GPU hang is possible. Some drawing is
   still skipped (tiled RGBA8 targets, very narrow depth buffers, compute), so
   some pages may show gaps.
+- **Hardware video decoding in Chrome** (step 13): YouTube (VP9) is decoded
+  on the AVD; Chrome's decoding process dropped from 35-39 % to 6 % of one
+  core. YouTube's AV1 streams make the AVD fail ("H9 00 error"), so AV1 is
+  not offered in hardware and YouTube is told to send VP9 (extension below).
 - **External display limits:** the monitor is only detected on the **first**
   plug after each boot (before or after booting); after unplugging it takes a
   reboot. Only one USB-C plug orientation gives a picture; in the other one
@@ -399,6 +404,26 @@ What the launchers set, and why:
 | Firefox: `gfx.webrender.all`, `gfx.webrender.compositor=false` | GPU renderer, one window buffer. |
 | Chrome: `--force-color-profile=srgb`, `--disable-gpu-rasterization` | No half-float layers, and page content is rasterized on the CPU (Skia's stencil paths need stencil, which G15 lacks); compositing and video stay on the GPU. |
 
+**Hardware video decoding in Chrome (optional).** Build the VA-API bridge
+and pass its folder as a second argument:
+
+```sh
+~/g15/m3-air-fedora-asahi/scripts/build-libva-v4l2-request.sh ~/g15/libva-v4l2-request
+~/g15/m3-air-fedora-asahi/scripts/install-browser-launchers.sh ~/g15/mesa ~/g15/libva-v4l2-request/build/src
+```
+
+Chrome then decodes VP9, H.264 and HEVC on the AVD (the decoder firmware
+from step 11 must be installed). AV1 is hidden from the hardware path
+(`V4L2R_DISABLE_AV1=1`): the AVD rejects frames of YouTube's AV1 streams,
+also outside Chrome, and the picture breaks up until the next keyframe.
+Chrome still decodes AV1 in software, and YouTube prefers AV1 whenever the
+browser supports it, so install the Chrome extension **enhanced-h264ify**
+and tick **only "Block AV1"**. YouTube then sends VP9, which the AVD decodes
+bit-exactly. Check with `sudo fuser /dev/video0` during playback (Chrome's
+GPU process should hold it) or in `chrome://media-internals`
+(`kVideoDecoderName: VaapiVideoDecoder`). Firefox keeps decoding in
+software: its decoding process is sandboxed away from `/dev/video0`.
+
 If a page looks wrong in one of them, use the normal browser for it. To see
 what G15 skipped, start the launcher from a terminal with
 `AGX_G15_TRACE_TARGET=1`.
@@ -453,6 +478,8 @@ journalctl -b -1 _UID=$(id -u plasmalogin)         # the login screen
 | Monitor works once, not after replugging | Known limit (step 12): reboot with the hub connected. |
 | A browser window stays empty and the desktop gets mouse trails | The browser renders on G15 without the emulation, e.g. started as `/usr/bin/firefox` instead of the launcher (step 13). |
 | YouTube's picture lags behind the sound | CPU rendering can't keep up at 2560x1600: install the browser launcher (step 13). |
+| Video in Chrome is green | The VA-API driver isn't patched (Chrome's frames stay empty): use `build-libva-v4l2-request.sh`, not Fedora's `libva-v4l2-request` package. |
+| Video in Chrome breaks up into blocks at the start, `H9 00 error` in `journalctl -k` | AV1 reached the AVD: keep `V4L2R_DISABLE_AV1=1` in the launcher and block AV1 with enhanced-h264ify. |
 | A page looks broken in Firefox or Chrome | Some drawing is still skipped on G15: `touch ~/.config/g15-browsers-cpu` and restart the browser to render on the CPU. |
 | Monitor stays dark, `card*-DP-1` says `disconnected`, `spmi 1-0a: deferred probe pending` | The USB4/CIO modules are missing: `kernel-config-usb4.patch`, then `install-module-fixes.sh`. |
 | `t8122: only HBR2 link setup is known (asked 3)` | Patch 0003 isn't in `appledrm.ko`. |
@@ -485,5 +512,6 @@ your m3_gpu checkout. The camera patch is based on work in
 [omacom/linux-aurora](https://github.com/omacom/linux-aurora) (#134, #199,
 #203) and, like the kernel file it changes, is GPL-2.0. Patches 0003 and
 0004 are GPL-2.0 OR MIT, like `dptxep.c` and `apple_drv.c`; the Mesa patch is
-MIT, like Mesa. Everything else here is MIT licensed, see
+MIT, like Mesa. The libva-v4l2_request patch is GPL-3.0-or-later, like that
+driver. Everything else here is MIT licensed, see
 [LICENSE](LICENSE).

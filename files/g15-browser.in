@@ -12,6 +12,7 @@
 # the default profile's user.js on every start (read at Firefox's startup;
 # a window opened in an already running Firefox keeps its mode).
 G15_MESA=@G15_MESA@
+VA_DRIVER_DIR=@VA_DRIVER_DIR@
 FIREFOX=/usr/bin/firefox
 CHROME=/usr/bin/google-chrome-stable
 
@@ -81,8 +82,20 @@ chrome)
     [ -n "$gpu" ] || exec "$CHROME" "$@"
     # ANGLE needs a robust ES 3.0 context with MAX_SAMPLES >= 4.
     export ASAHI_G15_FAKE_ROBUSTNESS=1 ASAHI_G15_FAKE_MSAA=1
+    # Hardware video decoding: VA-API through libva-v4l2_request to the
+    # M3's AVD decoder (H.264, HEVC, VP9, AV1), if the driver is installed.
+    vaapi=
+    if [ -r "$VA_DRIVER_DIR/v4l2_request_drv_video.so" ]; then
+        export LIBVA_DRIVERS_PATH=$VA_DRIVER_DIR LIBVA_DRIVER_NAME=v4l2_request
+        # The AVD rejects frames of real-world AV1 (YouTube): offer no AV1
+        # in hardware. Chrome then decodes AV1 in software; to make YouTube
+        # send VP9 (bit-exact in hardware) block AV1 with the enhanced-h264ify
+        # extension (Chrome no longer has a switch for its AV1 decoder).
+        export V4L2R_DISABLE_AV1=1
+        vaapi="--enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,VaapiIgnoreDriverChecks"
+    fi
     # sRGB avoids half-float layers; CPU raster avoids Skia's stencil paths.
     exec "$CHROME" --ignore-gpu-blocklist --force-color-profile=srgb \
-        --disable-gpu-rasterization --ozone-platform=wayland "$@"
+        --disable-gpu-rasterization --ozone-platform=wayland $vaapi "$@"
     ;;
 esac

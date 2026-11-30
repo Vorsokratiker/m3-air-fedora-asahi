@@ -1,0 +1,681 @@
+From: Vorsokratiker <47345848+Vorsokratiker@users.noreply.github.com>
+Subject: [PATCH] Make libva-v4l2_request work with Chrome on the Apple AVD (M3)
+
+Against megi's libva-v4l2_request (https://xff.cz/git/libva-v4l2_request/,
+commit cac6ece). Tested on a MacBook Air M3 (J613) with the apple-avd
+decoder, ffmpeg and Google Chrome.
+
+- Context teardown vs. image reads: v4l2r_DestroyContext unmapped CAPTURE
+  buffers while another thread (ffmpeg's filter thread) still copied the
+  last frames (SIGSEGV in v4l2r_GetImage). Decoded frames are now copied
+  into standalone backing first (v4l2r_surface_preserve), and GetImage,
+  PutImage and DestroyContext share drv->teardown_mutex.
+- Surfaces exported before decoding: Chrome exports every surface once,
+  before decoding into it, never re-exports and never calls
+  vaSyncSurface; the driver dropped that backing at bind, so Chrome
+  showed an empty (green) frame. Such backing is now kept and each
+  decoded frame is copied into it when its CAPTURE buffer is dequeued
+  (mirror_capture), on sync, and on teardown.
+- AV1 buffer order: Chrome submits the slice data before the slice
+  parameters, one parameter buffer per tile. The data offset now stays
+  valid for every following parameter buffer of the picture (before,
+  the picture had no tiles, or only the first one).
+- AV1 uniform tile spacing: VA-API leaves width/height_in_sbs_minus_1
+  undefined for uniform spacing and Chrome sends 0; they are derived as
+  in the AV1 spec, and the decoder no longer times out.
+- AV1 tile data is compacted to offset 0 of the OUTPUT buffer (Chrome
+  hands over whole temporal units).
+- V4L2R_DISABLE_AV1=1 hides AV1 (the AVD rejects frames of real-world AV1
+  streams such as YouTube's with "H9 00 error"); V4L2R_AV1_MIN_HEIGHT
+  reports a minimum AV1 height; V4L2R_AV1_DUMP=1 prints each AV1 frame's
+  controls to stderr for debugging.
+
+SPDX-License-Identifier: GPL-3.0-or-later (same as libva-v4l2_request)
+---
+diff --git a/src/codec_av1.c b/src/codec_av1.c
+index 02d33aa..6c5b2e0 100644
+--- a/src/codec_av1.c
++++ b/src/codec_av1.c
+@@ -10,6 +10,8 @@
+  * SPDX-License-Identifier: GPL-3.0-or-later
+  */
+ 
++#include <stdio.h>
++#include <stdint.h>
+ #include <stdlib.h>
+ #include <string.h>
+ 
+@@ -40,6 +42,12 @@ struct av1_context {
+ 	unsigned int alloc_tiles;
+ 	unsigned int num_tiles;
+ 
++	/* Slice data that arrived before its slice parameters (Chrome submits
++	 * the data buffer first): its offset in the OUTPUT buffer, so tile
++	 * parameters arriving later in the same picture can be resolved. */
++	bool data_pending;
++	uint32_t data_base;
++
+ 	VASliceParameterBufferAV1 *va_slices;
+ 	unsigned int nb_va_slices;
+ 	unsigned int alloc_va_slices;
+@@ -315,6 +323,41 @@ static void av1_fill_frame(struct v4l2r_context *ctx)
+ 	frame->tile_info.mi_row_starts[tile_rows] =
+ 		2 * ((frame_height + 7) >> 3);
+ 
++	/* Uniform spacing: VA-API only defines width/height_in_sbs_minus_1 for
++	 * explicit spacing, and some clients (Chrome) leave them 0. Derive them
++	 * as the AV1 spec does (tile size = ceil(sb count / 2^log2)), and the
++	 * mi_*_starts from them. */
++	if (pic->pic_info_fields.bits.uniform_tile_spacing_flag) {
++		unsigned int mi_cols = 2 * ((frame_width + 7) >> 3);
++		unsigned int mi_rows = 2 * ((frame_height + 7) >> 3);
++		unsigned int sb_cols = (mi_cols + (1u << sb_shift) - 1) >> sb_shift;
++		unsigned int sb_rows = (mi_rows + (1u << sb_shift) - 1) >> sb_shift;
++		unsigned int dims[2][2] = {{sb_cols, tile_cols}, {sb_rows, tile_rows}};
++
++		for (unsigned int d = 0; d < 2; d++) {
++			unsigned int sbs = dims[d][0], n = dims[d][1], size = sbs;
++			for (unsigned int log2 = 0; log2 <= 6; log2++) {
++				unsigned int s = (sbs + (1u << log2) - 1) >> log2;
++				if (s && (sbs + s - 1) / s == n) {
++					size = s;
++					break;
++				}
++			}
++			unsigned int start = 0;
++			for (unsigned int i = 0; i < n && i < 64; i++) {
++				unsigned int len = i + 1 < n ? size : sbs - size * (n - 1);
++				if (d == 0) {
++					frame->tile_info.mi_col_starts[i] = start << sb_shift;
++					frame->tile_info.width_in_sbs_minus_1[i] = len - 1;
++				} else {
++					frame->tile_info.mi_row_starts[i] = start << sb_shift;
++					frame->tile_info.height_in_sbs_minus_1[i] = len - 1;
++				}
++				start += len;
++			}
++		}
++	}
++
+ 	if (pic->qmatrix_fields.bits.using_qmatrix)
+ 		frame->quantization.flags |= V4L2_AV1_QUANTIZATION_FLAG_USING_QMATRIX;
+ 	if (pic->mode_control_fields.bits.delta_q_present_flag)
+@@ -617,6 +660,7 @@ static VAStatus av1_begin_picture(struct v4l2r_context *ctx)
+ 	codec->num_tiles = 0;
+ 	codec->nb_va_slices = 0;
+ 	codec->slices_consumed = 0;
++	codec->data_pending = false;
+ 
+ 	return VA_STATUS_SUCCESS;
+ }
+@@ -643,6 +687,37 @@ static VAStatus av1_store_slice_params(struct av1_context *codec,
+ 	return VA_STATUS_SUCCESS;
+ }
+ 
++static VAStatus av1_consume_slices(struct av1_context *codec, uint32_t base)
++{
++	unsigned int pending = codec->nb_va_slices - codec->slices_consumed;
++
++	if (codec->num_tiles + pending > V4L2_AV1_MAX_TILE_COUNT)
++		return VA_STATUS_ERROR_OPERATION_FAILED;
++
++	if (v4l2r_array_reserve((void **)&codec->tiles, &codec->alloc_tiles,
++				codec->num_tiles + pending,
++				sizeof(*codec->tiles)) < 0)
++		return VA_STATUS_ERROR_ALLOCATION_FAILED;
++
++	while (codec->slices_consumed < codec->nb_va_slices) {
++		const VASliceParameterBufferAV1 *va_slice =
++			&codec->va_slices[codec->slices_consumed];
++
++		codec->tiles[codec->num_tiles] =
++			(struct v4l2_ctrl_av1_tile_group_entry) {
++			.tile_offset = base + va_slice->slice_data_offset,
++			.tile_size = va_slice->slice_data_size,
++			.tile_row = va_slice->tile_row,
++			.tile_col = va_slice->tile_column,
++		};
++
++		codec->num_tiles++;
++		codec->slices_consumed++;
++	}
++
++	return VA_STATUS_SUCCESS;
++}
++
+ static VAStatus av1_process_tiles(struct v4l2r_context *ctx,
+ 				  struct v4l2r_buffer *buf)
+ {
+@@ -651,6 +726,18 @@ static VAStatus av1_process_tiles(struct v4l2r_context *ctx,
+ 	unsigned int pending = codec->nb_va_slices - codec->slices_consumed;
+ 	VAStatus status;
+ 
++	/* Parameters came first (ffmpeg's order): they belong to this data. */
++	codec->data_pending = false;
++
++	/* No parameters yet for this data: remember where it goes. */
++	if (!pending) {
++		codec->data_pending = true;
++		codec->data_base = base;
++		return v4l2r_append_output(ctx, buf->data,
++					   (size_t)buf->element_size *
++					   buf->nb_elements);
++	}
++
+ 	if (codec->num_tiles + pending > V4L2_AV1_MAX_TILE_COUNT)
+ 		return VA_STATUS_ERROR_OPERATION_FAILED;
+ 
+@@ -723,6 +810,38 @@ static uint8_t av1_fallback_refresh(const struct av1_context *codec)
+ 
+ /* Submit the held frame with the given refresh_frame_flags, temporarily
+  * pointing the decode engine at its reserved OUTPUT buffer and target. */
++/* Debug: V4L2R_AV1_DUMP=1 prints the controls and a bitstream digest of each
++ * submitted frame to stderr (works inside sandboxed processes). */
++static void av1_dump_hex(const char *tag, const void *data, size_t size)
++{
++	const uint8_t *b = data;
++	fprintf(stderr, "AV1DUMP %s %zu ", tag, size);
++	for (size_t i = 0; i < size; i++)
++		fprintf(stderr, "%02x", b[i]);
++	fputc('\n', stderr);
++}
++
++static void av1_dump(struct av1_context *codec, const struct v4l2r_picture *pic)
++{
++	static int enabled = -1;
++	if (enabled < 0)
++		enabled = getenv("V4L2R_AV1_DUMP") != NULL;
++	if (!enabled)
++		return;
++	av1_dump_hex("seq", &codec->pend_sequence, sizeof(codec->pend_sequence));
++	av1_dump_hex("frame", &codec->pend_frame, sizeof(codec->pend_frame));
++	av1_dump_hex("tiles", codec->pend_tiles,
++		     sizeof(*codec->pend_tiles) * codec->pend_num_tiles);
++	if (pic->output && pic->output->addr) {
++		const uint8_t *s = pic->output->addr;
++		uint64_t h = 1469598103934665603ull;
++		for (uint32_t i = 0; i < pic->output->bytesused; i++)
++			h = (h ^ s[i]) * 1099511628211ull;
++		fprintf(stderr, "AV1DUMP bits %u %016llx\n", pic->output->bytesused,
++			(unsigned long long)h);
++	}
++}
++
+ static VAStatus av1_submit_pending(struct v4l2r_context *ctx, uint8_t refresh)
+ {
+ 	struct av1_context *codec = ctx->codec_priv;
+@@ -759,6 +878,7 @@ static VAStatus av1_submit_pending(struct v4l2r_context *ctx, uint8_t refresh)
+ 		};
+ 	}
+ 
++	av1_dump(codec, &codec->pend_pic);
+ 	codec->pend_valid = false;
+ 	saved = ctx->pic;
+ 	ctx->pic = codec->pend_pic;
+@@ -805,8 +925,15 @@ static VAStatus av1_render_buffer(struct v4l2r_context *ctx,
+ 		if (codec->has_film_grain)
+ 			av1_fill_film_grain(codec);
+ 		return VA_STATUS_SUCCESS;
+-	case VASliceParameterBufferType:
+-		return av1_store_slice_params(codec, buf);
++	case VASliceParameterBufferType: {
++		VAStatus status = av1_store_slice_params(codec, buf);
++		/* Parameters for data that came first (Chrome's order). The
++		 * data stays the reference for every following parameter
++		 * buffer (Chrome sends one per tile) until new data arrives. */
++		if (status == VA_STATUS_SUCCESS && codec->data_pending)
++			status = av1_consume_slices(codec, codec->data_base);
++		return status;
++	}
+ 	case VASliceDataBufferType:
+ 		if (!codec->have_pic)
+ 			return VA_STATUS_ERROR_OPERATION_FAILED;
+@@ -832,6 +959,29 @@ static VAStatus av1_end_picture(struct v4l2r_context *ctx)
+ 			return status;
+ 	}
+ 
++	/* Compact the bitstream so this frame's tile data starts at offset 0
++	 * and nothing follows it, the layout ffmpeg submits. Clients that hand
++	 * over a whole temporal unit (Chrome) point the tiles into the middle
++	 * of it, which the Apple AVD decoder rejects or times out on. */
++	if (ctx->pic.output && ctx->pic.output->addr) {
++		uint32_t lo = UINT32_MAX, hi = 0;
++		for (unsigned int i = 0; i < codec->num_tiles; i++) {
++			const struct v4l2_ctrl_av1_tile_group_entry *e = &codec->tiles[i];
++			if (e->tile_offset < lo)
++				lo = e->tile_offset;
++			if (e->tile_offset + e->tile_size > hi)
++				hi = e->tile_offset + e->tile_size;
++		}
++		if (lo != UINT32_MAX && hi <= ctx->pic.output->bytesused &&
++		    (lo > 0 || hi < ctx->pic.output->bytesused)) {
++			memmove(ctx->pic.output->addr, ctx->pic.output->addr + lo,
++				hi - lo);
++			for (unsigned int i = 0; i < codec->num_tiles; i++)
++				codec->tiles[i].tile_offset -= lo;
++			ctx->pic.output->bytesused = hi - lo;
++		}
++	}
++
+ 	/* Copy this frame's assembled state into the held slot instead of
+ 	 * submitting it: refresh_frame_flags is only known once the next
+ 	 * frame's ref_frame_map is seen (see struct av1_context). */
+diff --git a/src/context.c b/src/context.c
+index d905a6b..02b4d0b 100644
+--- a/src/context.c
++++ b/src/context.c
+@@ -647,8 +647,12 @@ VAStatus v4l2r_context_bind_surface(struct v4l2r_context *ctx,
+ 	 * standalone backing from pre-decode export probing. With a
+ 	 * conversion chain the backing IS the presented storage - keep it
+ 	 * (v4l2r_surface_convert_backing replaces a mismatched one). */
+-	if (!ctx->conv)
+-		v4l2r_surface_free_backing(surface);
++	if (!ctx->conv) {
++		if (surface->backing && surface->backing->exported)
++			surface->mirror_pending = true;
++		else
++			v4l2r_surface_free_backing(surface);
++	}
+ 
+ 	if (starting) {
+ 		type = ctx->capture_format.type;
+@@ -890,6 +894,13 @@ VAStatus v4l2r_DestroyContext(VADriverContextP va_ctx, VAContextID context_id)
+ 		ioctl(ctx->video_fd, VIDIOC_STREAMOFF, &type);
+ 	}
+ 
++	pthread_mutex_lock(&drv->teardown_mutex);
++
++	/* Keep decoded frames a client may still read on another thread. */
++	for (unsigned int i = 0; i < ctx->nb_captures; i++)
++		if (ctx->captures[i].surface)
++			v4l2r_surface_preserve(drv, ctx->captures[i].surface);
++
+ 	v4l2r_convert_destroy(ctx);
+ 	v4l2r_vpp_destroy(ctx);
+ 
+@@ -899,6 +910,8 @@ VAStatus v4l2r_DestroyContext(VADriverContextP va_ctx, VAContextID context_id)
+ 	for (unsigned int i = 0; i < ctx->nb_captures; i++)
+ 		capture_buffer_cleanup(ctx, &ctx->captures[i]);
+ 
++	pthread_mutex_unlock(&drv->teardown_mutex);
++
+ 	/* Detach surfaces that were attached but never bound. */
+ 	pthread_mutex_lock(&drv->mutex);
+ 	while ((surface = v4l2r_handles_next(&drv->surfaces, &iter, NULL))) {
+diff --git a/src/decode.c b/src/decode.c
+index 777750b..482eefd 100644
+--- a/src/decode.c
++++ b/src/decode.c
+@@ -162,6 +162,51 @@ static int queue_output_buffer(struct v4l2r_context *ctx,
+ 	return queue_buffer(ctx, &buffer);
+ }
+ 
++/* Copy a finished CAPTURE buffer into its surface's exported backing (see
++ * v4l2r_surface_backing.exported). Called with ctx->mutex held, so it maps
++ * the buffer through the video node instead of exporting it. */
++static void mirror_capture(struct v4l2r_context *ctx, unsigned int index)
++{
++	struct v4l2r_capture_buffer *cap = &ctx->captures[index];
++	struct v4l2r_surface *surface = cap->surface;
++	struct v4l2r_surface_backing *b = surface->backing;
++	unsigned int src_pitch = v4l2r_format_bytesperline(&ctx->capture_format);
++	unsigned int src_height = v4l2r_format_height(&ctx->capture_format);
++
++	surface->mirror_pending = false;
++	if (!b || b->nb_planes != 1 || cap->nb_planes != 1)
++		return;
++
++	if (!cap->map[0]) {
++		void *addr = mmap(NULL, cap->plane_size[0], PROT_READ | PROT_WRITE,
++				  MAP_SHARED, ctx->video_fd, cap->plane_mem_offset[0]);
++		if (addr == MAP_FAILED)
++			return;
++		cap->map[0] = addr;
++	}
++	if (!b->map[0]) {
++		void *addr = mmap(NULL, b->plane_size[0], PROT_READ | PROT_WRITE,
++				  MAP_SHARED, b->dmabuf_fd[0], 0);
++		if (addr == MAP_FAILED)
++			return;
++		b->map[0] = addr;
++	}
++
++	const uint8_t *s = cap->map[0];
++	uint8_t *d = b->map[0];
++	unsigned int rows = src_height < b->height ? src_height : b->height;
++	unsigned int bytes = src_pitch < b->pitch ? src_pitch : b->pitch;
++	const uint8_t *sc = s + (size_t)src_pitch * src_height;
++	uint8_t *dc = d + (size_t)b->pitch * b->height;
++
++	for (unsigned int i = 0; i < rows; i++)
++		memcpy(d + (size_t)i * b->pitch, s + (size_t)i * src_pitch, bytes);
++	for (unsigned int i = 0; i < (rows + 1) / 2; i++)
++		memcpy(dc + (size_t)i * b->pitch, sc + (size_t)i * src_pitch, bytes);
++	v4l2r_trace("mirrored CAPTURE #%u into exported backing of surface 0x%08x\n",
++		    index, surface->id);
++}
++
+ static int dequeue_buffer(struct v4l2r_context *ctx, enum v4l2_buf_type type)
+ {
+ 	struct v4l2_plane planes[VIDEO_MAX_PLANES] = {0};
+@@ -194,6 +239,11 @@ static int dequeue_buffer(struct v4l2r_context *ctx, enum v4l2_buf_type type)
+ 		    ctx->captures[buffer.index].surface) {
+ 			ctx->captures[buffer.index].surface->status =
+ 				VASurfaceReady;
++			/* Clients that imported the surface before it was
++			 * decoded into (Chrome) never re-export or sync: copy
++			 * the frame into their dma-buf now. */
++			if (ctx->captures[buffer.index].surface->mirror_pending)
++				mirror_capture(ctx, buffer.index);
+ 			/* Start the format conversion right away so it
+ 			 * overlaps subsequent decodes. */
+ 			if (ctx->conv)
+diff --git a/src/driver.c b/src/driver.c
+index 1f93497..cd42cef 100644
+--- a/src/driver.c
++++ b/src/driver.c
+@@ -644,6 +644,11 @@ VAStatus v4l2r_QueryConfigProfiles(VADriverContextP va_ctx, VAProfile *profiles,
+ 		for (unsigned int j = 0; j < list[i]->nb_profiles; j++) {
+ 			if (!driver_supports_profile(drv, list[i]->profiles[j]))
+ 				continue;
++			/* V4L2R_DISABLE_AV1: do not offer AV1 (the Apple AVD
++			 * rejects frames of real-world AV1 streams). */
++			if (list[i]->profiles[j] == VAProfileAV1Profile0 &&
++			    getenv("V4L2R_DISABLE_AV1"))
++				continue;
+ 			if (count < V4L2R_MAX_PROFILES)
+ 				profiles[count++] = list[i]->profiles[j];
+ 		}
+@@ -982,6 +987,7 @@ VAStatus V4L2R_DRIVER_INIT(VADriverContextP va_ctx)
+ 	}
+ 
+ 	pthread_mutex_init(&drv->mutex, NULL);
++	pthread_mutex_init(&drv->teardown_mutex, NULL);
+ 	va_ctx->pDriverData = drv;
+ 
+ 	enumerate_decoders(drv);
+diff --git a/src/image.c b/src/image.c
+index 6d5b0ef..8df67a7 100644
+--- a/src/image.c
++++ b/src/image.c
+@@ -237,7 +237,7 @@ VAStatus v4l2r_SetImagePalette(VADriverContextP va_ctx, VAImageID image,
+ 	return VA_STATUS_ERROR_UNIMPLEMENTED;
+ }
+ 
+-VAStatus v4l2r_GetImage(VADriverContextP va_ctx, VASurfaceID surface_id,
++static VAStatus getimage_unlocked(VADriverContextP va_ctx, VASurfaceID surface_id,
+ 			int x, int y, unsigned int width, unsigned int height,
+ 			VAImageID image_id)
+ {
+@@ -326,7 +326,7 @@ VAStatus v4l2r_GetImage(VADriverContextP va_ctx, VASurfaceID surface_id,
+ 	return VA_STATUS_SUCCESS;
+ }
+ 
+-VAStatus v4l2r_PutImage(VADriverContextP va_ctx, VASurfaceID surface_id,
++static VAStatus putimage_unlocked(VADriverContextP va_ctx, VASurfaceID surface_id,
+ 			VAImageID image_id, int src_x, int src_y,
+ 			unsigned int src_width, unsigned int src_height,
+ 			int dest_x, int dest_y, unsigned int dest_width,
+@@ -504,3 +504,35 @@ VAStatus v4l2r_DeassociateSubpicture(VADriverContextP va_ctx,
+ 	(void)va_ctx; (void)subpicture; (void)target_surfaces; (void)num_surfaces;
+ 	return VA_STATUS_ERROR_UNIMPLEMENTED;
+ }
++
++/* Serialised against v4l2r_DestroyContext (see drv->teardown_mutex). */
++VAStatus v4l2r_GetImage(VADriverContextP va_ctx, VASurfaceID surface_id,
++			int x, int y, unsigned int width, unsigned int height,
++			VAImageID image_id)
++{
++	struct v4l2r_driver *drv = v4l2r_driver(va_ctx);
++	VAStatus status;
++
++	pthread_mutex_lock(&drv->teardown_mutex);
++	status = getimage_unlocked(va_ctx, surface_id, x, y, width, height,
++				   image_id);
++	pthread_mutex_unlock(&drv->teardown_mutex);
++	return status;
++}
++
++VAStatus v4l2r_PutImage(VADriverContextP va_ctx, VASurfaceID surface_id,
++			VAImageID image_id, int src_x, int src_y,
++			unsigned int src_width, unsigned int src_height,
++			int dest_x, int dest_y, unsigned int dest_width,
++			unsigned int dest_height)
++{
++	struct v4l2r_driver *drv = v4l2r_driver(va_ctx);
++	VAStatus status;
++
++	pthread_mutex_lock(&drv->teardown_mutex);
++	status = putimage_unlocked(va_ctx, surface_id, image_id, src_x, src_y,
++				   src_width, src_height, dest_x, dest_y,
++				   dest_width, dest_height);
++	pthread_mutex_unlock(&drv->teardown_mutex);
++	return status;
++}
+diff --git a/src/surface.c b/src/surface.c
+index f7fe03d..79c70a5 100644
+--- a/src/surface.c
++++ b/src/surface.c
+@@ -215,6 +215,14 @@ VAStatus v4l2r_QuerySurfaceAttributes(VADriverContextP va_ctx, VAConfigID config
+ 	attrib_list[i].flags = VA_SURFACE_ATTRIB_GETTABLE;
+ 	attrib_list[i].value.type = VAGenericValueTypeInteger;
+ 	attrib_list[i].value.value.i = 32;
++	/* V4L2R_AV1_MIN_HEIGHT: report a larger minimum for AV1, so clients
++	 * that respect it (Chrome) decode smaller AV1 streams in software. The
++	 * Apple AVD rejects some 640x360 AV1 streams (firmware "H9" error). */
++	if (cfg->profile == VAProfileAV1Profile0 && getenv("V4L2R_AV1_MIN_HEIGHT")) {
++		int h = atoi(getenv("V4L2R_AV1_MIN_HEIGHT"));
++		if (h > 32)
++			attrib_list[i].value.value.i = h;
++	}
+ 	i++;
+ 
+ 	attrib_list[i].type = VASurfaceAttribMaxWidth;
+@@ -255,7 +263,69 @@ VAStatus v4l2r_surface_ready(struct v4l2r_surface *surface)
+ 	if (status != VA_STATUS_SUCCESS)
+ 		return status;
+ 
+-	return v4l2r_convert_wait(surface);
++	status = v4l2r_convert_wait(surface);
++	if (status == VA_STATUS_SUCCESS && surface->mirror_pending)
++		status = v4l2r_surface_mirror(surface);
++	return status;
++}
++
++/* Copy rows of an NV12/P010 frame between two views (luma, then chroma). */
++static void copy_frame(const struct v4l2r_frame_view *src,
++		       const struct v4l2r_frame_view *dst)
++{
++	const uint8_t *s_luma = src->map[0];
++	const uint8_t *s_chroma = src->nb_planes > 1 ? src->map[1] :
++		s_luma + (size_t)src->pitch * src->height;
++	uint8_t *d_luma = dst->map[0];
++	uint8_t *d_chroma = dst->nb_planes > 1 ? dst->map[1] :
++		d_luma + (size_t)dst->pitch * dst->height;
++	unsigned int rows = src->height < dst->height ? src->height : dst->height;
++	unsigned int bytes = src->pitch < dst->pitch ? src->pitch : dst->pitch;
++
++	for (unsigned int i = 0; i < rows; i++)
++		memcpy(d_luma + (size_t)i * dst->pitch, s_luma + (size_t)i * src->pitch, bytes);
++	for (unsigned int i = 0; i < (rows + 1) / 2; i++)
++		memcpy(d_chroma + (size_t)i * dst->pitch, s_chroma + (size_t)i * src->pitch, bytes);
++}
++
++/*
++ * Copy the decoded frame from the CAPTURE buffer into the backing a client
++ * imported before decoding (v4l2r_surface_backing.exported). The decode must
++ * have finished (v4l2r_surface_ready).
++ */
++VAStatus v4l2r_surface_mirror(struct v4l2r_surface *surface)
++{
++	struct v4l2r_surface_backing *b = surface->backing;
++	struct v4l2r_frame_view src, dst = {0};
++	VAStatus status;
++
++	surface->mirror_pending = false;
++	if (!b || !surface->ctx || surface->capture_index < 0)
++		return VA_STATUS_SUCCESS;
++
++	status = v4l2r_surface_capture_view(surface, true, &src);
++	if (status != VA_STATUS_SUCCESS)
++		return status;
++	if (!src.info->linear || !src.map[0] || b->pixelformat != src.pixelformat)
++		return VA_STATUS_ERROR_OPERATION_FAILED;
++
++	for (unsigned int i = 0; i < b->nb_planes; i++) {
++		if (!b->map[i]) {
++			void *addr = mmap(NULL, b->plane_size[i], PROT_READ | PROT_WRITE,
++					  MAP_SHARED, b->dmabuf_fd[i], 0);
++			if (addr == MAP_FAILED)
++				return VA_STATUS_ERROR_OPERATION_FAILED;
++			b->map[i] = addr;
++		}
++		dst.map[i] = b->map[i];
++	}
++	dst.pitch = b->pitch;
++	dst.height = b->height;
++	dst.nb_planes = b->nb_planes;
++
++	copy_frame(&src, &dst);
++	v4l2r_trace("mirrored surface 0x%08x into exported backing\n", surface->id);
++	return VA_STATUS_SUCCESS;
+ }
+ 
+ /* --- standalone surface backing --- */
+@@ -539,6 +609,63 @@ int v4l2r_export_capture_dmabufs(struct v4l2r_context *ctx,
+ 	return 0;
+ }
+ 
++/*
++ * Copy the decoded frame of a surface that is still bound to a CAPTURE buffer
++ * into standalone backing, so it stays readable after the decode context (and
++ * with it the CAPTURE buffers) is destroyed. Called by v4l2r_DestroyContext
++ * with drv->teardown_mutex held; afterwards the surface is unbound.
++ */
++VAStatus v4l2r_surface_preserve(struct v4l2r_driver *drv,
++				struct v4l2r_surface *surface)
++{
++	struct v4l2r_frame_view src, dst;
++	const uint8_t *s_luma, *s_chroma;
++	uint8_t *d_luma, *d_chroma;
++	unsigned int rows, bytes;
++	VAStatus status;
++
++	if (surface->backing) {
++		/* Exported backing: make sure it holds the last decoded frame. */
++		if (surface->mirror_pending)
++			v4l2r_surface_mirror(surface);
++		surface->ctx = NULL;
++		surface->capture_index = -1;
++		return VA_STATUS_SUCCESS;
++	}
++	if (!surface->ctx || surface->capture_index < 0)
++		return VA_STATUS_SUCCESS;
++
++	status = v4l2r_surface_capture_view(surface, true, &src);
++	if (status != VA_STATUS_SUCCESS)
++		return status;
++	if (!src.info->linear || !src.map[0])
++		return VA_STATUS_ERROR_OPERATION_FAILED;
++
++	/* Unbind first so the view below allocates standalone backing. */
++	surface->ctx = NULL;
++	surface->capture_index = -1;
++
++	status = v4l2r_surface_view(drv, surface, true, &dst);
++	if (status != VA_STATUS_SUCCESS)
++		return status;
++	if (dst.pixelformat != src.pixelformat || !dst.map[0])
++		return VA_STATUS_ERROR_OPERATION_FAILED;
++
++	s_luma = src.map[0];
++	s_chroma = src.nb_planes > 1 ? src.map[1] : s_luma + (size_t)src.pitch * src.height;
++	d_luma = dst.map[0];
++	d_chroma = dst.nb_planes > 1 ? dst.map[1] : d_luma + (size_t)dst.pitch * dst.height;
++
++	rows = src.height < dst.height ? src.height : dst.height;
++	bytes = src.pitch < dst.pitch ? src.pitch : dst.pitch;
++	for (unsigned int i = 0; i < rows; i++)
++		memcpy(d_luma + (size_t)i * dst.pitch, s_luma + (size_t)i * src.pitch, bytes);
++	for (unsigned int i = 0; i < (rows + 1) / 2; i++)
++		memcpy(d_chroma + (size_t)i * dst.pitch, s_chroma + (size_t)i * src.pitch, bytes);
++
++	return VA_STATUS_SUCCESS;
++}
++
+ VAStatus v4l2r_surface_capture_view(struct v4l2r_surface *surface,
+ 				    bool need_maps,
+ 				    struct v4l2r_frame_view *view)
+@@ -783,10 +910,21 @@ VAStatus v4l2r_ExportSurfaceHandle(VADriverContextP va_ctx, VASurfaceID surface_
+ 	 * frame. No-op for unbound or already-idle surfaces. */
+ 	v4l2r_surface_ready(surface);
+ 
++	bool bound = surface->ctx && surface->capture_index >= 0 &&
++		     !surface->ctx->conv;
++
+ 	status = v4l2r_surface_view(drv, surface, false, &view);
+ 	if (status != VA_STATUS_SUCCESS)
+ 		return status;
+ 
++	/* Exported before any decode: the client keeps this dma-buf, so later
++	 * decodes are mirrored into it (see v4l2r_surface_mirror). */
++	if (!bound && surface->backing)
++		surface->backing->exported = true;
++	v4l2r_trace("export surface 0x%08x: %s, fd %d, %ux%u pitch %u\n",
++		    surface->id, bound ? "CAPTURE buffer" : "backing",
++		    view.dmabuf_fd[0], view.width, view.height, view.pitch);
++
+ 	return fill_prime_descriptor(&view, flags, descriptor);
+ }
+ 
+diff --git a/src/v4l2_request.h b/src/v4l2_request.h
+index 80ca83e..272e080 100644
+--- a/src/v4l2_request.h
++++ b/src/v4l2_request.h
+@@ -164,6 +164,10 @@ struct v4l2r_surface_backing {
+ 	uint32_t plane_size[VIDEO_MAX_PLANES];
+ 	int dmabuf_fd[VIDEO_MAX_PLANES];
+ 	void *map[VIDEO_MAX_PLANES];
++	/* Handed to a client by vaExportSurfaceHandle before the surface was
++	 * decoded into. Clients like Chrome import a surface once and keep
++	 * that dma-buf, so decoded frames are mirrored into it. */
++	bool exported;
+ };
+ 
+ struct v4l2r_surface {
+@@ -181,6 +185,9 @@ struct v4l2r_surface {
+ 	bool convert_pending;
+ 	/* Codec scratch, e.g. the AV1 order hint of the decoded frame. */
+ 	uint32_t codec_tag;
++	/* The decoded frame still has to be copied into the exported backing
++	 * (see v4l2r_surface_backing.exported). */
++	bool mirror_pending;
+ };
+ 
+ /*
+@@ -377,6 +384,10 @@ struct v4l2r_driver {
+ 	struct v4l2r_handles buffers;
+ 	struct v4l2r_handles images;
+ 	pthread_mutex_t mutex;
++	/* Serialises context teardown against image copies of its surfaces:
++	 * clients may read the last frames on another thread after the decode
++	 * context is destroyed (ffmpeg's filter thread does). */
++	pthread_mutex_t teardown_mutex;
+ 
+ 	struct v4l2r_decoder decoders[V4L2R_MAX_DECODERS];
+ 	unsigned int nb_decoders;
+@@ -631,11 +642,14 @@ VAStatus v4l2r_QueryVideoProcPipelineCaps(VADriverContextP va_ctx,
+ /* Make a surface's pixels available for reading: submit a held-back decode,
+  * wait for the decode itself and for any pending format conversion. */
+ VAStatus v4l2r_surface_ready(struct v4l2r_surface *surface);
++VAStatus v4l2r_surface_mirror(struct v4l2r_surface *surface);
+ 
+ /* View of a bound surface's decode CAPTURE buffer itself, even when a
+  * conversion chain makes v4l2r_surface_view() present the converted backing
+  * instead. Lets the video processing blit read the raw decoder output (e.g.
+  * packed 10-bit NV15) and fold the downconversion into the same pass. */
++VAStatus v4l2r_surface_preserve(struct v4l2r_driver *drv,
++				struct v4l2r_surface *surface);
+ VAStatus v4l2r_surface_capture_view(struct v4l2r_surface *surface,
+ 				    bool need_maps,
+ 				    struct v4l2r_frame_view *view);
