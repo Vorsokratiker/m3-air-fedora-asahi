@@ -38,8 +38,8 @@ unless they name Gravity Mesa or m1n1; function and parameter names are in
   KWin a compressed buffer layout that G15 cannot render to; m1n1 can fill
   in the GPU's memory regions from Apple's device tree for any RAM size once
   it supports the T8122, which replaces patch 0001; flat varyings and
-  draw-parameter tables, enabled by this repository's own Mesa patch, need
-  only a wider hardware test before they can be on by default.
+  draw-parameter tables are qualified and on by default in this
+  repository's Mesa patch.
 - **The largest structural cost has no known fix yet:** one GPU job at a
   time and a 300 µs wait after each render. Finding the firmware's signal
   for the end of a job is research; the driver's counters show what the wait
@@ -58,7 +58,6 @@ unless they name Gravity Mesa or m1n1; function and parameter names are in
 | `ASAHI_G15_PROMOTE` | No R8, RG8 or A8 render target | Render-target formats | 2 |
 | Chrome's `--force-color-profile=srgb` | No RGBA16F render target | Tile-buffer state from the command | 2 |
 | `ASAHI_G15_MIN_DIM` | The kernel rejected a 3x766 target with EINVAL | Find and fix the failing check | 2 |
-| `ASAHI_G15_ALLOW_SYSVAL_TABLES`, `ASAHI_G15_ALLOW=all` for flat varyings | Opt-ins of this repository's mesa-0001 patch; tested only with YouTube in Firefox and Chrome | Hardware test, then on by default | 2 |
 | `ASAHI_G15_FAKE_MSAA` | No MSAA | MSAA | 4 |
 | Chrome's `--disable-gpu-rasterization` | Skia's stencil paths | Stencil-only targets and MSAA, after a trace | 3, 4 |
 | `ASAHI_G15_FAKE_ROBUSTNESS` | No robust buffer access, no reset status | Bounds-checked accesses; reset status once hangs recover | 7 |
@@ -180,11 +179,23 @@ built-in profile (same file, section 4).
   no sysval tables; this repository's
   [mesa-0001 patch](../patches/mesa-0001-g15-browser-emulation.patch) adds
   both as opt-ins (`ASAHI_G15_ALLOW_SYSVAL_TABLES`, `flat` in
-  `ASAHI_G15_ALLOW`). They already ran YouTube in Firefox and Chrome on a
-  16 GB J613 with no GPU faults or hangs (the patch's header). What is left
-  is a wider qualification, for example the desktop-GL run upstream used for
-  its other gates, then making them the default in the patch (and offering
-  them upstream), which removes both variables.
+  `ASAHI_G15_ALLOW`). **Done 2026-12-01: both on by default.** Piglit
+  on a 16 GB J613 (glsl-1.10, glsl-1.20, GLES 3.0, base vertex,
+  vertex/instance ID, flat and shade model; 3,550 tests, each with both off
+  and on, against llvmpipe): 17 flat-shading tests fixed, 0 regressed, no
+  crash or GPU error; G15 passes 2,468 tests to llvmpipe's 2,750 (GL 2.1
+  against 4.6, so many skip). The browser launchers no longer set either
+  variable; `ASAHI_G15_ALLOW_SYSVAL_TABLES=0` and `ASAHI_G15_ALLOW=none`
+  turn them off. Offering them upstream is still open.
+- **Transform feedback gives wrong results (open).**
+  `gles-3.0-transform-feedback-uniform-buffer-object` reads, through a
+  UBO, what a transform-feedback pass wrote, and gets wrong values on G15
+  (`0,1,1` where `0,0,0` is expected; llvmpipe passes). With flat varyings
+  off it only seemed to pass, because both of its draws were skipped. It is
+  the only transform-feedback test that runs: desktop GL 2.1 offers no
+  transform-feedback extension, so the others skip. Next: find whether the
+  feedback writes are missing, late (ordering with the following draw) or
+  wrong.
 
 ## 3. Depth and stencil
 
@@ -399,7 +410,7 @@ day to day. Sizes are rough judgements, not time estimates.
 | # | Piece | Where | Removes | Needs | Size |
 |---|---|---|---|---|---|
 | 1 | Offer KWin only the buffer layouts G15 renders (**done**, mesa-0002) | Mesa | `KWIN_DRM_USE_MODIFIERS=0` | tests | S |
-| 2 | Flat varyings and draw-parameter tables tested, then on by default | Mesa | two browser switches | tests | S |
+| 2 | Flat varyings and draw-parameter tables tested, then on by default (**done**, piglit) | Mesa | two browser switches | tests | S |
 | 3 | The EINVAL for thin targets | kernel | `ASAHI_G15_MIN_DIM` | tests | S |
 | 4 | R8, RG8, A8 and RGB10A2 render targets | Mesa | `ASAHI_G15_PROMOTE`, patch 0004, the 8-bit settings | tests | M |
 | 5 | Small and stencil-only depth/stencil targets | kernel, Mesa | skipped draws into small or stencil-only targets (plasmashell no longer needs it, section 3) | tests or a macOS capture | M |
@@ -422,7 +433,7 @@ compute.
 Upstream captured macOS under the m1n1 hypervisor on a J613 for its own
 work, so the "macOS capture" rows have a known method. The first steps need
 none: the wait is measured (section 1) and plasmashell is back on the GPU
-(section 3), and row 1 is done; next are rows 2 and 3.
+(section 3), and rows 1 and 2 are done; next is row 3.
 
 ## 9. The display path
 

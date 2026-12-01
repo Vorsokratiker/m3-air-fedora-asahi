@@ -1,17 +1,20 @@
 From: Vorsokratiker <47345848+Vorsokratiker@users.noreply.github.com>
-Subject: [PATCH] asahi/g15: opt-in emulation so Firefox and Chrome render on the G15 GPU
+Subject: [PATCH] asahi/g15: emulation so Firefox and Chrome render on the G15 GPU
 
-Applies on top of m3_gpu's mesa/g15-render.patch. Every feature is opt-in
-through an environment variable; without them the driver behaves as before,
-so the desktop compositor is unaffected even with this patch installed.
+Applies on top of m3_gpu's mesa/g15-render.patch. The sysval tables and
+flat varyings are on by default (qualified with piglit, below); every other
+feature is opt-in through an environment variable.
 
 - ASAHI_G15_PROMOTE=1: store R8/RG8/A8 textures as RGBA8 (the G15 draw path
   only renders RGBA8/BGRA8). Views compose the channel swizzle, render
   targets use the storage format, CPU transfers translate in both
   directions (agx_g15_texture_map/unmap).
-- ASAHI_G15_ALLOW_SYSVAL_TABLES=1: admit the driver's sysval UBO tables
-  (bindings 240+, draw parameters) in the bounded graphics profile.
-- ASAHI_G15_ALLOW=all (or a list with "flat"): admit flat-shaded varyings.
+- Sysval tables (default on; ASAHI_G15_ALLOW_SYSVAL_TABLES=0 turns them
+  off): admit the driver's sysval UBO tables (bindings 240+, draw
+  parameters) in the bounded graphics profile.
+- Flat varyings (default on, like the other gated features;
+  ASAHI_G15_ALLOW=none or a list without "flat" turns them off): admit
+  flat-shaded varyings.
 - ASAHI_G15_MIN_DIM=N: skip render targets below N pixels; the kernel
   rejected a 3x766 target (EINVAL) and the application aborted.
 - ASAHI_G15_FAKE_ROBUSTNESS=1: advertise EGL/GL robustness without the
@@ -19,9 +22,13 @@ so the desktop compositor is unaffected even with this patch installed.
 - ASAHI_G15_FAKE_MSAA=1: report 2x/4x and create such resources
   single-sampled (ANGLE needs MAX_SAMPLES >= 4 for ES 3.0).
 
-The ALLOW_SYSVAL_TABLES and flat paths were not qualified on hardware
-before; tested on a J613 (16 GB) with YouTube in Firefox and Chrome: no
-GPU faults, no hangs.
+Sysval tables and flat varyings ran YouTube in Firefox and Chrome on a
+J613 (16 GB) with no GPU faults or hangs. Piglit (glsl-1.10, glsl-1.20,
+GLES 3.0, base vertex, vertex/instance ID, flat and shade model; 3,550
+tests) with both off and on: 17 flat-shading tests fixed, 0 regressed, no
+crash or GPU error. gles-3.0-transform-feedback-uniform-buffer-object
+"passes" only with flat off, because its draws are then skipped; with them
+running it shows that transform feedback results are wrong on G15.
 
 SPDX-License-Identifier: MIT (same as the Mesa files it changes)
 ---
@@ -372,7 +379,7 @@ SPDX-License-Identifier: MIT (same as the Mesa files it changes)
      * the kernel and Mesa's tile programs support. Colour writes land in the
 --- a/src/gallium/drivers/asahi/agx_apple9.h
 +++ b/src/gallium/drivers/asahi/agx_apple9.h
-@@ -87,10 +87,18 @@
+@@ -87,10 +87,21 @@
      * buffer. Keep buffer stores and SSBOs outside the G15 graphics profile.
      * The graphics compiler's image mask describes fragment block exports. */
     bool resources = s->resource_count <= AGX_APPLE9_MAX_GRAPHICS_BUFFERS;
@@ -380,10 +387,13 @@ SPDX-License-Identifier: MIT (same as the Mesa files it changes)
 -      resources = s->resource_binding[i] <= AGX_APPLE9_GRAPHICS_SYSVAL_BINDING &&
 -                  (!fragment || s->resource_binding[i] < 32 ||
 -                   s->resource_binding[i] == AGX_APPLE9_GRAPHICS_SYSVAL_BINDING);
-+   /* Opt-in (not qualified on hardware): the driver's sysval UBO tables at
-+    * bindings 240+ (draw parameters for instance/base vertex, ...). The
-+    * submission path already binds them; only this gate excluded them. */
-+   const bool sysval_tables = getenv("ASAHI_G15_ALLOW_SYSVAL_TABLES") != NULL;
++   /* The driver's sysval UBO tables at bindings 240+ (draw parameters for
++    * instance/base vertex, ...). The submission path already binds them;
++    * only this gate excluded them. On by default (piglit: no regression,
++    * Firefox and Chrome need them); ASAHI_G15_ALLOW_SYSVAL_TABLES=0 turns
++    * them off. */
++   const char *sysval_env = getenv("ASAHI_G15_ALLOW_SYSVAL_TABLES");
++   const bool sysval_tables = !(sysval_env && !strcmp(sysval_env, "0"));
 +   for (unsigned i = 0; resources && i < s->resource_count; ++i) {
 +      unsigned b = s->resource_binding[i];
 +      if (sysval_tables && b >= 240 && b < 240 + 16)
@@ -395,13 +405,15 @@ SPDX-License-Identifier: MIT (same as the Mesa files it changes)
     return s->binary && s->binary_size && s->publication_count_valid &&
            s->preamble_size <= AGX_APPLE9_MAX_PREAMBLE_BYTES &&
            !s->scratch_size && resources &&
-@@ -160,6 +168,11 @@
+@@ -160,6 +171,13 @@
         (!allow || agx_g15_feature_allowed(allow, "linear")))
        t.apple9_linear_mask = (struct agx_apple9_interp_mask){0};
  
-+   /* Opt-in, not qualified on hardware: flat-shaded varyings. */
++   /* Flat-shaded varyings, on by default like the other gated features
++    * (piglit: 17 flat-shading tests fixed, none regressed). ASAHI_G15_ALLOW=none
++    * or a list without "flat" turns them off. */
 +   if ((t.apple9_flat_mask.lo || t.apple9_flat_mask.hi) &&
-+       allow && agx_g15_feature_allowed(allow, "flat"))
++       (!allow || agx_g15_feature_allowed(allow, "flat")))
 +      t.apple9_flat_mask = (struct agx_apple9_interp_mask){0};
 +
     /* Texture and sampler tables are stage-generic in the Apple9 launch ABI.
