@@ -344,18 +344,30 @@ versions would need tables per version, as the M1/M2 driver has.
 
 ## 7. Hangs, robustness and suspend
 
-- **GPU memory leak per client (fixed 2026-12-01, patch 0006).** Every
-  process that rendered on G15 left about 4.5 MB of pinned memory behind
-  when it exited: a keep-garbage heap of its render VA windows held its
-  freed nodes, each node held the heap's inner allocator, and dropping the
-  heap with garbage pending kept the inner allocator and its backing GEM
-  objects alive (a reference cycle). The 3,550 GL processes of a piglit run
-  filled 16 GB and froze the laptop. With patch 0006 the heap drains its
-  garbage when dropped. Measured on a 16 GB J613 (unevictable shmem in
-  `/proc/meminfo`): 20 single-draw test processes leaked 92 MB before and
-  1 MB after, 30 shader tests 133 MB before and 2 MB after. Upstream's
-  "1,000 fresh GL processes" test would leak about 4.5 GB, which a 24 GB
-  machine absorbs.
+- **GPU memory leak per client (open).** Every process that rendered on
+  G15 leaves about 4.5 MB of pinned memory behind when it exits, until the
+  next reboot: a keep-garbage heap of its render VA windows holds its freed
+  nodes, each node holds the heap's inner allocator, and dropping the heap
+  with garbage pending keeps the inner allocator and its backing GEM objects
+  alive (a reference cycle). Measured on a 16 GB J613 (unevictable shmem in
+  `/proc/meminfo`): 20 single-draw test processes leak 92 MB, 30 shader tests
+  133 MB; the 3,550 GL processes of a piglit run filled 16 GB and froze the
+  laptop. Upstream's "1,000 fresh GL processes" test leaks about 4.5 GB, which
+  a 24 GB machine absorbs. Until it is fixed, reboot after long test runs.
+
+  A first fix (2026-12-01) drained the garbage in `HeapAllocator::drop`. It
+  stopped the leak (1 to 2 MB for the same batches) but, about 2.5 minutes
+  into a piglit run beside a live Plasma session, the firmware stopped
+  draining its mapping-notification queue: `MMU: G15 q22 drain timed out
+  after 150 ms` on a shared bank-1 unmap, then `G15 fail-stop`, every
+  submission `ENODEV`, and the session ended. The same run on the leaking
+  driver had no drain timeout. The likely cause is that the windows (TVB,
+  TPC, context-switch region, all firmware-visible) are then unmapped
+  outside the job slot, while the firmware may still reference them; not
+  proven. Next attempt: release the windows' garbage only in `Vm::drop`,
+  which holds the job slot, after the queues released their firmware
+  resources, and test it with `g15_trace` and a test loop beside a live
+  session before desktop use.
 
 - **Hangs the firmware does not report** (endless shaders, some render
   hangs): the watchdog stops the GPU after 5 s, and the laptop needs a
