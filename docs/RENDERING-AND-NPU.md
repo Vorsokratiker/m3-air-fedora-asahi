@@ -109,6 +109,21 @@ paste -d= /tmp/g15-before /tmp/g15-after | awk -F= '
 frame. Upstream's `tools/desktop/g15top` shows the job rate and partial
 renders live (`sudo g15top`).
 
+**Measured** on a 16 GB J613 on 2026-12-01, 60 s each:
+
+| Workload | Submissions per second | Partial renders | Renders held by the wait |
+|---|---|---|---|
+| Idle desktop | 16.2 | 0 | 0.1 % of the time |
+| YouTube video in Chrome | 227.0 | 0 | 4.7 % of the time |
+
+During the video the wait costs about 47 ms per second, roughly 0.8 ms of a
+16.7 ms frame and 0.2 ms per submission; at 60 Hz (assumed, not measured)
+that is about 3.8 GPU jobs per frame. Removing the wait would win back about
+5 % here, so for video it is not the bottleneck, which supports doing rows 1
+to 3 of [section 8](#8-the-pieces-in-order) first. Workloads with more
+render passes per frame (scrolling with GPU rasterization, KWin blur) are
+not measured yet and may pay more.
+
 **Fix.** Lowering `g15_reseed_min_age_us` is no fix: retirement was seen to
 take up to 187 µs, and a hang needs a reboot. The fix is research on the
 laptop:
