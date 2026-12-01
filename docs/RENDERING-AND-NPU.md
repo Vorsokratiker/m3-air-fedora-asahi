@@ -376,14 +376,42 @@ versions would need tables per version, as the M1/M2 driver has.
      about 1,660 tests, with 22 q22 records unconsumed (`read=204
      write=226`). Diff kept outside the repository (`reap-final.diff`).
 
-  So the job slot is not enough: releasing what the old driver leaked sends
-  the firmware mapping notifications it does not keep up with, or unmaps
-  something it still uses. A suspect is the persistent fixed sections, which
-  may hold firmware-shared bank-1 mappings; not proven. Next: run attempt 2
-  with `g15_trace` to see which unmaps the reap sends, then try releasing
-  only the window heaps' own blocks, or fewer per submit. Measuring note:
-  batches of 20 processes are too noisy (a one-time step of about 115 MB
-  that is released later); compare the trend over 100 or more.
+  A q22 trace of attempt 2 (counters per phase, every drain timed) ruled
+  out an overload: the reap sent no unmap and 184 map records over about
+  1,170 released clients; nearly all q22 traffic (22,000 map and 22,000
+  unmap records) came from ordinary client start and exit, which the
+  leaking driver sends too. The slowest drain before the hang took 317 µs
+  and at most 24 records ever waited; the timeout came in ordinary traffic
+  with 2 records pending. The firmware stopped abruptly, at the same place
+  in both runs (piglit test 1,662 and 1,664, ordinary 0.06 s
+  `fs-temp-array-mat2-index-*` tests that pass on the leaking driver),
+  while 2,000 runs of 100 simple shader tests never hung. So the release
+  probably leaves a lasting state that an earlier, different client in the
+  sequence sets up and a later mapping trips over, for example a released
+  range that gets reused while the firmware still holds a stale view of
+  it. Two follow-up builds narrowed it down (2026-12-01, each one piglit
+  run):
+
+  - Keeping each dead client's `mmu::Vm` alive (no slot GPTBAT
+    invalidation, 0 counted): still hung at the same place, with the same 8
+    stuck q22 records as before. Slot reuse is not the cause.
+  - Also keeping each dead client's render UMA heap: ran out of memory
+    after 228 tests (Shmem 14.9 GB), because each holds about 100 MB. The
+    leaking driver already frees these heaps on every exit without trouble
+    (it leaks only 4.5 MB per client), so the render UMA pool is not the
+    cause either.
+
+  What remains are the render window heaps themselves: the native TVB, TPC
+  and context-switch region. The firmware evidently still refers to a dead
+  client's windows, so freeing their memory, even with the job slot held,
+  lets the firmware write into reused pages until its q22 processing hangs.
+  A real fix needs the firmware-side release of these regions, which this
+  driver does not know yet. Next: trace on macOS (m1n1 hypervisor, as
+  upstream did) what Apple sends to the firmware when a GPU client with
+  render work exits, then do the same before freeing the windows. The
+  trace builds and their diffs (`reap-final`, `q22-trace`, `q22-trace2`,
+  `keepvm`, `keepuma`) are kept outside the repository. Until then the
+  leak stays; reboot between long test runs.
 
 - **Hangs the firmware does not report** (endless shaders, some render
   hangs): the watchdog stops the GPU after 5 s, and the laptop needs a
