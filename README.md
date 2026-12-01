@@ -32,6 +32,7 @@ What it adds on top of upstream:
 | [patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch](patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch) | The M3's USB-C PHY only has a known HBR2 DisplayPort setup, but the display driver offered HBR3. With an HBR3-capable hub the link failed ("only HBR2 link setup is known (asked 3)"). |
 | [patches/0004-drm-apple-no-10bit-formats-option.patch](patches/0004-drm-apple-no-10bit-formats-option.patch) | Adds `appledrm.no_10bit_formats`. On the Apple display driver KWin picked a 10-bit format the G15 Mesa can't render into, so the GPU desktop stayed black. `KWIN_DRM_PREFER_COLOR_DEPTH` doesn't help: the driver has no "max bpc" property. |
 | [patches/0005-brcmfmac-report-port-authorized-4way-offload.patch](patches/0005-brcmfmac-report-port-authorized-4way-offload.patch) | Backport of upstream's "wifi: brcmfmac: cfg80211: Report port_authorized for 4-way HS offload" (Janne Grunau). Fedora's wpa_supplicant 2.12 dropped the revert that kept Apple's Broadcom Wi-Fi working, so without it every WPA2 connection times out after associating. The stock Asahi kernel 7.3.4 already has it. |
+| [patches/mesa-0002-g15-offer-renderable-modifiers.patch](patches/mesa-0002-g15-offer-renderable-modifiers.patch) | On G15, Mesa offers only the buffer layouts it renders to (linear and uncompressed GPU-tiled, not compressed), so KWin can use modifiers on the Apple display driver. Without it, set `touch ~/.config/g15-plasma-no-modifiers`. |
 | [patches/mesa-0001-g15-browser-emulation.patch](patches/mesa-0001-g15-browser-emulation.patch) | Opt-in Mesa emulation so browsers render on G15: 1- and 2-channel 8-bit textures stored as RGBA8, the draw-parameters table and flat varyings admitted, a minimum render size, and fake robustness and multisampling for Chrome's ANGLE. Without the environment variables nothing changes. |
 | [scripts/install-browser-launchers.sh](scripts/install-browser-launchers.sh), [files/g15-browser.in](files/g15-browser.in) | Makes the normal Firefox and Google Chrome (menu entries and commands, normal profiles) start with the right variables and switches; on another kernel they start as usual. |
 | [patches/libva-v4l2-request-0001-apple-avd-chrome.patch](patches/libva-v4l2-request-0001-apple-avd-chrome.patch), [scripts/build-libva-v4l2-request.sh](scripts/build-libva-v4l2-request.sh) | Fixes megi's VA-API driver for V4L2 stateless decoders so Chrome decodes video on the M3's AVD: frames Chrome imports before decoding stayed empty (green), AV1 buffers in Chrome's order were dropped, a teardown race crashed ffmpeg. Fedora's packaged version is from 2019 and doesn't work. |
@@ -173,11 +174,14 @@ sudo dnf install patchelf
 ~/g15/m3-air-fedora-asahi/scripts/fix-mesa-runpath.sh ~/g15/mesa
 ```
 
-To let browsers render on the GPU later (step 13), add the emulation patch
-and rebuild. `build.sh` must not run again afterwards: it re-applies its own
-patch and stops if the tree has other changes, so rebuild with `ninja`:
+Then add this repository's Mesa patches and rebuild: mesa-0002 lets KWin
+use buffer modifiers on the Apple display driver (step 12), mesa-0001 lets
+browsers render on the GPU (step 13). `build.sh` must not run again
+afterwards: it re-applies its own patch and stops if the tree has other
+changes, so rebuild with `ninja`:
 
 ```sh
+git -C ~/g15/mesa-src apply ~/g15/m3-air-fedora-asahi/patches/mesa-0002-g15-offer-renderable-modifiers.patch
 git -C ~/g15/mesa-src apply ~/g15/m3-air-fedora-asahi/patches/mesa-0001-g15-browser-emulation.patch
 podman exec g15-compiler ninja -C $HOME/g15/mesa-src/build install
 ~/g15/m3-air-fedora-asahi/scripts/fix-mesa-runpath.sh ~/g15/mesa
@@ -489,7 +493,7 @@ journalctl -b -1 _UID=$(id -u plasmalogin)         # the login screen
 | The camera app stays black; the kernel log shows `IO: timed out ... OPCODE 0x0101` | The camera fix isn't loaded (step 10). After a failed attempt the camera stays stuck until you reboot. |
 | `Direct firmware load for apple/avd-fw-v4-t0.bin failed` | The decoder firmware is missing: `sudo dnf install avd-fw` (step 11). |
 | No Linux entry starts after `install-display.sh` | Restore m1n1 from macOS or Recovery: [docs/RECOVERY.md](docs/RECOVERY.md). |
-| Black desktop after login, login screen fine (display setup) | Hold the power button and start again: without `~/.config/g15-plasma-gpu` the next boot is on the CPU (Ctrl+Alt+F3 doesn't work there). In the log: "G15 colour target refused: b10g10r10a2" means `appledrm.no_10bit_formats=1` is missing (patch 0004, step 12); refused tiled/compressed targets mean the generator lacks `KWIN_DRM_USE_MODIFIERS=0`; "Failed to create gbm device" means you switched renderers by logging out instead of rebooting. |
+| Black desktop after login, login screen fine (display setup) | Hold the power button and start again: without `~/.config/g15-plasma-gpu` the next boot is on the CPU (Ctrl+Alt+F3 doesn't work there). In the log: "G15 colour target refused: b10g10r10a2" means `appledrm.no_10bit_formats=1` is missing (patch 0004, step 12); refused tiled/compressed targets mean the G15 Mesa lacks mesa-0002 (rebuild with it, or `touch ~/.config/g15-plasma-no-modifiers` and reboot); "Failed to create gbm device" means you switched renderers by logging out instead of rebooting. |
 | Monitor works once, not after replugging | Known limit (step 12): reboot with the hub connected. |
 | A browser window stays empty and the desktop gets mouse trails | The browser renders on G15 without the emulation, e.g. started as `/usr/bin/firefox` instead of the launcher (step 13). |
 | YouTube's picture lags behind the sound | CPU rendering can't keep up at 2560x1600: install the browser launcher (step 13). |

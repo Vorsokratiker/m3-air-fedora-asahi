@@ -1,0 +1,87 @@
+From: Vorsokratiker <47345848+Vorsokratiker@users.noreply.github.com>
+Subject: [PATCH] asahi/g15: offer only the buffer layouts G15 renders to
+
+Applies on top of m3_gpu's mesa/g15-render.patch (and, independently of,
+mesa-0001). On G15, agx_query_dmabuf_modifiers and
+agx_is_dmabuf_modifier_supported advertised
+DRM_FORMAT_MOD_APPLE_GPU_TILED_COMPRESSED, although the G15 path never
+allocates compressed buffers and agx_g15_render_target_supported refuses
+them. A compositor could then pick a scanout layout it cannot draw to
+(black desktop on the Apple display driver), which this repository works
+around with KWIN_DRM_USE_MODIFIERS=0.
+
+Now G15 offers LINEAR and, with g15_formats (the default), uncompressed
+APPLE_GPU_TILED; other devices are unchanged.
+
+SPDX-License-Identifier: MIT (same as the Mesa files it changes)
+---
+--- a/src/gallium/drivers/asahi/agx_pipe.c
++++ b/src/gallium/drivers/asahi/agx_pipe.c
+@@ -3163,27 +3163,47 @@
+    return true;
+ }
+ 
++/* G15 renders only into linear targets and, with g15_formats, uncompressed
++ * GPU-tiled ones (agx_g15_render_target_supported), and never allocates
++ * compressed buffers (agx_compression_allowed). Offer only those layouts, so
++ * a compositor does not pick a buffer the G15 path then refuses to draw to. */
++static bool
++agx_modifier_offered(const struct agx_device *dev, uint64_t modifier)
++{
++   if (!dev->g15_graphics)
++      return true;
++   if (modifier == DRM_FORMAT_MOD_APPLE_GPU_TILED_COMPRESSED)
++      return false;
++   if (modifier == DRM_FORMAT_MOD_APPLE_GPU_TILED)
++      return dev->g15_formats;
++   return true;
++}
++
+ static void
+ agx_query_dmabuf_modifiers(struct pipe_screen *screen, enum pipe_format format,
+                            int max, uint64_t *modifiers,
+                            unsigned int *external_only, int *out_count)
+ {
+-   int i;
+-
+-   if (max == 0) {
+-      *out_count = ARRAY_SIZE(agx_best_modifiers);
+-      return;
+-   }
++   const struct agx_device *dev = agx_device(screen);
++   int n = 0;
+ 
+-   for (i = 0; i < ARRAY_SIZE(agx_best_modifiers) && i < max; i++) {
++   for (unsigned i = 0; i < ARRAY_SIZE(agx_best_modifiers); i++) {
++      if (!agx_modifier_offered(dev, agx_best_modifiers[i]))
++         continue;
++      if (max == 0) {
++         n++;
++         continue;
++      }
++      if (n >= max)
++         break;
+       if (external_only)
+-         external_only[i] = 0;
++         external_only[n] = 0;
+ 
+-      modifiers[i] = agx_best_modifiers[i];
++      modifiers[n++] = agx_best_modifiers[i];
+    }
+ 
+-   /* Return the number of modifiers copied */
+-   *out_count = i;
++   /* Return the number of modifiers copied (or available, for max == 0) */
++   *out_count = n;
+ }
+ 
+ static bool
+@@ -3195,7 +3215,7 @@
+ 
+    for (unsigned i = 0; i < ARRAY_SIZE(agx_best_modifiers); ++i) {
+       if (agx_best_modifiers[i] == modifier)
+-         return true;
++         return agx_modifier_offered(agx_device(screen), modifier);
+    }
+ 
+    return false;

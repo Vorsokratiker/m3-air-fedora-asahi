@@ -58,7 +58,6 @@ unless they name Gravity Mesa or m1n1; function and parameter names are in
 | `ASAHI_G15_PROMOTE` | No R8, RG8 or A8 render target | Render-target formats | 2 |
 | Chrome's `--force-color-profile=srgb` | No RGBA16F render target | Tile-buffer state from the command | 2 |
 | `ASAHI_G15_MIN_DIM` | The kernel rejected a 3x766 target with EINVAL | Find and fix the failing check | 2 |
-| `KWIN_DRM_USE_MODIFIERS=0` | Mesa offers a compressed layout that G15 refuses to render to | Offer only layouts G15 renders | 2 |
 | `ASAHI_G15_ALLOW_SYSVAL_TABLES`, `ASAHI_G15_ALLOW=all` for flat varyings | Opt-ins of this repository's mesa-0001 patch; tested only with YouTube in Firefox and Chrome | Hardware test, then on by default | 2 |
 | `ASAHI_G15_FAKE_MSAA` | No MSAA | MSAA | 4 |
 | Chrome's `--disable-gpu-rasterization` | Skia's stencil paths | Stencil-only targets and MSAA, after a trace | 3, 4 |
@@ -169,7 +168,12 @@ built-in profile (same file, section 4).
   `DRM_FORMAT_MOD_APPLE_GPU_TILED_COMPRESSED` on G15 too, while
   `agx_g15_render_target_supported` refuses compressed targets. Offering
   only the layouts G15 renders should make `KWIN_DRM_USE_MODIFIERS=0`
-  unnecessary; test that. Framebuffer compression itself comes later: even
+  unnecessary. **Done 2026-12-01** in this repository's
+  [mesa-0002 patch](../patches/mesa-0002-g15-offer-renderable-modifiers.patch):
+  on a trial boot without the variable, KWin on the Apple display driver
+  chose linear AR24 scanout buffers (`modifier=0x0` in DRM debugfs), Mesa
+  refused no targets, and the GPU reported `crashed=0`; the variable is no
+  longer set. Framebuffer compression itself comes later: even
   Gravity Mesa's M4 test runs keep compression off.
 - **Flat varyings and draw-parameter tables.** The M4 path has both. At
   `232d2d8` upstream's G15 path refuses shaders with flat varyings and admits
@@ -364,7 +368,7 @@ day to day. Sizes are rough judgements, not time estimates.
 
 | # | Piece | Where | Removes | Needs | Size |
 |---|---|---|---|---|---|
-| 1 | Offer KWin only the buffer layouts G15 renders | Mesa | `KWIN_DRM_USE_MODIFIERS=0`, if the test confirms it | tests | S |
+| 1 | Offer KWin only the buffer layouts G15 renders (**done**, mesa-0002) | Mesa | `KWIN_DRM_USE_MODIFIERS=0` | tests | S |
 | 2 | Flat varyings and draw-parameter tables tested, then on by default | Mesa | two browser switches | tests | S |
 | 3 | The EINVAL for thin targets | kernel | `ASAHI_G15_MIN_DIM` | tests | S |
 | 4 | R8, RG8, A8 and RGB10A2 render targets | Mesa | `ASAHI_G15_PROMOTE`, patch 0004, the 8-bit settings | tests | M |
@@ -388,7 +392,7 @@ compute.
 Upstream captured macOS under the m1n1 hypervisor on a J613 for its own
 work, so the "macOS capture" rows have a known method. The first steps need
 none: the wait is measured (section 1) and plasmashell is back on the GPU
-(section 3); next are rows 1 to 3.
+(section 3), and row 1 is done; next are rows 2 and 3.
 
 ## 9. The display path
 
