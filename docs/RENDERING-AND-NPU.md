@@ -38,7 +38,8 @@ unless they name Gravity Mesa or m1n1; function and parameter names are in
   KWin a compressed buffer layout that G15 cannot render to; m1n1 can fill
   in the GPU's memory regions from Apple's device tree for any RAM size once
   it supports the T8122, which replaces patch 0001; flat varyings and
-  draw-parameter tables need only a hardware test.
+  draw-parameter tables, enabled by this repository's own Mesa patch, need
+  only a wider hardware test before they can be on by default.
 - **The largest structural cost has no known fix yet:** one GPU job at a
   time and a 300 µs wait after each render. Finding the firmware's signal
   for the end of a job is research; the driver's counters show what the wait
@@ -59,7 +60,7 @@ unless they name Gravity Mesa or m1n1; function and parameter names are in
 | Chrome's `--force-color-profile=srgb` | No RGBA16F render target | Tile-buffer state from the command | 2 |
 | `ASAHI_G15_MIN_DIM` | The kernel rejected a 3x766 target with EINVAL | Find and fix the failing check | 2 |
 | `KWIN_DRM_USE_MODIFIERS=0` | Mesa offers a compressed layout that G15 refuses to render to | Offer only layouts G15 renders | 2 |
-| `ASAHI_G15_ALLOW_SYSVAL_TABLES`, `ASAHI_G15_ALLOW=all` for flat varyings | Not tested on G15 | Hardware test, then on by default | 2 |
+| `ASAHI_G15_ALLOW_SYSVAL_TABLES`, `ASAHI_G15_ALLOW=all` for flat varyings | Opt-ins of this repository's mesa-0001 patch; tested only with YouTube in Firefox and Chrome | Hardware test, then on by default | 2 |
 | `ASAHI_G15_FAKE_MSAA` | No MSAA | MSAA | 4 |
 | Chrome's `--disable-gpu-rasterization` | Skia's stencil paths | Stencil-only targets and MSAA, after a trace | 3, 4 |
 | `ASAHI_G15_FAKE_ROBUSTNESS` | No robust buffer access, no reset status | Bounds-checked accesses; reset status once hangs recover | 7 |
@@ -156,9 +157,16 @@ built-in profile (same file, section 4).
   only the layouts G15 renders should make `KWIN_DRM_USE_MODIFIERS=0`
   unnecessary; test that. Framebuffer compression itself comes later: even
   Gravity Mesa's M4 test runs keep compression off.
-- **Flat varyings and draw-parameter tables.** The M4 path has both; on G15
-  they are gated as untested. A hardware test, then on by default, removes
-  `ASAHI_G15_ALLOW_SYSVAL_TABLES` and the `flat` gate.
+- **Flat varyings and draw-parameter tables.** The M4 path has both. At
+  `232d2d8` upstream's G15 path refuses shaders with flat varyings and admits
+  no sysval tables; this repository's
+  [mesa-0001 patch](../patches/mesa-0001-g15-browser-emulation.patch) adds
+  both as opt-ins (`ASAHI_G15_ALLOW_SYSVAL_TABLES`, `flat` in
+  `ASAHI_G15_ALLOW`). They already ran YouTube in Firefox and Chrome on a
+  16 GB J613 with no GPU faults or hangs (the patch's header). What is left
+  is a wider qualification, for example the desktop-GL run upstream used for
+  its other gates, then making them the default in the patch (and offering
+  them upstream), which removes both variables.
 
 ## 3. Depth and stencil
 
@@ -192,14 +200,25 @@ start plasmashell once on the GPU with `AGX_G15_TRACE_TARGET=1` and read the
 framebuffer sizes (`... 300x50 fb 300x50 ...`). The same trace shows whether
 Chrome's rasterizer attaches stencil without depth.
 
+Until the trace confirms it, the size limit is a hypothesis. The comment in
+[`files/g15-plasmashell-cpu.conf`](../files/g15-plasmashell-cpu.conf) still
+gives stencil clipping as the cause; update it with whatever the trace shows.
+Check first that the drop-in is installed
+(`systemctl --user cat plasma-plasmashell` lists `70-g15-cpu.conf`): if it is
+not, plasmashell already runs on the G15 Mesa and the trace can be read from
+its journal.
+
 In a terminal of the GPU session (save your work first: a GPU hang needs a
-reboot):
+reboot). `G15_MESA` is the install prefix of the G15 Mesa, the value the
+installed environment generator
+(`/etc/systemd/user-environment-generators/70-g15-plasma`) sets:
 
 ```sh
+G15_MESA=$(sed -n 's/^G15_MESA=//p' /etc/systemd/user-environment-generators/70-g15-plasma)
 systemctl --user stop plasma-plasmashell
-env -u QT_QUICK_BACKEND LD_LIBRARY_PATH=$HOME/g15/mesa/lib \
-    GBM_BACKENDS_PATH=$HOME/g15/mesa/lib/gbm \
-    __EGL_VENDOR_LIBRARY_FILENAMES=$HOME/g15/mesa/50_g15_mesa.json \
+env -u QT_QUICK_BACKEND LD_LIBRARY_PATH=$G15_MESA/lib \
+    GBM_BACKENDS_PATH=$G15_MESA/lib/gbm \
+    __EGL_VENDOR_LIBRARY_FILENAMES=$G15_MESA/50_g15_mesa.json \
     ASAHI_G15_GRAPHICS=1 AGX_G15_TRACE_TARGET=1 plasmashell 2> /tmp/plasmashell-g15.log
 # open the volume OSD, a tooltip and a few panel pop-ups, then press Ctrl+C
 systemctl --user start plasma-plasmashell
@@ -295,6 +314,12 @@ chips; for the T8122 it stops with "unsupported chip". The pieces:
   leakage fuses and a few T8122 constants reproduced every power word of a
   macOS capture (`docs/g15-spec/20-firmware-and-submission.md`, "Power and
   clock data").
+
+[hw-macos-adt.md](hw-macos-adt.md) is the reference for this work: on this
+16 GB J613 the `uat` regions that iBoot hands macOS match patch 0001's
+addresses, so m1n1's output can be checked against them. Apple's device tree
+also carries `gpu-region-base` and `gfx-data-base`, which patch 0001 does
+not set; find out whether the T8122 path needs them.
 
 Then one kernel works on 8, 16 and 24 GB machines, and the runtime overlay
 loses its hard-coded addresses. The other built-in values (render profile,
