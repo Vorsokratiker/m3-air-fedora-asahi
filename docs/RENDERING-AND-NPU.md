@@ -192,6 +192,20 @@ start plasmashell once on the GPU with `AGX_G15_TRACE_TARGET=1` and read the
 framebuffer sizes (`... 300x50 fb 300x50 ...`). The same trace shows whether
 Chrome's rasterizer attaches stencil without depth.
 
+In a terminal of the GPU session (save your work first: a GPU hang needs a
+reboot):
+
+```sh
+systemctl --user stop plasma-plasmashell
+env -u QT_QUICK_BACKEND LD_LIBRARY_PATH=$HOME/g15/mesa/lib \
+    GBM_BACKENDS_PATH=$HOME/g15/mesa/lib/gbm \
+    __EGL_VENDOR_LIBRARY_FILENAMES=$HOME/g15/mesa/50_g15_mesa.json \
+    ASAHI_G15_GRAPHICS=1 AGX_G15_TRACE_TARGET=1 plasmashell 2> /tmp/plasmashell-g15.log
+# open the volume OSD, a tooltip and a few panel pop-ups, then press Ctrl+C
+systemctl --user start plasma-plasmashell
+grep 'G15 ' /tmp/plasmashell-g15.log | sort | uniq -c | sort -rn | head -20
+```
+
 **Pieces.**
 
 - **Small depth and stencil targets.** The kernel's checks assume the tiling

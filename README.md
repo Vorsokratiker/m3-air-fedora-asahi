@@ -87,7 +87,12 @@ apply too: GLES 3.0 / desktop GL 2.1, one GPU job at a time, no GPU suspend.
 
 The pieces the G15 driver needs so that the workarounds here can go,
 including a compute path, and what the Neural Engine could take over:
-[docs/RENDERING-AND-NPU.md](docs/RENDERING-AND-NPU.md).
+[docs/RENDERING-AND-NPU.md](docs/RENDERING-AND-NPU.md). Two checks help decide
+which fixes come first, and neither changes a setting: the counter snippet
+in [section 1](docs/RENDERING-AND-NPU.md#1-one-job-at-a-time-and-the-wait-after-each-render)
+measures how long renders wait for the previous one, and the plasmashell
+trace in [section 3](docs/RENDERING-AND-NPU.md#3-depth-and-stencil) shows
+which targets the G15 Mesa refuses.
 
 ## Requirements
 
