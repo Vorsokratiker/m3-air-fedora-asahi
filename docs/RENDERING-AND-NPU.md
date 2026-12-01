@@ -54,6 +54,7 @@ unless they name Gravity Mesa or m1n1; function and parameter names are in
 |---|---|---|---|
 | patch 0001 (16 GB addresses) | The overlay hard-codes the GPU memory regions of a 24 GB J613 | m1n1 fills them in from Apple's device tree, as it does for M1 and M2 | 6 |
 | `fix-mesa-runpath.sh` | KWin ignores `LD_LIBRARY_PATH` | Install the G15 Mesa as the system Mesa (a package); no driver change | - |
+| plasmashell on the CPU (`QT_QUICK_BACKEND=software`), inherited by Qt Quick apps started from the panel | Depth targets under 64 px are refused (volume OSD: 417x60) | Small and stencil-only depth/stencil targets | 3 |
 | patch 0004, `allow_rgb10_configs=false`, `KWIN_DRM_PREFER_COLOR_DEPTH=24` | No RGB10A2 render target | Render-target formats | 2 |
 | `ASAHI_G15_PROMOTE` | No R8, RG8 or A8 render target | Render-target formats | 2 |
 | Chrome's `--force-color-profile=srgb` | No RGBA16F render target | Tile-buffer state from the command | 2 |
@@ -233,11 +234,16 @@ their depth targets were refused for being smaller than 64 pixels.
 Mesa (`libgallium` from the G15 prefix mapped, `/dev/dri/renderD128` open)
 and `AGX_G15_TRACE_TARGET=1` for 90 s while the volume OSD, tooltips, the
 app menu and panel pop-ups were opened: no `G15 ` refusal lines, and every
-one of them drew correctly. plasmashell therefore renders on the G15 GPU on
-the current Mesa, and this repository no longer keeps it on the CPU; Qt
-Quick apps started from the panel render on the GPU with it. The earlier
-empty boxes were most likely fixed by a later Mesa build; which change fixed
-them is not known.
+one of them drew correctly, so this repository put plasmashell back on the
+GPU.
+
+**Corrected the same evening:** in a normal session the volume OSD was empty
+again, and plasmashell's log showed the cause, 798 times the same line:
+`G15 depth target refused: z24_unorm_s8_uint … 417x60 fb 417x60`. The OSD is
+60 pixels high, under the 64-pixel minimum, so every draw into it is
+skipped. The 90-second trace above had evidently not caught that case. So
+the guess was right: plasmashell is on the CPU renderer again
+(`files/g15-plasmashell-cpu.conf`), and row 5 is what brings it back.
 
 To repeat the trace, for example after a Mesa update, run in a terminal of
 the GPU session (save your work first: a GPU hang needs a reboot).
@@ -271,8 +277,10 @@ depth.
   stencil load and store bits (14 and 18), so Mesa has to admit a
   framebuffer without a depth part and set only those bits.
 
-plasmashell does not need these pieces (see above); other apps that draw
-into small or stencil-only targets, such as Chrome's rasterizer, still do.
+Together they bring plasmashell back to the GPU (its volume OSD needs a
+417x60 depth/stencil target), and with it every Qt Quick (Kirigami) app
+started from the panel, such as System Settings and Discover, which inherit
+`QT_QUICK_BACKEND=software`; Chrome's rasterizer needs them too.
 
 ## 4. MSAA
 
@@ -449,7 +457,7 @@ day to day. Sizes are rough judgements, not time estimates.
 | 2 | Flat varyings and draw-parameter tables tested, then on by default (**done**, piglit) | Mesa | two browser switches | tests | S |
 | 3 | The EINVAL for thin targets (**done**, mesa-0003) | Mesa | `ASAHI_G15_MIN_DIM` | tests | S |
 | 4 | R8, RG8, A8 and RGB10A2 render targets | Mesa | `ASAHI_G15_PROMOTE`, patch 0004, the 8-bit settings | tests | M |
-| 5 | Small and stencil-only depth/stencil targets | kernel, Mesa | skipped draws into small or stencil-only targets (plasmashell no longer needs it, section 3) | tests or a macOS capture | M |
+| 5 | Small and stencil-only depth/stencil targets | kernel, Mesa | skipped draws into small or stencil-only targets (plasmashell's 417x60 OSD, section 3) | tests or a macOS capture | M |
 | 6 | GPU setup from Apple's device tree | m1n1, device tree, overlay | patch 0001 | tests | M |
 | 7 | Tile-buffer state from the command: RGBA16F, several targets | kernel, Mesa | Chrome's colour-profile switch | macOS capture | M |
 | 8 | Compute in GL contexts, the M4 compute ABI, spill memory, compute registers | Mesa, kernel | no GPU compute, glmark2's terrain scene refused | tests, port | L |
@@ -468,7 +476,7 @@ compute.
 
 Upstream captured macOS under the m1n1 hypervisor on a J613 for its own
 work, so the "macOS capture" rows have a known method. The first steps need
-none: the wait is measured (section 1) and plasmashell is back on the GPU
+none: the wait is measured (section 1), the plasmashell refusal is traced
 (section 3), and rows 1 to 3 are done; next is row 4.
 
 ## 9. The display path
