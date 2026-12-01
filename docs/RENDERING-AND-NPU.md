@@ -54,7 +54,6 @@ unless they name Gravity Mesa or m1n1; function and parameter names are in
 |---|---|---|---|
 | patch 0001 (16 GB addresses) | The overlay hard-codes the GPU memory regions of a 24 GB J613 | m1n1 fills them in from Apple's device tree, as it does for M1 and M2 | 6 |
 | `fix-mesa-runpath.sh` | KWin ignores `LD_LIBRARY_PATH` | Install the G15 Mesa as the system Mesa (a package); no driver change | - |
-| plasmashell on the CPU (`QT_QUICK_BACKEND=software`), inherited by Qt Quick apps started from the panel | Probably refused small depth-stencil targets | Small and stencil-only depth/stencil targets | 3 |
 | patch 0004, `allow_rgb10_configs=false`, `KWIN_DRM_PREFER_COLOR_DEPTH=24` | No RGB10A2 render target | Render-target formats | 2 |
 | `ASAHI_G15_PROMOTE` | No R8, RG8 or A8 render target | Render-target formats | 2 |
 | Chrome's `--force-color-profile=srgb` | No RGBA16F render target | Tile-buffer state from the command | 2 |
@@ -203,29 +202,24 @@ built-in profile (same file, section 4).
   starts from the clear value in every render, and is lost when a partial
   render splits the render.
 
-**What this means here.** The commit that moved plasmashell to the CPU gives
-"the G15 driver refuses depth/stencil targets with a separate stencil" as
-the cause. A comment above the depth check still says that stencil tests are
-refused, and the refusal trace prints `sep 1` for a separate stencil buffer,
-but the check itself tests for neither. Pop-ups, OSDs and tooltips are small
-windows: one side under 64 pixels is enough to get their depth target
-refused, and then nothing of the window is drawn. To confirm the cause,
-start plasmashell once on the GPU with `AGX_G15_TRACE_TARGET=1` and read the
-`G15 depth target refused:` lines; each prints the attachment and
-framebuffer sizes (`... 300x50 fb 300x50 ...`). The same trace shows whether
-Chrome's rasterizer attaches stencil without depth.
+**What this means here.** plasmashell was moved to the CPU because its
+pop-ups and OSDs came out as empty boxes on G15. The plan's guess was that
+their depth targets were refused for being smaller than 64 pixels.
 
-Until the trace confirms it, the size limit is a hypothesis. The comment in
-[`files/g15-plasmashell-cpu.conf`](../files/g15-plasmashell-cpu.conf) still
-gives stencil clipping as the cause; update it with whatever the trace shows.
-Check first that the drop-in is installed
-(`systemctl --user cat plasma-plasmashell` lists `70-g15-cpu.conf`): if it is
-not, plasmashell already runs on the G15 Mesa and the trace can be read from
-its journal.
+**Traced 2026-12-01** on a 16 GB J613, with plasmashell started on the G15
+Mesa (`libgallium` from the G15 prefix mapped, `/dev/dri/renderD128` open)
+and `AGX_G15_TRACE_TARGET=1` for 90 s while the volume OSD, tooltips, the
+app menu and panel pop-ups were opened: no `G15 ` refusal lines, and every
+one of them drew correctly. plasmashell therefore renders on the G15 GPU on
+the current Mesa, and this repository no longer keeps it on the CPU; Qt
+Quick apps started from the panel render on the GPU with it. The earlier
+empty boxes were most likely fixed by a later Mesa build; which change fixed
+them is not known.
 
-In a terminal of the GPU session (save your work first: a GPU hang needs a
-reboot). `G15_MESA` is the install prefix of the G15 Mesa, the value the
-installed environment generator
+To repeat the trace, for example after a Mesa update, run in a terminal of
+the GPU session (save your work first: a GPU hang needs a reboot).
+`G15_MESA` is the install prefix of the G15 Mesa, the value the installed
+environment generator
 (`/etc/systemd/user-environment-generators/70-g15-plasma`) sets:
 
 ```sh
@@ -240,6 +234,9 @@ systemctl --user start plasma-plasmashell
 grep 'G15 ' /tmp/plasmashell-g15.log | sort | uniq -c | sort -rn | head -20
 ```
 
+The same trace shows whether Chrome's rasterizer attaches stencil without
+depth.
+
 **Pieces.**
 
 - **Small depth and stencil targets.** The kernel's checks assume the tiling
@@ -251,9 +248,8 @@ grep 'G15 ' /tmp/plasmashell-g15.log | sort | uniq -c | sort -rn | head -20
   stencil load and store bits (14 and 18), so Mesa has to admit a
   framebuffer without a depth part and set only those bits.
 
-Together they bring plasmashell back to the GPU, and with it every Qt Quick
-(Kirigami) app started from the panel, such as System Settings and Discover,
-which today inherit `QT_QUICK_BACKEND=software`.
+plasmashell does not need these pieces (see above); other apps that draw
+into small or stencil-only targets, such as Chrome's rasterizer, still do.
 
 ## 4. MSAA
 
@@ -372,7 +368,7 @@ day to day. Sizes are rough judgements, not time estimates.
 | 2 | Flat varyings and draw-parameter tables tested, then on by default | Mesa | two browser switches | tests | S |
 | 3 | The EINVAL for thin targets | kernel | `ASAHI_G15_MIN_DIM` | tests | S |
 | 4 | R8, RG8, A8 and RGB10A2 render targets | Mesa | `ASAHI_G15_PROMOTE`, patch 0004, the 8-bit settings | tests | M |
-| 5 | Small and stencil-only depth/stencil targets | kernel, Mesa | plasmashell and Qt Quick apps on the CPU | tests or a macOS capture | M |
+| 5 | Small and stencil-only depth/stencil targets | kernel, Mesa | skipped draws into small or stencil-only targets (plasmashell no longer needs it, section 3) | tests or a macOS capture | M |
 | 6 | GPU setup from Apple's device tree | m1n1, device tree, overlay | patch 0001 | tests | M |
 | 7 | Tile-buffer state from the command: RGBA16F, several targets | kernel, Mesa | Chrome's colour-profile switch | macOS capture | M |
 | 8 | Compute in GL contexts, the M4 compute ABI, spill memory, compute registers | Mesa, kernel | no GPU compute, glmark2's terrain scene refused | tests, port | L |
@@ -391,8 +387,8 @@ compute.
 
 Upstream captured macOS under the m1n1 hypervisor on a J613 for its own
 work, so the "macOS capture" rows have a known method. The first steps need
-none: measure the wait (section 1), trace the plasmashell refusals
-(section 3), then rows 1 to 3.
+none: the wait is measured (section 1) and plasmashell is back on the GPU
+(section 3); next are rows 1 to 3.
 
 ## 9. The display path
 
