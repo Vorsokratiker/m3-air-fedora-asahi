@@ -85,8 +85,8 @@ Fedora Asahi Remix 45, Plasma 6.8:
 All of upstream's [known limits](https://github.com/vartia-ai/m3_gpu/blob/main/docs/g15-spec/70-known-limits.md)
 apply too: GLES 3.0 / desktop GL 2.1, one GPU job at a time, no GPU suspend.
 
-Where these limits cost rendering speed on this setup, which workaround here
-each one causes, and what the Neural Engine could take over:
+The pieces the G15 driver needs so that the workarounds here can go,
+including a compute path, and what the Neural Engine could take over:
 [docs/RENDERING-AND-NPU.md](docs/RENDERING-AND-NPU.md).
 
 ## Requirements

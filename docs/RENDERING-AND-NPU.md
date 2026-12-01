@@ -1,71 +1,72 @@
-# Rendering limits and the Neural Engine on the M3 Air
+# Rendering and the Neural Engine on the M3 Air: what to fix in the G15 driver
 
-This is an analysis of [vartia-ai/m3_gpu](https://github.com/vartia-ai/m3_gpu)
-at `232d2d8`, the revision this repository is tested with. It covers where
-the G15 driver loses rendering speed or features on this Fedora/KDE setup,
-which workaround in this repository each gap causes, and what the Neural
-Engine (ANE) could take over. It comes from reading upstream's kernel patch,
-Mesa patch and spec on 2026-12-01; nothing was run on the laptop for it.
-Measured numbers come from upstream and from this repository's
-[README](../README.md), and estimates say so.
+This document reviews [vartia-ai/m3_gpu](https://github.com/vartia-ai/m3_gpu)
+at `232d2d8`, the revision this repository is tested with, and lists the
+pieces the G15 driver needs so that the workarounds in this repository can
+go. The rule is to fix a gap in the driver rather than work around it,
+wherever a fix is possible. The last section covers the Neural Engine (ANE).
+
+It comes from reading upstream's kernel patch, Mesa patch and spec, and the
+[Gravity Mesa](https://github.com/GravityLinux/mesa) tree at `87ac51d` that
+upstream's Mesa patch applies to, on 2026-12-01; nothing was run on the
+laptop for it. Measured numbers come from those sources and from this
+repository's [README](../README.md); estimates and inferences say so.
 
 Paths in `code` are files in
-[m3_gpu at 232d2d8](https://github.com/vartia-ai/m3_gpu/tree/232d2d8eb645ee19ac0d25ec381c015440151def);
-function and parameter names are in `kernel/g15.patch` or
-`mesa/g15-render.patch`.
+[m3_gpu at 232d2d8](https://github.com/vartia-ai/m3_gpu/tree/232d2d8eb645ee19ac0d25ec381c015440151def)
+unless they name Gravity Mesa or m1n1; function and parameter names are in
+`kernel/g15.patch` or `mesa/g15-render.patch`.
 
 ## Summary
 
-- **The driver's largest structural cost is in job submission.** The GPU
-  runs one job at a time for the whole device, and each render waits until
-  300 µs after the previous render finished. A frame with one render pass
-  does not notice; a browser or KWin effect with many passes per frame pays
-  the wait for each pass. What it costs on this desktop is not measured yet,
-  but the driver already counts it
-  ([section 1](#1-one-job-at-a-time-and-the-wait-after-each-render)).
-- **Three driver gaps cause most of the workarounds here:** colour formats
-  other than RGBA8/BGRA8 (patch 0004, `allow_rgb10_configs=false`,
-  `ASAHI_G15_PROMOTE`, Chrome's `--force-color-profile=srgb`), small depth
-  and stencil targets (probably plasmashell), and MSAA
-  (`ASAHI_G15_FAKE_MSAA`).
-- **Stencil works upstream, with size limits.** At `232d2d8` the kernel and
-  Mesa store, load and test stencil by default. Mesa skips draws into
-  framebuffers whose depth-stencil attachment is smaller than 64x64 or has
-  no depth part, and stores stencil only from 128x128 up. The reason this
-  repository gives for keeping plasmashell on the CPU needs a re-check
-  against these limits
-  ([section 3](#3-small-depth-and-stencil-targets-plasmashell)).
-- **Without the Apple display driver, KWin copies every 17 MB frame through
-  the CPU**, which fits this repository's 50 FPS on simpledrm against 60 FPS
-  on the Apple display driver ([section 4](#4-the-display-path)).
-- **The ANE cannot take over rendering.** m3_gpu also gives the GPU no
-  compute path for machine learning (GL contexts refuse compute; no Vulkan,
-  no OpenCL), so machine-learning work on this laptop runs on the CPU until
-  the ANE has a driver ([section 6](#6-the-neural-engine)).
-- **m3_gpu helps the ANE work anyway:** its GPU firmware tables hold the only
-  T8122 ANE register address I found in public sources, and its runtime
-  device-tree module and its rules for J613 hardware carry over.
+- **Every rendering workaround here traces back to a piece the G15 driver
+  lacks, and most of these pieces already exist for the M4.** Gravity Mesa's
+  Apple9 path runs the M4 (T8132) under a native Linux driver with MSAA,
+  several render targets, formats of up to 128 bytes per pixel,
+  depth/stencil operations and compute. The M3's G15 uses the same Apple9
+  compiler. What G15 lacks is its submission side for these features and
+  their test on the hardware, so most fixes are porting and testing, not new
+  reverse engineering.
+- **A compute path can be added.** The G15 kernel already runs compute jobs
+  that Mesa builds; Mesa limits them to one 1x1x1 dispatch with one buffer,
+  and GL contexts refuse compute. The M4's compute ABI is in the same Mesa
+  tree. Two G15 pieces need reverse engineering: recovery from compute jobs
+  that the firmware never times out, and the memory for spills. OpenCL then
+  needs rusticl on the Gallium driver; Vulkan needs a port of Honeykrisp to
+  Apple9, the largest piece ([section 5](#5-compute)).
+- **Several fixes are small and need no reverse engineering:** Mesa offers
+  KWin a compressed buffer layout that G15 cannot render to; m1n1 can fill
+  in the GPU's memory regions from Apple's device tree for any RAM size once
+  it supports the T8122, which replaces patch 0001; flat varyings and
+  draw-parameter tables need only a hardware test.
+- **The largest structural cost has no known fix yet:** one GPU job at a
+  time and a 300 µs wait after each render. Finding the firmware's signal
+  for the end of a job is research; the driver's counters show what the wait
+  costs here ([section 1](#1-one-job-at-a-time-and-the-wait-after-each-render)).
+- **The ANE cannot take over rendering.** Once the G15 driver has compute,
+  the GPU joins the ANE as an accelerator for machine learning; until then
+  such work runs on the CPU ([section 10](#10-the-neural-engine)).
 
-## The limits at a glance
+## Workarounds and the fixes that replace them
 
-| Limit | At `232d2d8` | Source |
-|---|---|---|
-| Jobs in flight | One for the whole device: one compute job, or one vertex-plus-fragment pair | `docs/g15-spec/20-firmware-and-submission.md`, "One job at a time" |
-| Wait after each render | The next render starts no earlier than 300 µs after the previous render finished; the driver sleeps, then spins the last 50 µs | `g15_reseed_min_age_us`, `g15_retire_spin_us` |
-| Colour targets | One target, RGBA8 or BGRA8 (or their X variants), linear or GPU-tiled, uncompressed, one sample | `agx_g15_render_target_supported` |
-| Depth-stencil attachment | Needs a depth part (Z32F or Z16), GPU tiling, no compression, one level, the colour target's size, at least 64x64 (Z16: at least 128 wide); otherwise Mesa skips every draw into that framebuffer | same function; `g15_check_depth` in the kernel |
-| Stencil | Stored and loaded when both sides are at least 128; smaller targets keep stencil in tile memory for one render only | `agx_g15_stencil_storable`, `g15_check_stencil`, `g15_render_stencil` (default 1) |
-| MSAA, compression | None | `docs/g15-spec/70-known-limits.md` |
-| API level | Desktop GL 2.1, GLES 3.0 | same |
-| Compute | Refused in GL contexts; a separate compute mode accepts one 1x1x1 dispatch with one storage buffer; Mesa is built without Vulkan and OpenCL | `agx_launch_grid`; `docs/g15-spec/50-shaders.md`, section 5; `mesa/build.sh` |
-| Scanout | LINEAR buffers only, no async page flip | `docs/g15-spec/60-display.md` |
-| Hangs the firmware does not report | After 5 s the driver stops the GPU for the rest of the boot | `g15_job_timeout_ms=5000` in `kernel/g15-load` |
-| System sleep | The GPU's power domain stays on through suspend, because the driver has no suspend support | header comment of `g15_dt_overlay.c` |
-
-Upstream's spec lags its code in two places: it says the tiler buffer has
-11 blocks (the code installs 40, `g15_tvb_blocks_native40=1`) and that the
-render path refuses stencil (`g15_render_stencil=1` accepts it). Where the
-spec and a module parameter's default disagree, the default is what runs.
+| Workaround here | Cause | Fix | Section |
+|---|---|---|---|
+| patch 0001 (16 GB addresses) | The overlay hard-codes the GPU memory regions of a 24 GB J613 | m1n1 fills them in from Apple's device tree, as it does for M1 and M2 | 6 |
+| `fix-mesa-runpath.sh` | KWin ignores `LD_LIBRARY_PATH` | Install the G15 Mesa as the system Mesa (a package); no driver change | - |
+| plasmashell on the CPU (`QT_QUICK_BACKEND=software`), inherited by Qt Quick apps started from the panel | Probably refused small depth-stencil targets | Small and stencil-only depth/stencil targets | 3 |
+| patch 0004, `allow_rgb10_configs=false`, `KWIN_DRM_PREFER_COLOR_DEPTH=24` | No RGB10A2 render target | Render-target formats | 2 |
+| `ASAHI_G15_PROMOTE` | No R8, RG8 or A8 render target | Render-target formats | 2 |
+| Chrome's `--force-color-profile=srgb` | No RGBA16F render target | Tile-buffer state from the command | 2 |
+| `ASAHI_G15_MIN_DIM` | The kernel rejected a 3x766 target with EINVAL | Find and fix the failing check | 2 |
+| `KWIN_DRM_USE_MODIFIERS=0` | Mesa offers a compressed layout that G15 refuses to render to | Offer only layouts G15 renders | 2 |
+| `ASAHI_G15_ALLOW_SYSVAL_TABLES`, `ASAHI_G15_ALLOW=all` for flat varyings | Not tested on G15 | Hardware test, then on by default | 2 |
+| `ASAHI_G15_FAKE_MSAA` | No MSAA | MSAA | 4 |
+| Chrome's `--disable-gpu-rasterization` | Skia's stencil paths | Stencil-only targets and MSAA, after a trace | 3, 4 |
+| `ASAHI_G15_FAKE_ROBUSTNESS` | No robust buffer access, no reset status | Bounds-checked accesses; reset status once hangs recover | 7 |
+| `GSK_RENDERER=cairo` | GTK4's GL renderer draws blank windows | Trace the refusal with `AGX_G15_TRACE_TARGET=1`, then the matching piece | - |
+| Ghostty on the CPU | Needs desktop GL 4.3 | MSAA, compute and timestamps on the way to GL 3.x and 4.x | 4, 5 |
+| No GPU machine learning | No compute path | Compute, then OpenCL or Vulkan | 5 |
+| CPU renderer by default on the Apple display driver | A black GPU desktop there cannot be left | Pieces 1 and 4 of [section 8](#8-the-pieces-in-order), then the GPU by default | 9 |
 
 ## 1. One job at a time, and the wait after each render
 
@@ -88,7 +89,7 @@ effects such as blur that render into intermediate buffers. With 20 passes
 the GPU would sit idle for 6 ms of a 16.7 ms frame (arithmetic, not a
 measurement).
 
-**Measure it** with the driver's counters. This needs no module option and
+**Measure it** with the driver's counters; this needs no module option and
 changes nothing. Run it once during a workload, for example a YouTube video
 in the browser, and once on the idle desktop:
 
@@ -105,49 +106,63 @@ paste -d= /tmp/g15-before /tmp/g15-after | awk -F= '
 
 `submissions` per second divided by the frame rate gives the GPU jobs per
 frame. Upstream's `tools/desktop/g15top` shows the job rate and partial
-renders live (`sudo g15top`). The load option `g15_job_timing=2` adds the
-average time of each submission stage to the same file; it belongs on a
-test boot, added to the `modprobe` line in `g15-load`.
+renders live (`sudo g15top`).
 
-**Improve it.** Lowering `g15_reseed_min_age_us` is not an option on a
-daily system: retirement was seen to take up to 187 µs, upstream saw hangs
-without the wait, and a hang needs a reboot. The fix is upstream research:
-find a firmware word that marks the end of retirement and wait for it
-instead of a fixed time (the diagnostics `g15_retire_trace` and
-`g15_evctl_trace` log the candidates), and find out whether the firmware
-takes more than one job in flight at all (the spec lists it as open; the
-macOS captures showed one at a time). Until then, the lever is fewer render
-passes per frame.
+**Fix.** Lowering `g15_reseed_min_age_us` is no fix: retirement was seen to
+take up to 187 µs, and a hang needs a reboot. The fix is research on the
+laptop:
 
-## 2. Colour formats
+- Find a firmware word that marks the end of retirement and wait for it
+  instead of a fixed time. The diagnostics `g15_retire_trace` and
+  `g15_evctl_trace` log the candidate words.
+- The driver waits so that nothing the previous render used is reused inside
+  the window (comment on `g15_wait_retire_age`). If reuse alone causes the
+  hang, the next render could start at once on resources that the previous
+  render did not use; the same traces can test this hypothesis.
+- Find out whether the firmware takes more than one job in flight (q4
+  +0x074 above 1). The macOS captures so far show one job at a time, so this
+  needs a capture of macOS with two GPU clients.
 
-**What happens.** Mesa renders only into RGBA8 and BGRA8. The format
-reaches the GPU only through the descriptors of Mesa's own tile programs,
-the background load and the end-of-tile store; the kernel has no
-render-target register (`docs/g15-spec/30-render.md`, section 5). The kernel
-takes the utile and sample registers, which describe the tile buffer, from
-its built-in profile and not from the command (same file, section 4).
+## 2. Render targets
 
-**What each format would remove.**
+**State at `232d2d8`.** Mesa renders only into one RGBA8 or BGRA8 target.
+The format reaches the GPU through the descriptors of Mesa's own tile
+programs; the kernel has no render-target register
+(`docs/g15-spec/30-render.md`, section 5). The render command carries the
+tile-buffer geometry (`utile_width_px`, `utile_height_px`, `sample_size_B`),
+but the active G15 path programs the utile and sample registers from its
+built-in profile (same file, section 4).
 
-| Format | Workaround it causes |
-|---|---|
-| RGB10A2 (10-bit) | patch 0004 (`appledrm.no_10bit_formats`) and `allow_rgb10_configs=false` in the session generator |
-| R8, RG8, A8 | `ASAHI_G15_PROMOTE`, which stores these textures as RGBA8 and converts every CPU transfer |
-| RGBA16F | Chrome's `--force-color-profile=srgb` |
-| several of the above | upstream's `quickshell` wrapper, which runs Omarchy's Qt Quick shell on the CPU because of its render-target formats |
+**Pieces.**
 
-**Effort** (inference from the two facts above). R8, RG8 and RGB10A2 take at
-most 4 bytes per pixel, like RGBA8, so they fit the tile-buffer size that
-the fixed registers describe and may need only Mesa work: the format in the
-end-of-tile program, then hardware tests. RGBA16F (8 bytes per pixel) and
-more than one target change that size, so the kernel would have to take the
-utile and sample registers from the command; a capture of such a render on
-macOS would give the values.
+- **Formats of up to 4 bytes per pixel** (R8, RG8, A8, RGB10A2). They fit
+  the tile-buffer size that the profile describes (inference), so Mesa can
+  admit them in `agx_g15_render_target_supported` one by one, using the
+  format handling Gravity Mesa has for the M4, each tested against llvmpipe.
+  This removes `ASAHI_G15_PROMOTE`, patch 0004, `allow_rgb10_configs=false`
+  and `KWIN_DRM_PREFER_COLOR_DEPTH=24`.
+- **Tile-buffer state from the command.** RGBA16F (8 bytes per pixel) and
+  several render targets change the tile-buffer size, so the kernel has to
+  program the utile and sample registers from the command. A macOS capture
+  of such a render gives the values to check against. This removes Chrome's
+  `--force-color-profile=srgb`.
+- **Thin targets.** The kernel rejected a 3x766 target with EINVAL,
+  although its dimension check accepts 1 to 8192 pixels per side. A test
+  boot with `g15_render_trace=1` shows which check fails. The fix removes
+  `ASAHI_G15_MIN_DIM`, which today skips such draws.
+- **Buffer layouts offered to KWin.** `agx_query_dmabuf_modifiers` offers
+  `DRM_FORMAT_MOD_APPLE_GPU_TILED_COMPRESSED` on G15 too, while
+  `agx_g15_render_target_supported` refuses compressed targets. Offering
+  only the layouts G15 renders should make `KWIN_DRM_USE_MODIFIERS=0`
+  unnecessary; test that. Framebuffer compression itself comes later: even
+  Gravity Mesa's M4 test runs keep compression off.
+- **Flat varyings and draw-parameter tables.** The M4 path has both; on G15
+  they are gated as untested. A hardware test, then on by default, removes
+  `ASAHI_G15_ALLOW_SYSVAL_TABLES` and the `flat` gate.
 
-## 3. Small depth and stencil targets (plasmashell)
+## 3. Depth and stencil
 
-**What the code does at `232d2d8`.**
+**State at `232d2d8`.**
 
 - The kernel stores and loads stencil (`g15_render_stencil`, default 1),
   Mesa binds the stencil buffer (`ASAHI_G15_STENCIL`, default on), and
@@ -171,28 +186,161 @@ the cause. A comment above the depth check still says that stencil tests are
 refused, and the refusal trace prints `sep 1` for a separate stencil buffer,
 but the check itself tests for neither. Pop-ups, OSDs and tooltips are small
 windows: one side under 64 pixels is enough to get their depth target
-refused, and then nothing of the window is drawn. Before relying on the
-stencil explanation, start plasmashell once on the GPU with
-`AGX_G15_TRACE_TARGET=1` and read the `G15 depth target refused:` lines;
-each prints the attachment and framebuffer sizes (`... 300x50 fb 300x50 ...`).
+refused, and then nothing of the window is drawn. To confirm the cause,
+start plasmashell once on the GPU with `AGX_G15_TRACE_TARGET=1` and read the
+`G15 depth target refused:` lines; each prints the attachment and
+framebuffer sizes (`... 300x50 fb 300x50 ...`). The same trace shows whether
+Chrome's rasterizer attaches stencil without depth.
 
-Getting plasmashell back on the GPU pays twice: apps started from the panel
-inherit its `QT_QUICK_BACKEND=software`, so every Qt Quick (Kirigami) app
-started there, such as System Settings and Discover, renders on the CPU
-today.
+**Pieces.**
 
-The README also gives missing stencil as the reason for Chrome's
-`--disable-gpu-rasterization`. With stencil working, the deciding question
-is whether Chrome's rasterizer attaches stencil without depth, which the
-same trace shows.
+- **Small depth and stencil targets.** The kernel's checks assume the tiling
+  of large surfaces ("Smaller targets use another layout and are refused",
+  `docs/g15-spec/30-render.md`, section 6). Mesa's layout code already
+  computes the small layouts; whether the depth/stencil unit takes them
+  needs a hardware test or a macOS capture of a small depth pass.
+- **Stencil-only attachments.** The depth/stencil control word has separate
+  stencil load and store bits (14 and 18), so Mesa has to admit a
+  framebuffer without a depth part and set only those bits.
 
-**Improve it.** If the refused targets are small, upstream needs the layouts
-for small depth and stencil buffers ("Smaller targets use another layout and
-are refused", `docs/g15-spec/30-render.md`, section 6); a capture of a small
-depth pass on macOS would show them. If they are not small, the trace line
-names the failing condition, which is worth an upstream report.
+Together they bring plasmashell back to the GPU, and with it every Qt Quick
+(Kirigami) app started from the panel, such as System Settings and Discover,
+which today inherit `QT_QUICK_BACKEND=software`.
 
-## 4. The display path
+## 4. MSAA
+
+**State.** G15 renders one sample: the multisample control
+(`ppp_multisamplectl`, registers 0x10019 and 0x10139) is tested only at one
+sample, and the sample registers come from the built-in profile
+(`docs/g15-spec/30-render.md`, section 4). Gravity Mesa renders 1, 2 and 4
+samples on the M4, with sample-sized tile allocations in its launch records
+and resolves (Gravity Mesa, `src/gallium/drivers/asahi/README.apple9-es3.md`
+and `README.apple9-launchers.md`).
+
+**Piece.** A macOS capture of a 4x MSAA render on G15 shows the registers
+that change with the sample count; the kernel then takes them from the
+command, and Mesa's M4 path provides the rest. This removes
+`ASAHI_G15_FAKE_MSAA`, and GL 3.0 requires it.
+
+## 5. Compute
+
+**State at `232d2d8`.**
+
+- The kernel runs compute jobs that Mesa builds (`g15_ordinary_compute=1`,
+  set by `g15-load`): the firmware executes a command stream of up to 64 KiB
+  from a user buffer, with a fixed register set copied from a macOS
+  application's compute job (`docs/g15-spec/40-compute-and-recovery.md`).
+- Mesa runs compute only in a separate device mode (`ASAHI_G15_COMPUTE=1`),
+  and `agx_g15_compute_shader_supported` admits one storage buffer, a 1x1x1
+  workgroup and grid, and no threadgroup memory, spills, preamble or atomics.
+  GL contexts refuse compute (`agx_launch_grid`), Vulkan returns
+  `VK_ERROR_INCOMPATIBLE_DRIVER` on G15 (the patch's change to
+  `hk_physical_device.c`), and `mesa/build.sh` builds neither Vulkan nor
+  OpenCL.
+- On the M4, Gravity Mesa's Apple9 compute ABI covers up to 18 buffers
+  through direct arguments and up to 32 resources, textures and samplers
+  included, through a table; threadgroup memory of 128 to 1024 bytes; spills
+  and returned atomics; direct and indirect dispatch; and 64 compute plus 32
+  render jobs in flight (Gravity Mesa,
+  `src/gallium/drivers/asahi/README.apple9-launchers.md`).
+- Gravity Mesa's Vulkan driver, Honeykrisp, has no Apple9 code; it covers the
+  M1 and M2 generations only.
+
+**Pieces to add.**
+
+| Piece | Where | Needs |
+|---|---|---|
+| Compute and graphics in one device mode; compute in GL contexts as separate submissions ordered by sync objects (the kernel refuses compute and render in one submission until the G15 Barrier command is understood) | Mesa | tests on the laptop |
+| The compute gate widened step by step to the M4 ABI: grid and workgroup sizes, more buffers, threadgroup memory, atomics, spills, indirect dispatch, textures and samplers, each step checked against the CPU | Mesa | tests on the laptop |
+| Memory for spills and atomics: G15 refuses helper programs (`helper.*` is ENODEV), while the M4 launch declares spill and atomic sizes in its launch record; find out which form G15 takes | kernel, Mesa | tests, maybe a macOS capture |
+| The fixed compute register set, for example `0x12091 = 0x1c` ("likely a resource/uniform limit"), checked against macOS jobs with more resources and threadgroup memory | kernel | macOS capture |
+| Recovery from compute jobs that the firmware never times out; today an endless compute shader needs a reboot | kernel | macOS capture of a long-running compute job and of what macOS does when its watchdog fires |
+| Timestamps (`ts.*` is ENODEV), for GL timer queries and Vulkan timestamps | kernel, Mesa | macOS capture |
+| OpenCL: rusticl on the Gallium driver | Mesa | tests on the laptop |
+| Vulkan: Honeykrisp ported to Apple9, shared with the M4 | Mesa | port |
+
+llama.cpp, for example, needs the first five rows and then one of the two
+APIs: its Vulkan backend is the usual one on Linux GPUs; its OpenCL backend
+is tuned for Qualcomm Adreno GPUs.
+
+**Feasibility.** Possible: the compiler and the launch ABI exist and run on
+the M4, and the G15 kernel already executes compute jobs. The risks are the
+hang recovery, which needs captures, and the size of the Vulkan port.
+
+## 6. Boot setup and machine-specific values
+
+Patch 0001 exists because `g15_j613_overlay.h` holds the GPU memory regions
+of one 24 GB J613. m1n1 already reads these regions from Apple's device tree
+and writes them to `/reserved-memory/uat-handoff`, `uat-pagetables` and
+`uat-ttbs` (`dt_set_gpu` in m1n1's `src/kboot_gpu.c`), for the M1 and M2
+chips; for the T8122 it stops with "unsupported chip". The pieces:
+
+- a GPU node and the three reserved-memory nodes in the T8122 device tree;
+- T8122 support in `dt_set_gpu`, including the power tables; upstream's
+  spec reports that a generator from the device tree's performance states,
+  leakage fuses and a few T8122 constants reproduced every power word of a
+  macOS capture (`docs/g15-spec/20-firmware-and-submission.md`, "Power and
+  clock data").
+
+Then one kernel works on 8, 16 and 24 GB machines, and the runtime overlay
+loses its hard-coded addresses. The other built-in values (render profile,
+firmware tables, init data) belong to the 14.7 GPU firmware of the Asahi
+installer's stub, which stays the same on this machine; other firmware
+versions would need tables per version, as the M1/M2 driver has.
+
+## 7. Hangs, robustness and suspend
+
+- **Hangs the firmware does not report** (endless shaders, some render
+  hangs): the watchdog stops the GPU after 5 s, and the laptop needs a
+  reboot. macOS recovers; upstream suspects the firmware's context-switch
+  and kill limits (`docs/g15-spec/70-known-limits.md`, section 3). Piece: a
+  macOS capture of such a hang and of what macOS does, then the same in the
+  kernel. The compute work in section 5 depends on it.
+- **Robust buffer access**, instead of `ASAHI_G15_FAKE_ROBUSTNESS`:
+  bounds-checked buffer and vertex accesses in the Apple9 path, and a real
+  reset status once hangs recover. Gravity Mesa advertises robustness on the
+  M4 only as a "bring-up stub" (`agx_pipe.c`), so this is new work for both
+  chips; Mesa's common `nir_lower_robust_access` pass is the starting point.
+- **GPU suspend**: the driver keeps the GPU's power domain on through system
+  sleep (`g15_dt_overlay.c`). Piece: the firmware's power-off and resume
+  sequence from a macOS capture.
+
+## 8. The pieces in order
+
+Rows 1 to 7 remove most workarounds in this repository and need little or no
+reverse engineering. Rows 8 to 11 are the compute path; they can start in
+parallel, and row 9 has to come before an OpenCL or Vulkan stack is usable
+day to day. Sizes are rough judgements, not time estimates.
+
+| # | Piece | Where | Removes | Needs | Size |
+|---|---|---|---|---|---|
+| 1 | Offer KWin only the buffer layouts G15 renders | Mesa | `KWIN_DRM_USE_MODIFIERS=0`, if the test confirms it | tests | S |
+| 2 | Flat varyings and draw-parameter tables tested, then on by default | Mesa | two browser switches | tests | S |
+| 3 | The EINVAL for thin targets | kernel | `ASAHI_G15_MIN_DIM` | tests | S |
+| 4 | R8, RG8, A8 and RGB10A2 render targets | Mesa | `ASAHI_G15_PROMOTE`, patch 0004, the 8-bit settings | tests | M |
+| 5 | Small and stencil-only depth/stencil targets | kernel, Mesa | plasmashell and Qt Quick apps on the CPU | tests or a macOS capture | M |
+| 6 | GPU setup from Apple's device tree | m1n1, device tree, overlay | patch 0001 | tests | M |
+| 7 | Tile-buffer state from the command: RGBA16F, several targets | kernel, Mesa | Chrome's colour-profile switch | macOS capture | M |
+| 8 | Compute in GL contexts, the M4 compute ABI, spill memory, compute registers | Mesa, kernel | no GPU compute, glmark2's terrain scene refused | tests, port | L |
+| 9 | Recovery from hangs the firmware does not report | kernel | the reboot after a hang | macOS capture | L |
+| 10 | OpenCL (rusticl) | Mesa | no OpenCL | tests | M |
+| 11 | Vulkan (Honeykrisp on Apple9) | Mesa | no Vulkan, so no llama.cpp on the GPU | port | L |
+| 12 | MSAA | kernel, Mesa | `ASAHI_G15_FAKE_MSAA` | macOS capture | L |
+| 13 | Timestamps | kernel, Mesa | no timer queries | macOS capture | M |
+| 14 | Robust buffer access and reset status | Mesa, kernel | `ASAHI_G15_FAKE_ROBUSTNESS` | new work, after row 9 | M |
+| 15 | Wait for the firmware instead of 300 µs; more than one job in flight | kernel | idle GPU time between renders | research, macOS capture | M-L |
+| 16 | GPU suspend | kernel | power drawn in system sleep | macOS capture | L |
+
+GL 3.x and 4.x, which Ghostty and other apps need, follow from rows 8, 12
+and 13 plus geometry and tessellation shaders, which Asahi's Mesa runs as
+compute.
+
+Upstream captured macOS under the m1n1 hypervisor on a J613 for its own
+work, so the "macOS capture" rows have a known method. The first steps need
+none: measure the wait (section 1), trace the plasmashell refusals
+(section 3), then rows 1 to 3.
+
+## 9. The display path
 
 Without the Apple display driver (step 12), the panel is the boot
 framebuffer, simpledrm, which cannot import GPU buffers, so KWin copies
@@ -206,25 +354,15 @@ frame. This repository's numbers fit: `es2gears_wayland` runs at about
 50 FPS on simpledrm and at 60 FPS on the Apple display driver. The M3's
 read rate has not been measured.
 
-The Apple display driver scans out the GPU's linear BGRA8 buffer without a
-copy. Once the one-boot trial (`~/.config/g15-plasma-gpu-once`) has worked,
-a permanent GPU session on the Apple display driver
-(`~/.config/g15-plasma-gpu`) gives the most rendering headroom this
-repository can offer without driver work. It keeps
-`KWIN_DRM_USE_MODIFIERS=0` and 8-bit formats, because scanout is LINEAR
-only and 10-bit targets are refused (section 2).
+The fix is the Apple display driver path, which scans out the GPU's linear
+BGRA8 buffer without a copy. Its session runs on the CPU renderer by default
+because a black GPU desktop there cannot be left; pieces 1 and 4 of
+section 8 remove the two known causes (compressed layouts and 10-bit
+targets), after which the GPU can be the default. Its other limits (replug,
+plug orientation, HBR2 only, in the README) are display-driver work outside
+this document.
 
-## 5. Other upstream gaps, by what they would unlock here
-
-| Gap | Would unlock | State upstream |
-|---|---|---|
-| Compute in GL contexts, and more than a 1x1x1 dispatch | glmark2's terrain scene; geometry shaders, which Asahi's Mesa runs as compute (GL 3.2); GPU compute for machine learning; a base for Vulkan or OpenCL | The kernel runs Mesa's compute streams (`g15_ordinary_compute=1`); Mesa refuses compute in GL contexts (`agx_launch_grid`). Compute and render in one submission needs the G15 Barrier command, which is untested |
-| MSAA | GL 3.0; anti-aliasing in Chrome instead of `ASAHI_G15_FAKE_MSAA` | Not implemented; the sample registers come from the built-in profile |
-| Recovery from hangs the firmware does not report | No reboot after a hung shader | macOS recovers; upstream suspects the firmware's context-switch and kill limits, untested (`docs/g15-spec/70-known-limits.md`, section 3) |
-| Fewer partial renders | Geometry-heavy scenes: the aquarium demo runs about one partial render per frame, a store and reload of the whole target | Upstream calls it "a known performance lever"; the tiler buffer is a fixed 40 blocks |
-| GPU suspend | Less power drawn in system sleep | Not implemented; the GPU's power domain stays on |
-
-## 6. The Neural Engine
+## 10. The Neural Engine
 
 ### What m3_gpu does with it
 
@@ -251,19 +389,20 @@ m3_gpu does not use the ANE. It touches it in two places.
 
 The ANE runs fixed graphs of tensor operations, compiled ahead of time on
 macOS. It has no rasterizer, texture sampler or blending, so it cannot take
-over compositing, browser rendering or any gap above. It can take
-machine-learning work, which on this laptop runs on the CPU only, because
-the G15 GL path has no compute (section 5):
+over compositing, browser rendering or any piece above. It can take
+machine-learning work, which today runs on the CPU only, because the G15
+driver has no compute path yet (section 5):
 
-| Work | Today | With an ANE driver |
+| Work | Today | With an ANE driver, and compute in the G15 driver |
 |---|---|---|
 | Local LLM prefill | CPU | ANE, in fixed blocks of 64 to 128 tokens |
-| Local LLM decode | CPU | CPU, or the ANE checking the draft tokens of speculative decoding; the GPU is no option without compute |
+| Local LLM decode | CPU | GPU through Vulkan or OpenCL, or the ANE checking the draft tokens of speculative decoding |
 | Speech to text (Whisper) | CPU | Unproven: in allbilly/ane's design on an M1, the ANE path took 723 ms against 307 ms on the CPU under Linux (379 ms of it reading results through a write-combined mapping) and 484 ms against 369 ms under macOS |
 | Camera effects (background blur, framing) | not available | ANE, in a pipeline from the camera through the ANE to a virtual camera (v4l2loopback); the camera needs this repository's patch 0002 |
 
 Linux has no ANE driver for M3 yet. The driver work is planned in
-[m3-npu-research](https://github.com/Vorsokratiker/m3-npu-research).
+[m3-npu-research](https://github.com/Vorsokratiker/m3-npu-research), and its
+plan takes the compute pieces of section 5 as a track of its own.
 
 ### What m3_gpu gives the ANE work
 
@@ -277,25 +416,11 @@ Linux has no ANE driver for M3 yet. The driver work is planned in
   the power manager or the fabric reset the SoC. Reading the GPU's status
   page while the GPU is idle resets the SoC too, so a probe reads registers
   only with their power domain on.
-- An ANE driver that switches `ane_sys` changes what the GPU firmware's
-  doorbell mapping points at, so the two drivers have to agree on that
-  domain.
-- Hard-coded physical addresses break on other RAM sizes (patch 0001 moves
-  the GPU's regions 8 GB lower for 16 GB), so the ANE module should read its
-  resources from the running device tree.
+- Whether the GPU firmware uses the ANE doorbell decides how the two
+  drivers share `ane_sys`; once that is known, the dependency belongs in the
+  device tree.
+- Hard-coded physical addresses break on other RAM sizes (patch 0001), so
+  the ANE module should read its resources from the running device tree.
 - Upstream captured macOS under the m1n1 hypervisor on a J613 (the GPU on
   the 14.7 firmware, the display with macOS 14.8.9), so that route works on
   this machine if reading Apple's files falls short.
-
-## Next steps here
-
-1. Measure the job rate and the time renders are held by the wait
-   (section 1): idle desktop, YouTube in Firefox and in Chrome, and dragging
-   a window with blur on.
-2. Run plasmashell once on the GPU with `AGX_G15_TRACE_TARGET=1` and note
-   the sizes of the refused targets (section 3).
-3. Once the GPU session on the Apple display driver has proven stable, make
-   it permanent (section 4).
-4. Report the results of steps 1 and 2 upstream: colour formats (section 2)
-   and small depth and stencil targets (section 3) would remove most of the
-   workarounds here.
