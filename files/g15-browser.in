@@ -71,7 +71,6 @@ if [ -n "$gpu" ]; then
     # The G15 emulation (patches/mesa-0001-g15-browser-emulation.patch);
     # its sysval tables and flat varyings are on by default.
     export ASAHI_G15_PROMOTE=1
-    export ASAHI_G15_MIN_DIM=32
 fi
 
 case "$browser" in

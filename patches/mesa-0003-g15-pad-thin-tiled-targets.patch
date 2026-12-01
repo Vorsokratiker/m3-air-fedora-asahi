@@ -1,0 +1,48 @@
+From: Vorsokratiker <47345848+Vorsokratiker@users.noreply.github.com>
+Subject: [PATCH] asahi/g15: pad narrow GPU-tiled textures to the size the kernel checks
+
+Applies on top of m3_gpu's mesa/g15-render.patch (independently of
+mesa-0001 and mesa-0002).
+
+The G15 kernel checks a render target's size (the attachment size Mesa
+sends) as if the target were linear: at least its 128-byte-aligned row
+times its height. A GPU-tiled texture narrower than one tile uses the small
+power-of-two layout and is smaller than that, so rendering into it failed
+with EINVAL and Mesa aborted the program. On a 16 GB J613 it failed for
+every target up to 16 px wide and taller than 128 px (3x766: 16 KiB against
+96 KiB); Firefox rendered such a 3x766 target.
+
+Pad such textures (G15, GPU-tiled, not shared or scanout) to that size.
+The layout itself is unchanged; mip levels are smaller than level 0, so
+the padding covers them too. Afterwards 1x1 to 2x4096, 3x766, 16x766,
+766x3 and wider targets all render, with no GPU error. This replaces
+ASAHI_G15_MIN_DIM (mesa-0001), which skipped such draws.
+
+SPDX-License-Identifier: MIT (same as the Mesa files it changes)
+---
+--- a/src/gallium/drivers/asahi/agx_pipe.c
++++ b/src/gallium/drivers/asahi/agx_pipe.c
+@@ -629,6 +629,23 @@
+       return NULL;
+    }
+ 
++   /* G15: the kernel checks a render target's size as if it were linear,
++    * against its 128-byte-aligned row times its height. A narrow GPU-tiled
++    * texture uses the small power-of-two layout and is smaller than that
++    * (3x766 RGBA8: 16 KiB against 96 KiB), so rendering to it failed with
++    * EINVAL. Pad such textures to the size the kernel expects; the layout
++    * itself is unchanged. Mip levels are smaller, so level 0 covers them. */
++   if (dev->g15_graphics && templ->target != PIPE_BUFFER &&
++       nresource->layout.tiling != AIL_TILING_LINEAR &&
++       !(templ->bind & (PIPE_BIND_SHARED | PIPE_BIND_SCANOUT |
++                        PIPE_BIND_DISPLAY_TARGET))) {
++      uint64_t need = nresource->layout.level_offsets_B[0] +
++                      agx_g15_graphics_target_stride(templ->width0) *
++                         (uint64_t)templ->height0;
++      if (nresource->layout.size_B < need)
++         nresource->layout.size_B = ALIGN_POT(need, AIL_CACHELINE);
++   }
++
+    /* Fail Piglit's obnoxious allocations */
+    if (nresource->layout.size_B >= (1ull << 32)) {
+       free(nresource);

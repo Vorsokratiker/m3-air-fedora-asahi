@@ -57,7 +57,6 @@ unless they name Gravity Mesa or m1n1; function and parameter names are in
 | patch 0004, `allow_rgb10_configs=false`, `KWIN_DRM_PREFER_COLOR_DEPTH=24` | No RGB10A2 render target | Render-target formats | 2 |
 | `ASAHI_G15_PROMOTE` | No R8, RG8 or A8 render target | Render-target formats | 2 |
 | Chrome's `--force-color-profile=srgb` | No RGBA16F render target | Tile-buffer state from the command | 2 |
-| `ASAHI_G15_MIN_DIM` | The kernel rejected a 3x766 target with EINVAL | Find and fix the failing check | 2 |
 | `ASAHI_G15_FAKE_MSAA` | No MSAA | MSAA | 4 |
 | Chrome's `--disable-gpu-rasterization` | Skia's stencil paths | Stencil-only targets and MSAA, after a trace | 3, 4 |
 | `ASAHI_G15_FAKE_ROBUSTNESS` | No robust buffer access, no reset status | Bounds-checked accesses; reset status once hangs recover | 7 |
@@ -159,10 +158,19 @@ built-in profile (same file, section 4).
   program the utile and sample registers from the command. A macOS capture
   of such a render gives the values to check against. This removes Chrome's
   `--force-color-profile=srgb`.
-- **Thin targets.** The kernel rejected a 3x766 target with EINVAL,
-  although its dimension check accepts 1 to 8192 pixels per side. A test
-  boot with `g15_render_trace=1` shows which check fails. The fix removes
-  `ASAHI_G15_MIN_DIM`, which today skips such draws.
+- **Thin targets (done 2026-12-01, mesa-0003).** The kernel rejected a
+  3x766 target with EINVAL, although its dimension check accepts 1 to 8192
+  pixels per side. A size series on a 16 GB J613 showed the pattern: every
+  target up to 16 px wide and taller than 128 px failed (3x256 failed,
+  3x128 worked, 31x766 worked). The kernel checks the attachment size as if
+  the target were linear, against its 128-byte-aligned row times its height
+  (`G15UserRender::instantiate`), but Mesa lays out a GPU-tiled texture
+  narrower than one tile in the small power-of-two layout, which is
+  smaller (3x766 RGBA8: 16 KiB against 96 KiB). The kernel only gets the
+  target's address and size, not its layout, so Mesa now pads such
+  textures to the size the kernel checks; the layout is unchanged. 1x1 to
+  2x4096, 3x766 and 16x766 all render. The browser launcher no longer sets
+  `ASAHI_G15_MIN_DIM`.
 - **Buffer layouts offered to KWin.** `agx_query_dmabuf_modifiers` offers
   `DRM_FORMAT_MOD_APPLE_GPU_TILED_COMPRESSED` on G15 too, while
   `agx_g15_render_target_supported` refuses compressed targets. Offering
@@ -439,7 +447,7 @@ day to day. Sizes are rough judgements, not time estimates.
 |---|---|---|---|---|---|
 | 1 | Offer KWin only the buffer layouts G15 renders (**done**, mesa-0002) | Mesa | `KWIN_DRM_USE_MODIFIERS=0` | tests | S |
 | 2 | Flat varyings and draw-parameter tables tested, then on by default (**done**, piglit) | Mesa | two browser switches | tests | S |
-| 3 | The EINVAL for thin targets | kernel | `ASAHI_G15_MIN_DIM` | tests | S |
+| 3 | The EINVAL for thin targets (**done**, mesa-0003) | Mesa | `ASAHI_G15_MIN_DIM` | tests | S |
 | 4 | R8, RG8, A8 and RGB10A2 render targets | Mesa | `ASAHI_G15_PROMOTE`, patch 0004, the 8-bit settings | tests | M |
 | 5 | Small and stencil-only depth/stencil targets | kernel, Mesa | skipped draws into small or stencil-only targets (plasmashell no longer needs it, section 3) | tests or a macOS capture | M |
 | 6 | GPU setup from Apple's device tree | m1n1, device tree, overlay | patch 0001 | tests | M |
@@ -461,7 +469,7 @@ compute.
 Upstream captured macOS under the m1n1 hypervisor on a J613 for its own
 work, so the "macOS capture" rows have a known method. The first steps need
 none: the wait is measured (section 1) and plasmashell is back on the GPU
-(section 3), and rows 1 and 2 are done; next is row 3.
+(section 3), and rows 1 to 3 are done; next is row 4.
 
 ## 9. The display path
 
