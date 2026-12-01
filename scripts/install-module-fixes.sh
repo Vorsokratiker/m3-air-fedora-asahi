@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install rebuilt modules into a G15 kernel that is already installed, after
-# applying patches 0002-0005 and kernel-config-usb4.patch to its tree and
+# applying patches 0002-0006 and kernel-config-usb4.patch to its tree and
 # running `make modules` (README, "Updating an existing install"). New installs
 # don't need this: install-kernel.sh copies all modules.
 #
@@ -15,6 +15,8 @@
 #                         them the USB-C PD controllers never probe, so no
 #                         external monitor is detected
 #   brcmfmac.ko           Wi-Fi with wpa_supplicant >= 2.12 (patch 0005)
+#   asahi.ko              G15 GPU driver: releases exited clients' render
+#                         windows instead of leaking them (patch 0006)
 set -euo pipefail
 release=7.2.2-display-driver-g15
 mods=/usr/lib/modules/$release/kernel
@@ -27,6 +29,7 @@ list=(
     drivers/thunderbolt/thunderbolt_apple.ko
     drivers/reset/reset-apple-cio.ko
     drivers/net/wireless/broadcom/brcm80211/brcmfmac/brcmfmac.ko
+    drivers/gpu/drm/asahi/asahi.ko
 )
 [[ $EUID == 0 ]] || { echo 'run with sudo' >&2; exit 1; }
 [[ -d $mods ]] || { echo "no $mods: install the G15 kernel first" >&2; exit 1; }

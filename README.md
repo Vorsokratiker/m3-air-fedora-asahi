@@ -32,6 +32,7 @@ What it adds on top of upstream:
 | [patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch](patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch) | The M3's USB-C PHY only has a known HBR2 DisplayPort setup, but the display driver offered HBR3. With an HBR3-capable hub the link failed ("only HBR2 link setup is known (asked 3)"). |
 | [patches/0004-drm-apple-no-10bit-formats-option.patch](patches/0004-drm-apple-no-10bit-formats-option.patch) | Adds `appledrm.no_10bit_formats`. On the Apple display driver KWin picked a 10-bit format the G15 Mesa can't render into, so the GPU desktop stayed black. `KWIN_DRM_PREFER_COLOR_DEPTH` doesn't help: the driver has no "max bpc" property. |
 | [patches/0005-brcmfmac-report-port-authorized-4way-offload.patch](patches/0005-brcmfmac-report-port-authorized-4way-offload.patch) | Backport of upstream's "wifi: brcmfmac: cfg80211: Report port_authorized for 4-way HS offload" (Janne Grunau). Fedora's wpa_supplicant 2.12 dropped the revert that kept Apple's Broadcom Wi-Fi working, so without it every WPA2 connection times out after associating. The stock Asahi kernel 7.3.4 already has it. |
+| [patches/0006-drm-asahi-release-dead-render-windows-at-submit.patch](patches/0006-drm-asahi-release-dead-render-windows-at-submit.patch) | Fixes a GPU memory leak in the G15 driver: every process that rendered on the GPU left about 4.5 MB pinned until reboot, so 3,550 short GL programs (a piglit run) filled 16 GB. An exited client's render memory is now released by the next GPU submission, while no job runs. |
 | [patches/mesa-0002-g15-offer-renderable-modifiers.patch](patches/mesa-0002-g15-offer-renderable-modifiers.patch) | On G15, Mesa offers only the buffer layouts it renders to (linear and uncompressed GPU-tiled, not compressed), so KWin can use modifiers on the Apple display driver. Without it, set `touch ~/.config/g15-plasma-no-modifiers`. |
 | [patches/mesa-0001-g15-browser-emulation.patch](patches/mesa-0001-g15-browser-emulation.patch) | Opt-in Mesa emulation so browsers render on G15: 1- and 2-channel 8-bit textures stored as RGBA8, the draw-parameters table and flat varyings admitted, a minimum render size, and fake robustness and multisampling for Chrome's ANGLE. Without the environment variables nothing changes. |
 | [scripts/install-browser-launchers.sh](scripts/install-browser-launchers.sh), [files/g15-browser.in](files/g15-browser.in) | Makes the normal Firefox and Google Chrome (menu entries and commands, normal profiles) start with the right variables and switches; on another kernel they start as usual. |
@@ -153,6 +154,7 @@ git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0002-isp-j613-
 git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch
 git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0004-drm-apple-no-10bit-formats-option.patch
 git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0005-brcmfmac-report-port-authorized-4way-offload.patch
+git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0006-drm-asahi-release-dead-render-windows-at-submit.patch
 podman exec g15-compiler bash -c "PATH=/root/.rustup/toolchains/1.98.1-aarch64-unknown-linux-gnu/bin:\$PATH make -C $HOME/g15/kernel/linux \
     O=$HOME/g15/kernel/build LOCALVERSION= -j\$(nproc) modules dtbs"
 podman exec g15-compiler bash -c "make -C $HOME/g15/kernel/linux O=$HOME/g15/kernel/build \
@@ -454,6 +456,7 @@ git apply ~/g15/m3-air-fedora-asahi/patches/0002-isp-j613-camera-firmware-14.7.p
 git apply ~/g15/m3-air-fedora-asahi/patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch
 git apply ~/g15/m3-air-fedora-asahi/patches/0004-drm-apple-no-10bit-formats-option.patch
 git apply ~/g15/m3-air-fedora-asahi/patches/0005-brcmfmac-report-port-authorized-4way-offload.patch
+git apply ~/g15/m3-air-fedora-asahi/patches/0006-drm-asahi-release-dead-render-windows-at-submit.patch
 scripts/config --file ../build/.config -m USB4 -m USB4_APPLE_SOC -m RESET_APPLE_CIO
 podman start g15-compiler
 podman exec g15-compiler bash -c "PATH=/root/.rustup/toolchains/1.98.1-aarch64-unknown-linux-gnu/bin:\$PATH make -C $HOME/g15/kernel/linux \

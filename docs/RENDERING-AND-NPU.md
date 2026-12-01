@@ -344,30 +344,28 @@ versions would need tables per version, as the M1/M2 driver has.
 
 ## 7. Hangs, robustness and suspend
 
-- **GPU memory leak per client (open).** Every process that rendered on
-  G15 leaves about 4.5 MB of pinned memory behind when it exits, until the
-  next reboot: a keep-garbage heap of its render VA windows holds its freed
-  nodes, each node holds the heap's inner allocator, and dropping the heap
-  with garbage pending keeps the inner allocator and its backing GEM objects
-  alive (a reference cycle). Measured on a 16 GB J613 (unevictable shmem in
-  `/proc/meminfo`): 20 single-draw test processes leak 92 MB, 30 shader tests
-  133 MB; the 3,550 GL processes of a piglit run filled 16 GB and froze the
-  laptop. Upstream's "1,000 fresh GL processes" test leaks about 4.5 GB, which
-  a 24 GB machine absorbs. Until it is fixed, reboot after long test runs.
+- **GPU memory leak per client (fixed 2026-12-01, patch 0006).** Every
+  process that rendered on G15 left about 4.5 MB pinned until reboot: the
+  render VA windows use keep-garbage heaps, a freed node holds the heap's
+  inner allocator, and a client that exits after its last render dropped
+  the windows with garbage pending (a reference cycle). The 3,550 GL
+  processes of a piglit run pinned about 14 GB on a 16 GB J613 and froze it.
 
-  A first fix (2026-12-01) drained the garbage in `HeapAllocator::drop`. It
-  stopped the leak (1 to 2 MB for the same batches) but, about 2.5 minutes
-  into a piglit run beside a live Plasma session, the firmware stopped
-  draining its mapping-notification queue: `MMU: G15 q22 drain timed out
-  after 150 ms` on a shared bank-1 unmap, then `G15 fail-stop`, every
-  submission `ENODEV`, and the session ended. The same run on the leaking
-  driver had no drain timeout. The likely cause is that the windows (TVB,
-  TPC, context-switch region, all firmware-visible) are then unmapped
-  outside the job slot, while the firmware may still reference them; not
-  proven. Next attempt: release the windows' garbage only in `Vm::drop`,
-  which holds the job slot, after the queues released their firmware
-  resources, and test it with `g15_trace` and a test loop beside a live
-  session before desktop use.
+  Releasing the garbage when the heap is dropped stopped the leak but
+  fail-stopped the GPU after about 1,000 processes (`MMU: G15 q22 drain
+  timed out after 150 ms`, then `G15 fail-stop`): the windows are
+  firmware-visible, and that drop runs at any time, also while another
+  client's job is on the GPU. Patch 0006 instead hands a dropped VM's
+  windows to a device-wide list, and the next submit of any client releases
+  them with the job slot held, where it already collects a live VM's
+  garbage; an entry with live allocations waits for a later submit.
+  `g15_accounting` shows `dead_windows_pending`, `_reaped` and `_leaked`.
+
+  Measured beside a live Plasma session: 2,000 GL processes, Shmem flat
+  after a one-time step of about 115 MB (released again later), 2,000
+  windows reaped, none leaked, no drain timeout, `crashed=0`. Note for
+  measuring: batches of 20 processes are too noisy, because of that
+  one-time step; compare the trend over 100 or more.
 
 - **Hangs the firmware does not report** (endless shaders, some render
   hangs): the watchdog stops the GPU after 5 s, and the laptop needs a
