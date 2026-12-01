@@ -14,6 +14,7 @@
 #                         USB4/CIO drivers (kernel-config-usb4.patch); without
 #                         them the USB-C PD controllers never probe, so no
 #                         external monitor is detected
+#   brcmfmac.ko           Wi-Fi with wpa_supplicant >= 2.12 (patch 0005)
 set -euo pipefail
 release=7.2.2-display-driver-g15
 mods=/usr/lib/modules/$release/kernel
@@ -25,6 +26,7 @@ list=(
     drivers/thunderbolt/thunderbolt.ko
     drivers/thunderbolt/thunderbolt_apple.ko
     drivers/reset/reset-apple-cio.ko
+    drivers/net/wireless/broadcom/brcm80211/brcmfmac/brcmfmac.ko
 )
 [[ $EUID == 0 ]] || { echo 'run with sudo' >&2; exit 1; }
 [[ -d $mods ]] || { echo "no $mods: install the G15 kernel first" >&2; exit 1; }

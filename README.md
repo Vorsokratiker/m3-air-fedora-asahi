@@ -31,6 +31,7 @@ What it adds on top of upstream:
 | [patches/kernel-config-usb4.patch](patches/kernel-config-usb4.patch) | Builds the USB4/Thunderbolt and CIO reset drivers as modules, as Fedora's kernel does. Without them the USB-C port controllers wait forever for their `cio` supplier, so a monitor is never detected. |
 | [patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch](patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch) | The M3's USB-C PHY only has a known HBR2 DisplayPort setup, but the display driver offered HBR3. With an HBR3-capable hub the link failed ("only HBR2 link setup is known (asked 3)"). |
 | [patches/0004-drm-apple-no-10bit-formats-option.patch](patches/0004-drm-apple-no-10bit-formats-option.patch) | Adds `appledrm.no_10bit_formats`. On the Apple display driver KWin picked a 10-bit format the G15 Mesa can't render into, so the GPU desktop stayed black. `KWIN_DRM_PREFER_COLOR_DEPTH` doesn't help: the driver has no "max bpc" property. |
+| [patches/0005-brcmfmac-report-port-authorized-4way-offload.patch](patches/0005-brcmfmac-report-port-authorized-4way-offload.patch) | Backport of upstream's "wifi: brcmfmac: cfg80211: Report port_authorized for 4-way HS offload" (Janne Grunau). Fedora's wpa_supplicant 2.12 dropped the revert that kept Apple's Broadcom Wi-Fi working, so without it every WPA2 connection times out after associating. The stock Asahi kernel 7.3.4 already has it. |
 | [patches/mesa-0001-g15-browser-emulation.patch](patches/mesa-0001-g15-browser-emulation.patch) | Opt-in Mesa emulation so browsers render on G15: 1- and 2-channel 8-bit textures stored as RGBA8, the draw-parameters table and flat varyings admitted, a minimum render size, and fake robustness and multisampling for Chrome's ANGLE. Without the environment variables nothing changes. |
 | [scripts/install-browser-launchers.sh](scripts/install-browser-launchers.sh), [files/g15-browser.in](files/g15-browser.in) | Makes the normal Firefox and Google Chrome (menu entries and commands, normal profiles) start with the right variables and switches; on another kernel they start as usual. |
 | [patches/libva-v4l2-request-0001-apple-avd-chrome.patch](patches/libva-v4l2-request-0001-apple-avd-chrome.patch), [scripts/build-libva-v4l2-request.sh](scripts/build-libva-v4l2-request.sh) | Fixes megi's VA-API driver for V4L2 stateless decoders so Chrome decodes video on the M3's AVD: frames Chrome imports before decoding stayed empty (green), AV1 buffers in Chrome's order were dropped, a teardown race crashed ffmpeg. Fedora's packaged version is from 2019 and doesn't work. |
@@ -141,6 +142,7 @@ git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0001-g15-overl
 git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0002-isp-j613-camera-firmware-14.7.patch
 git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch
 git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0004-drm-apple-no-10bit-formats-option.patch
+git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0005-brcmfmac-report-port-authorized-4way-offload.patch
 podman exec g15-compiler bash -c "PATH=\$RUST_1981:\$PATH make -C $HOME/g15/kernel/linux \
     O=$HOME/g15/kernel/build LOCALVERSION= -j\$(nproc) modules dtbs"
 podman exec g15-compiler bash -c "make -C $HOME/g15/kernel/linux O=$HOME/g15/kernel/build \
@@ -430,7 +432,7 @@ what G15 skipped, start the launcher from a terminal with
 
 ## Updating an existing install
 
-If your G15 kernel was installed before the camera, display or USB4 fixes,
+If your G15 kernel was installed before the camera, display, USB4 or Wi-Fi fixes,
 add them to the existing build and install only the changed modules:
 
 ```sh
@@ -438,6 +440,7 @@ cd ~/g15/kernel/linux
 git apply ~/g15/m3-air-fedora-asahi/patches/0002-isp-j613-camera-firmware-14.7.patch
 git apply ~/g15/m3-air-fedora-asahi/patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch
 git apply ~/g15/m3-air-fedora-asahi/patches/0004-drm-apple-no-10bit-formats-option.patch
+git apply ~/g15/m3-air-fedora-asahi/patches/0005-brcmfmac-report-port-authorized-4way-offload.patch
 scripts/config --file ../build/.config -m USB4 -m USB4_APPLE_SOC -m RESET_APPLE_CIO
 podman start g15-compiler
 podman exec g15-compiler bash -c "PATH=\$RUST_1981:\$PATH make -C $HOME/g15/kernel/linux \
@@ -470,6 +473,8 @@ journalctl -b -1 _UID=$(id -u plasmalogin)         # the login screen
 | A small `_` cursor top left after logging in | KWin quit. "Found no render device" in its log: run `fix-mesa-runpath.sh` (step 5). "There are no outputs": KWin was sent to the GPU's own device instead of the screen; the generator in `files/` picks the right one. |
 | Mouse trails on the login screen | The login wallpaper ran on the GPU and drew nothing. `install-plasma-session.sh` keeps it on the CPU. |
 | The volume/brightness pop-up (or another Plasma pop-up) is an empty box | plasmashell rendered on G15, whose driver can't use the stencil buffer Qt Quick clips rounded shapes with. Re-run `install-plasma-session.sh` (it puts plasmashell on the CPU renderer), then `systemctl --user restart plasma-plasmashell`. |
+| An app started from the panel or menu shows `failed to create dri2 screen` / a blank window, but works from `env -u LIBGL_ALWAYS_SOFTWARE -u MESA_LOADER_DRIVER_OVERRIDE` | An older version of the plasmashell fix set `LIBGL_ALWAYS_SOFTWARE`, which every app launched from the panel inherits. Re-run `install-plasma-session.sh` (the fix now uses `QT_QUICK_BACKEND=software`) and reboot. |
+| Wi-Fi associates but `Authentication with … timed out` (wpa_supplicant 2.12 or later) | The G15 kernel's brcmfmac lacks the upstream fix that reports `port_authorized` after the firmware's 4-way handshake. Apply patch 0005, rebuild modules and run `install-module-fixes.sh`. |
 | A window stays empty | The G15 Mesa skipped its drawing. Run the app with `AGX_G15_TRACE_TARGET=1` to see why. |
 | The desktop freezes | Probably a GPU hang. Only a reboot helps. |
 | The camera app stays black; the kernel log shows `IO: timed out ... OPCODE 0x0101` | The camera fix isn't loaded (step 10). After a failed attempt the camera stays stuck until you reboot. |
