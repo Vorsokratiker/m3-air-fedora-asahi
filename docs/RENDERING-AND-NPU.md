@@ -344,6 +344,19 @@ versions would need tables per version, as the M1/M2 driver has.
 
 ## 7. Hangs, robustness and suspend
 
+- **GPU memory leak per client (fixed 2026-12-01, patch 0006).** Every
+  process that rendered on G15 left about 4.5 MB of pinned memory behind
+  when it exited: a keep-garbage heap of its render VA windows held its
+  freed nodes, each node held the heap's inner allocator, and dropping the
+  heap with garbage pending kept the inner allocator and its backing GEM
+  objects alive (a reference cycle). The 3,550 GL processes of a piglit run
+  filled 16 GB and froze the laptop. With patch 0006 the heap drains its
+  garbage when dropped. Measured on a 16 GB J613 (unevictable shmem in
+  `/proc/meminfo`): 20 single-draw test processes leaked 92 MB before and
+  1 MB after, 30 shader tests 133 MB before and 2 MB after. Upstream's
+  "1,000 fresh GL processes" test would leak about 4.5 GB, which a 24 GB
+  machine absorbs.
+
 - **Hangs the firmware does not report** (endless shaders, some render
   hangs): the watchdog stops the GPU after 5 s, and the laptop needs a
   reboot. macOS recovers; upstream suspects the firmware's context-switch

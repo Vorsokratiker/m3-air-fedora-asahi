@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install rebuilt modules into a G15 kernel that is already installed, after
-# applying patches 0002-0004 and kernel-config-usb4.patch to its tree and
+# applying patches 0002-0006 and kernel-config-usb4.patch to its tree and
 # running `make modules` (README, "Updating an existing install"). New installs
 # don't need this: install-kernel.sh copies all modules.
 #
@@ -15,6 +15,8 @@
 #                         them the USB-C PD controllers never probe, so no
 #                         external monitor is detected
 #   brcmfmac.ko           Wi-Fi with wpa_supplicant >= 2.12 (patch 0005)
+#   asahi.ko              G15 GPU driver: frees the per-client heap memory
+#                         that leaked on every GPU client exit (patch 0006)
 set -euo pipefail
 release=7.2.2-display-driver-g15
 mods=/usr/lib/modules/$release/kernel
@@ -27,6 +29,7 @@ list=(
     drivers/thunderbolt/thunderbolt_apple.ko
     drivers/reset/reset-apple-cio.ko
     drivers/net/wireless/broadcom/brcm80211/brcmfmac/brcmfmac.ko
+    drivers/gpu/drm/asahi/asahi.ko
 )
 [[ $EUID == 0 ]] || { echo 'run with sudo' >&2; exit 1; }
 [[ -d $mods ]] || { echo "no $mods: install the G15 kernel first" >&2; exit 1; }
@@ -59,6 +62,14 @@ for rel in "${list[@]}"; do
     [[ -s $src ]] || { echo "not built: $src" >&2; exit 1; }
     [[ $(modinfo -F vermagic "$src") == "$release "* ]] || { echo "$src is not for $release" >&2; exit 1; }
 done
+# Rust modules (asahi.ko) only load into a kernel built with the same rustc:
+# their symbols carry a hash of the core and kernel crates ("Unknown symbol
+# _RNv..." at load, no GPU, blank greeter).
+rustc_of() { sed -n 's/^CONFIG_RUSTC_VERSION=//p' "$1"; }
+[[ $(rustc_of "$build/.config") == "$(rustc_of "/usr/lib/modules/$release/config")" ]] \
+    || { echo "the tree was configured with another rustc than the installed kernel" \
+              "($(rustc_of "$build/.config") vs $(rustc_of "/usr/lib/modules/$release/config"));" \
+              "rerun olddefconfig and modules with the 1.98.1 toolchain first (README)" >&2; exit 1; }
 grep -q 'temporal filter 0 on J613' "$build/${list[0]}" \
     || { echo 'apple-isp.ko lacks the camera fix: apply patch 0002 and rebuild' >&2; exit 1; }
 
@@ -70,6 +81,7 @@ for rel in "${list[@]}"; do
         install -D -m 0644 /dev/null "$dst.none-$tag"     # marks "did not exist" for --undo
     fi
     install -D -m 0644 "$build/$rel" "$dst"
+    strip --strip-debug "$dst"      # as modules_install INSTALL_MOD_STRIP=1
 done
 depmod "$release"; rebuild_initrd
 modinfo -k "$release" thunderbolt_apple >/dev/null

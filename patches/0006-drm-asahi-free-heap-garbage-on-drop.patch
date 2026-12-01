@@ -1,0 +1,47 @@
+From: Vorsokratiker <47345848+Vorsokratiker@users.noreply.github.com>
+Subject: [PATCH] drm/asahi: free a keep-garbage heap's garbage when it is dropped
+
+Applies on top of m3_gpu's kernel/g15.patch.
+
+Every freed node of a keep_garbage HeapAllocator waits in the inner
+allocator's garbage list, and every node holds a reference to that inner
+allocator. Dropping the heap with garbage pending therefore leaked the inner
+allocator and all of its backing GEM objects. On M1/M2 such heaps live as
+long as the device; G15 creates one per client VM for each render VA window
+and collects garbage only at the client's next render, so the allocations
+freed after a client's last render leaked about 4.5 MB of pinned memory per
+GPU client. 3,500 short GL processes (a piglit run) filled 16 GB and the
+machine ran out of memory.
+
+Drain the garbage in HeapAllocator::drop, as collect_garbage does (outside
+the mm lock). The garbage only holds allocations whose GPU users retired.
+
+SPDX-License-Identifier: GPL-2.0-only OR MIT (same as the driver)
+---
+diff --git a/drivers/gpu/drm/asahi/alloc.rs b/drivers/gpu/drm/asahi/alloc.rs
+index 6ddaab6b3..1e08f3691 100644
+--- a/drivers/gpu/drm/asahi/alloc.rs
++++ b/drivers/gpu/drm/asahi/alloc.rs
+@@ -1742,6 +1742,22 @@ fn collect_garbage(&mut self, mut count: usize) {
+     }
+ }
+ 
++impl Drop for HeapAllocator {
++    fn drop(&mut self) {
++        // A keep_garbage heap holds its freed nodes in the inner allocator,
++        // and every node holds a reference to that inner allocator: a cycle.
++        // Dropped with garbage pending, the heap would keep its inner
++        // allocator, and with it every backing GEM object, alive forever.
++        // G15 creates such heaps per client VM (render VA windows), so each
++        // exiting client leaked its heap blocks. Release the garbage first;
++        // it only holds allocations whose GPU users have retired.
++        let (count, _) = self.garbage();
++        if count > 0 {
++            self.collect_garbage(count);
++        }
++    }
++}
++
+ impl Drop for HeapAllocatorInner {
+     fn drop(&mut self) {
+         mod_dev_dbg!(

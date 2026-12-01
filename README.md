@@ -32,6 +32,7 @@ What it adds on top of upstream:
 | [patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch](patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch) | The M3's USB-C PHY only has a known HBR2 DisplayPort setup, but the display driver offered HBR3. With an HBR3-capable hub the link failed ("only HBR2 link setup is known (asked 3)"). |
 | [patches/0004-drm-apple-no-10bit-formats-option.patch](patches/0004-drm-apple-no-10bit-formats-option.patch) | Adds `appledrm.no_10bit_formats`. On the Apple display driver KWin picked a 10-bit format the G15 Mesa can't render into, so the GPU desktop stayed black. `KWIN_DRM_PREFER_COLOR_DEPTH` doesn't help: the driver has no "max bpc" property. |
 | [patches/0005-brcmfmac-report-port-authorized-4way-offload.patch](patches/0005-brcmfmac-report-port-authorized-4way-offload.patch) | Backport of upstream's "wifi: brcmfmac: cfg80211: Report port_authorized for 4-way HS offload" (Janne Grunau). Fedora's wpa_supplicant 2.12 dropped the revert that kept Apple's Broadcom Wi-Fi working, so without it every WPA2 connection times out after associating. The stock Asahi kernel 7.3.4 already has it. |
+| [patches/0006-drm-asahi-free-heap-garbage-on-drop.patch](patches/0006-drm-asahi-free-heap-garbage-on-drop.patch) | Fixes a GPU memory leak in the G15 driver: every process that rendered on the GPU left about 4.5 MB of pinned memory behind when it exited, until the next reboot. 3,500 short GL programs (a piglit run) filled 16 GB and froze the laptop. |
 | [patches/mesa-0002-g15-offer-renderable-modifiers.patch](patches/mesa-0002-g15-offer-renderable-modifiers.patch) | On G15, Mesa offers only the buffer layouts it renders to (linear and uncompressed GPU-tiled, not compressed), so KWin can use modifiers on the Apple display driver. Without it, set `touch ~/.config/g15-plasma-no-modifiers`. |
 | [patches/mesa-0001-g15-browser-emulation.patch](patches/mesa-0001-g15-browser-emulation.patch) | Opt-in Mesa emulation so browsers render on G15: 1- and 2-channel 8-bit textures stored as RGBA8, the draw-parameters table and flat varyings admitted, a minimum render size, and fake robustness and multisampling for Chrome's ANGLE. Without the environment variables nothing changes. |
 | [scripts/install-browser-launchers.sh](scripts/install-browser-launchers.sh), [files/g15-browser.in](files/g15-browser.in) | Makes the normal Firefox and Google Chrome (menu entries and commands, normal profiles) start with the right variables and switches; on another kernel they start as usual. |
@@ -137,7 +138,7 @@ podman run -d --name g15-compiler -v "$HOME/g15:$HOME/g15:z" g15-builder
 ### 3. Build the kernel (takes a while)
 
 ```sh
-podman exec g15-compiler bash -c "PATH=\$RUST_1981:\$PATH $HOME/g15/m3_gpu/kernel/build.sh $HOME/g15/kernel"
+podman exec g15-compiler bash -c "PATH=/root/.rustup/toolchains/1.98.1-aarch64-unknown-linux-gnu/bin:\$PATH $HOME/g15/m3_gpu/kernel/build.sh $HOME/g15/kernel"
 ```
 
 ### 4. Apply the 16 GB, camera and display fixes and rebuild the modules
@@ -153,7 +154,8 @@ git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0002-isp-j613-
 git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch
 git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0004-drm-apple-no-10bit-formats-option.patch
 git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0005-brcmfmac-report-port-authorized-4way-offload.patch
-podman exec g15-compiler bash -c "PATH=\$RUST_1981:\$PATH make -C $HOME/g15/kernel/linux \
+git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0006-drm-asahi-free-heap-garbage-on-drop.patch
+podman exec g15-compiler bash -c "PATH=/root/.rustup/toolchains/1.98.1-aarch64-unknown-linux-gnu/bin:\$PATH make -C $HOME/g15/kernel/linux \
     O=$HOME/g15/kernel/build LOCALVERSION= -j\$(nproc) modules dtbs"
 podman exec g15-compiler bash -c "make -C $HOME/g15/kernel/linux O=$HOME/g15/kernel/build \
     LOCALVERSION= INSTALL_MOD_PATH=$HOME/g15/module-stage modules_install"
@@ -454,16 +456,19 @@ git apply ~/g15/m3-air-fedora-asahi/patches/0002-isp-j613-camera-firmware-14.7.p
 git apply ~/g15/m3-air-fedora-asahi/patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch
 git apply ~/g15/m3-air-fedora-asahi/patches/0004-drm-apple-no-10bit-formats-option.patch
 git apply ~/g15/m3-air-fedora-asahi/patches/0005-brcmfmac-report-port-authorized-4way-offload.patch
+git apply ~/g15/m3-air-fedora-asahi/patches/0006-drm-asahi-free-heap-garbage-on-drop.patch
 scripts/config --file ../build/.config -m USB4 -m USB4_APPLE_SOC -m RESET_APPLE_CIO
 podman start g15-compiler
-podman exec g15-compiler bash -c "PATH=\$RUST_1981:\$PATH make -C $HOME/g15/kernel/linux \
+podman exec g15-compiler bash -c "PATH=/root/.rustup/toolchains/1.98.1-aarch64-unknown-linux-gnu/bin:\$PATH make -C $HOME/g15/kernel/linux \
     O=$HOME/g15/kernel/build LOCALVERSION= olddefconfig"
-podman exec g15-compiler bash -c "PATH=\$RUST_1981:\$PATH make -C $HOME/g15/kernel/linux \
+podman exec g15-compiler bash -c "PATH=/root/.rustup/toolchains/1.98.1-aarch64-unknown-linux-gnu/bin:\$PATH make -C $HOME/g15/kernel/linux \
     O=$HOME/g15/kernel/build LOCALVERSION= -j\$(nproc) modules dtbs"
 sudo ~/g15/m3-air-fedora-asahi/scripts/install-module-fixes.sh ~/g15/kernel
 ```
 
-Always build with `PATH=$RUST_1981:$PATH`: without it, `olddefconfig` records
+Always build with the rustc 1.98.1 toolchain on `PATH`, as above (the
+container's `$RUST_1981` is not set in every `podman exec` session, so the
+commands name the path): without it, `olddefconfig` records
 the container's newer rustc in `.config`, and the Rust modules (the GPU
 driver) are rebuilt with a compiler the installed kernel wasn't built with.
 `install-module-fixes.sh --undo` restores the original modules.
