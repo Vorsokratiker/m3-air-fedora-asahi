@@ -56,7 +56,6 @@ unless they name Gravity Mesa or m1n1; function and parameter names are in
 | `fix-mesa-runpath.sh` | KWin ignores `LD_LIBRARY_PATH` | Install the G15 Mesa as the system Mesa (a package); no driver change | - |
 | Chrome's `--force-color-profile=srgb` | No RGBA16F render target | Tile-buffer state from the command | 2 |
 | `ASAHI_G15_FAKE_MSAA` | No MSAA | MSAA | 4 |
-| Chrome's `--disable-gpu-rasterization`, `--disable-accelerated-2d-canvas` | Skia's stencil paths; clipped canvas drawing was skipped | Stencil-only targets and MSAA, after a trace | 3, 4 |
 | `ASAHI_G15_FAKE_ROBUSTNESS` | No robust buffer access, no reset status | Bounds-checked accesses; reset status once hangs recover | 7 |
 | `GSK_RENDERER=cairo` | GTK4's GL renderer draws blank windows | Trace the refusal with `AGX_G15_TRACE_TARGET=1`, then the matching piece | - |
 | Ghostty on the CPU | Needs desktop GL 4.3 | MSAA, compute and timestamps on the way to GL 3.x and 4.x | 4, 5 |
@@ -320,9 +319,11 @@ depth.
   1131x510 keep a stencil mask across two renders; piglit's stencil tests
   fixed 19 (the `fbo-stencil-gl_stencil_index*` and three HiZ stencil-only
   tests) with none worse; and the test page passes its stencil-only and
-  Canvas 2D checks with Chrome's GPU canvas and GPU rasterization on. The
-  Chrome launcher still keeps both flags until a browsing test without
-  them.
+  Canvas 2D checks with Chrome's GPU canvas and GPU rasterization on. A
+  browsing session with both on (test page, websites, scrolling, video)
+  went well, so the launcher dropped `--disable-gpu-rasterization` and
+  `--disable-accelerated-2d-canvas`; its log had no refused target except 3
+  RGBA16F ones (row 7).
 
 The small targets brought plasmashell back to the GPU (its volume OSD
 needs a 417x60 depth/stencil target), and with it the Qt Quick (Kirigami)
@@ -524,8 +525,18 @@ compute.
 Upstream captured macOS under the m1n1 hypervisor on a J613 for its own
 work, so the "macOS capture" rows have a known method. The first steps need
 none: the wait is measured (section 1), the plasmashell refusal is traced
-(section 3), and rows 1 to 5 are done; next is a Chrome browsing test
-without `--disable-gpu-rasterization` and `--disable-accelerated-2d-canvas`.
+(section 3), and rows 1 to 5 are done; Chrome draws page content and
+canvases on the GPU again.
+
+Outside the GPU, the same browsing session found a video-decoder problem:
+seeking in an H.264 video (ARTE) failed, with `avd … Frame processing timed
+out` and `H0 00 error` in the kernel log and `vaBeginPicture failed` in
+Chrome's log, while the GPU had no error. Chrome decodes H.264 on the M3's
+AVD through libva-v4l2-request (README, step 13); YouTube was only tested
+with VP9. Open: check whether it happens with the CPU raster flags too (it
+should, the decoder path is the same), then either fix the AVD driver's
+seek handling or hide H.264 from the hardware path as AV1 is
+(`V4L2R_DISABLE_AV1`).
 
 ## 9. The display path
 

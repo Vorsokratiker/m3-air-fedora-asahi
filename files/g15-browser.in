@@ -94,11 +94,9 @@ chrome)
         export V4L2R_DISABLE_AV1=1
         vaapi="--enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,VaapiIgnoreDriverChecks"
     fi
-    # sRGB avoids half-float layers; CPU raster and CPU canvas avoid Skia's
-    # stencil paths (G15 refuses stencil-only targets, so a clipped canvas
-    # draw was skipped: tests/g15-browser-test.html, plan row 5).
+    # sRGB avoids half-float layers. Page content and canvases are drawn on
+    # the GPU since mesa-0006 (stencil-only targets, plan row 5).
     exec "$CHROME" --ignore-gpu-blocklist --force-color-profile=srgb \
-        --disable-gpu-rasterization --disable-accelerated-2d-canvas \
         --ozone-platform=wayland $vaapi "$@"
     ;;
 esac

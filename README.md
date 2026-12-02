@@ -426,7 +426,7 @@ What the launchers set, and why:
 | `ASAHI_G15_FAKE_ROBUSTNESS=1` (Chrome) | Chrome only takes robust contexts. |
 | `ASAHI_G15_FAKE_MSAA=1` (Chrome) | ANGLE offers ES 3.0 only with `MAX_SAMPLES >= 4`; G15 has none, so multisampled buffers are created single-sampled (no anti-aliasing). |
 | Firefox: `gfx.webrender.all`, `gfx.webrender.compositor=false` | GPU renderer, one window buffer. |
-| Chrome: `--force-color-profile=srgb`, `--disable-gpu-rasterization`, `--disable-accelerated-2d-canvas` | No half-float layers, and page content and canvases are rasterized on the CPU (Skia's stencil paths and canvas clips need stencil-only targets, which G15 refuses; clipped canvas drawing went missing); compositing and video stay on the GPU. |
+| Chrome: `--force-color-profile=srgb` | No half-float layers (G15 has no RGBA16F render target yet). Page content and canvases are drawn on the GPU since mesa-0006; before it, `--disable-gpu-rasterization` and `--disable-accelerated-2d-canvas` kept them on the CPU, because Skia's stencil paths and canvas clips need stencil-only targets. |
 
 **Hardware video decoding in Chrome (optional).** Build the VA-API bridge
 and pass its folder as a second argument:
@@ -443,7 +443,10 @@ also outside Chrome, and the picture breaks up until the next keyframe.
 Chrome still decodes AV1 in software, and YouTube prefers AV1 whenever the
 browser supports it, so install the Chrome extension **enhanced-h264ify**
 and tick **only "Block AV1"**. YouTube then sends VP9, which the AVD decodes
-bit-exactly. Check with `sudo fuser /dev/video0` during playback (Chrome's
+bit-exactly. Known problem: seeking in an H.264 video (ARTE, 2026-12-02)
+failed, with `avd … Frame processing timed out` in the kernel log and
+`vaBeginPicture failed` in Chrome's; whether it happens without GPU
+rasterization too has not been checked. Check with `sudo fuser /dev/video0` during playback (Chrome's
 GPU process should hold it) or in `chrome://media-internals`
 (`kVideoDecoderName: VaapiVideoDecoder`). Firefox keeps decoding in
 software: its decoding process is sandboxed away from `/dev/video0`.
