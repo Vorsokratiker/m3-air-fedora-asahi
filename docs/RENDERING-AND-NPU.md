@@ -420,9 +420,33 @@ makes m1n1 copy the regions from `/arm-io/sgx` into `/chosen`
 the region the overlay calls `uat-ttbs`, so nothing was missing; `gfx-data`
 is not used; its value under Linux (0x100_0188_0000 + 0xb_0000) differs
 from the one read under macOS (0x100_0166_0000 + 0xf_0000), so iBoot places
-it per boot or per OS. Patch 0001's values stay as the fallback for an older m1n1. Still
-open from this row: the power tables (`calc_power` for T8122); the kernel
-keeps its built-in tables for the 14.7 firmware.
+it per boot or per OS. Patch 0001's values stay as the fallback for an older m1n1.
+
+**Power tables: blocked on missing data (2026-12-02).** The kernel already
+generates HwDataA/HwDataB's power words from device-tree inputs and checks
+them against the native capture (`generated HwDataA matches R45
+reference`, `PwrConfig PASS (14 OPPs, leak 1296/47 …)`). Those inputs are
+fixed values for this one machine in the runtime overlay: the 14
+operating points (`opp-hz`, `opp-microvolt`, `opp-microwatt`) and
+`apple,core-leak-coef` / `apple,sram-leak-coef`. For M1 and M2, m1n1's
+`calc_power_*` fills them from the live ADT: frequencies and voltages from
+the performance states, max power and leakage from per-chip leakage fuses
+and chip constants (`s_core`, `k_core`, `dk_core`, `s_sram`, `k_sram`,
+`imax`, fuse addresses and bit fields) taken from macOS's GPU driver. For
+the T8122 these are not in m1n1, m3_gpu, the kernel or the spec (the spec
+only reports that such a generator reproduced a native capture).
+
+- Missing: the T8122 fuse addresses and bit fields, and the constants.
+- Source: static analysis of macOS's AGX kext for G15 (in the kernel
+  collection), the way the M1/M2 values were found; no tracing needed.
+  The operating points alone are readable with `ioreg -p IODeviceTree -lw0
+  -n sgx`.
+- Check: m1n1 reads the fuses and computes the tables; they must reproduce
+  `leak 1296/47` and the 14 `opp-microwatt` values of this machine exactly.
+- No partial step: live voltages from the ADT combined with this machine's
+  fixed max-power and leakage values would be inconsistent on another chip,
+  worse than today's consistent fixed set. The driver refuses other
+  machines anyway, so this only pays off together with support for them.
 
 Then one kernel works on 8, 16 and 24 GB machines, and the runtime overlay
 loses its hard-coded addresses. The other built-in values (render profile,
@@ -519,7 +543,7 @@ day to day. Sizes are rough judgements, not time estimates.
 | 3 | The EINVAL for thin targets (**done**, mesa-0003) | Mesa | `ASAHI_G15_MIN_DIM` | tests | S |
 | 4 | R8, RG8, A8 and RGB10A2 render targets (**done**, mesa-0004, 10-bit desktop included) | Mesa | `ASAHI_G15_PROMOTE`, patch 0004, the 8-bit settings | tests | M |
 | 5 | Small (**done**, patch 0006, mesa-0005) and stencil-only (**done**, mesa-0006) depth/stencil targets | kernel, Mesa | skipped draws into small or stencil-only targets (plasmashell's 417x60 OSD, section 3; Chrome's canvas clips) | tests or a macOS capture | M |
-| 6 | GPU memory regions from Apple's device tree (**done**, m1n1-0001, patch 0007); power tables from it still open | m1n1, device tree, overlay | patch 0001's addresses (kept as fallback) | tests | M |
+| 6 | GPU memory regions from Apple's device tree (**done**, m1n1-0001, patch 0007); power tables **blocked** on the T8122 fuse addresses and constants (section 6) | m1n1, device tree, overlay | patch 0001's addresses (kept as fallback) | tests; for the power tables, static analysis of macOS's AGX kext | M |
 | 7 | Tile-buffer state from the command: RGBA16F, several targets | kernel, Mesa | Chrome's colour-profile switch | macOS capture | M |
 | 8 | Compute in GL contexts, the M4 compute ABI, spill memory, compute registers | Mesa, kernel | no GPU compute, glmark2's terrain scene refused | tests, port | L |
 | 9 | Recovery from hangs the firmware does not report | kernel | the reboot after a hang | macOS capture | L |
