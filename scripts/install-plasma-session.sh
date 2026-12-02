@@ -53,11 +53,10 @@ install -Dm 0644 "$files/g15-greeter.env" "/etc/g15/greeter-$release.env"
 for unit in plasma-login-kwin_wayland.service plasma-login.service plasma-wallpaper.service; do
     install -Dm 0644 "$files/g15-greeter.conf" "/etc/systemd/user/$unit.d/70-g15-greeter.conf"
 done
-# plasmashell also stays on the CPU renderer: G15 refuses depth targets under
-# 64 pixels on a side, so small pop-ups and on-screen displays came out empty.
-install -Dm 0644 "$files/g15-plasmashell-cpu.env" "/etc/g15/plasmashell-$release.env"
-install -Dm 0644 "$files/g15-plasmashell-cpu.conf" \
-    /etc/systemd/user/plasma-plasmashell.service.d/70-g15-cpu.conf
+# plasmashell renders on the GPU too since patch 0006 and mesa-0005 (small
+# depth/stencil targets); remove the CPU drop-in of earlier installs.
+rm -f /etc/systemd/user/plasma-plasmashell.service.d/70-g15-cpu.conf "/etc/g15/plasmashell-$release.env"
+rmdir /etc/systemd/user/plasma-plasmashell.service.d 2>/dev/null || true
 restorecon -R /etc/g15 /etc/systemd/user
 
 # Plasma session on the G15 Mesa.
