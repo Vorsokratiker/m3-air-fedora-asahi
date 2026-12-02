@@ -36,6 +36,12 @@ decoder, ffmpeg and Google Chrome.
   1080p HEVC then timed out on the first frame ("H0 00 error"), which
   showed up as seeking failing on arte.tv when the player switched from
   H.264 to HEVC.
+- H.264 trailing zero bytes: Chrome's MPEG-TS demuxer (native HLS, e.g.
+  tagesschau.de) leaves the leading 0x00 of the next 4-byte start code on
+  each slice. The AVD driver passes everything after the slice header to
+  the hardware, which timed out on it a few frames in ("H4 00 error",
+  green picture at the start of the video). Trailing zero bytes are now
+  dropped from each slice before it is queued.
 
 SPDX-License-Identifier: GPL-3.0-or-later (same as libva-v4l2_request)
 ---
@@ -267,6 +273,38 @@ index 02d33aa..6c5b2e0 100644
  	/* Copy this frame's assembled state into the held slot instead of
  	 * submitting it: refresh_frame_flags is only known once the next
  	 * frame's ref_frame_map is seen (see struct av1_context). */
+diff --git a/src/codec_h264.c b/src/codec_h264.c
+index 9c5459e..81efbf1 100644
+--- a/src/codec_h264.c
++++ b/src/codec_h264.c
+@@ -709,7 +709,26 @@ static VAStatus h264_process_slice(struct v4l2r_context *ctx,
+ 			return status;
+ 	}
+ 
+-	status = v4l2r_append_output(ctx, slice_data, va_slice->slice_data_size);
++	/*
++	 * Drop trailing_zero_8bits after the NAL unit. Chrome's MPEG-TS
++	 * demuxer (native HLS, e.g. tagesschau.de) leaves the leading zero
++	 * of the next 4-byte start code on the slice, so every slice arrived
++	 * one 0x00 byte long. The Apple AVD driver hands everything after the
++	 * slice header to the hardware as slice data, and the hardware timed
++	 * out on it a few frames in ("H4 00 error"). A slice NAL unit always
++	 * ends in a non-zero byte (the rbsp_stop_one_bit, or the 0x03 of a
++	 * cabac_zero_word), so these bytes are never slice data. Never cut
++	 * into the slice header.
++	 */
++	{
++		size_t size = va_slice->slice_data_size;
++		size_t header = (va_slice->slice_data_bit_offset + 7) / 8;
++
++		while (size > header + 1 && slice_data[size - 1] == 0x00)
++			size--;
++
++		status = v4l2r_append_output(ctx, slice_data, size);
++	}
+ 	if (status != VA_STATUS_SUCCESS)
+ 		return status;
+ 
 diff --git a/src/codec_hevc.c b/src/codec_hevc.c
 index b57536a..1b22d42 100644
 --- a/src/codec_hevc.c

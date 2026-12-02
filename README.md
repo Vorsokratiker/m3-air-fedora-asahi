@@ -446,6 +446,9 @@ and tick **only "Block AV1"**. YouTube then sends VP9, which the AVD decodes
 bit-exactly. HEVC (ARTE switches to it on seek) decodes too; before the
 fix in the libva patch it timed out on the first frame
 (`avd … Frame processing timed out`, `vaBeginPicture failed`).
+HLS video such as tagesschau.de's (H.264 in MPEG-TS) decodes too; before
+the same patch dropped trailing zero bytes from each slice, it showed a
+green area at the start (`H4 00 error`).
 Check with `sudo fuser /dev/video0` during playback (Chrome's
 GPU process should hold it) or in `chrome://media-internals`
 (`kVideoDecoderName: VaapiVideoDecoder`). Firefox keeps decoding in
