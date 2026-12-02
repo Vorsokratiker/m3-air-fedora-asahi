@@ -1,0 +1,88 @@
+From: Vorsokratiker <47345848+Vorsokratiker@users.noreply.github.com>
+Subject: [PATCH] asahi/g15: render into R8, RG8, A8 and RGB10A2 targets
+
+Applies on top of m3_gpu's mesa/g15-render.patch and mesa-0003.
+
+G15 rendered only into RGBA8 and the BGRA/X variants. The tile buffer
+stores R8, RG8, A8 and RGB10A2 as one 32-bit word per pixel, as RGBA8, and
+Mesa rounds a pixel up to 8 bytes anyway, so the tile geometry and the
+kernel's built-in profile are unchanged; only Mesa's two format gates
+(agx_g15_render_target_supported, agx_apple9_prepare_draw) refused them.
+Both now admit them on GPU-tiled targets (agx_g15_extra_rt_format). The
+size padding of mesa-0003 covers narrow targets of these formats.
+
+Tested on a 16 GB J613: render and read back R8, RG8 and RGB10A2 (GLES 3)
+match llvmpipe exactly; piglit fbo-clear-formats, fbo-colormask-formats,
+fbo-blending-formats and fbo-alphatest-formats: RGB10 and RGB10_A2 fixed
+in all four, no format worse, no GPU error. On by default;
+ASAHI_G15_RT_FORMATS=none turns them off, a list (r8, rg8, a8, rgb10a2)
+admits only those.
+
+SPDX-License-Identifier: MIT (same as the Mesa files it changes)
+---
+--- a/src/gallium/drivers/asahi/agx_apple9.h
++++ b/src/gallium/drivers/asahi/agx_apple9.h
+@@ -142,6 +142,30 @@
+    return false;
+ }
+ 
++/* Colour formats beyond RGBA8/BGRA8 on G15 render targets. The tile buffer
++ * stores each as one 32-bit word, as RGBA8, so the tile geometry and the
++ * kernel's built-in profile are unchanged. Qualified with render-and-readback
++ * tests against llvmpipe and piglit's fbo-*-formats (RGB10/RGB10_A2 fixed,
++ * no format worse). On by default; ASAHI_G15_RT_FORMATS=none turns them off,
++ * a list (r8, rg8, a8, rgb10a2) admits only those. */
++static inline bool
++agx_g15_extra_rt_format(enum pipe_format format)
++{
++   const char *list = getenv("ASAHI_G15_RT_FORMATS");
++   const char *name = NULL;
++   switch (format) {
++   case PIPE_FORMAT_R8_UNORM: name = "r8"; break;
++   case PIPE_FORMAT_R8G8_UNORM: name = "rg8"; break;
++   case PIPE_FORMAT_A8_UNORM: name = "a8"; break;
++   case PIPE_FORMAT_R10G10B10A2_UNORM:
++   case PIPE_FORMAT_B10G10R10A2_UNORM: name = "rgb10a2"; break;
++   default: break;
++   }
++   if (!name)
++      return false;
++   return !list || agx_g15_feature_allowed(list, name);
++}
++
+ /* The G15 gate actually applied: fragment shaders that read the tile
+  * (blending, logic ops) are admitted unless ASAHI_G15_ALLOW names a list
+  * without blend (or none). Qualified discard and non-perspective
+--- a/src/gallium/drivers/asahi/agx_apple9.c
++++ b/src/gallium/drivers/asahi/agx_apple9.c
+@@ -821,7 +821,8 @@
+          !(dev->g15_formats &&
+            (pipeline->color_formats[0] == PIPE_FORMAT_B8G8R8A8_UNORM ||
+             pipeline->color_formats[0] == PIPE_FORMAT_B8G8R8X8_UNORM ||
+-            pipeline->color_formats[0] == PIPE_FORMAT_R8G8B8X8_UNORM)))))
++            pipeline->color_formats[0] == PIPE_FORMAT_R8G8B8X8_UNORM ||
++            agx_g15_extra_rt_format(pipeline->color_formats[0]))))))
+       return false;
+    const struct agx_apple9_render_stage *stages[] = {&pipeline->vertex,
+                                                      &pipeline->fragment};
+--- a/src/gallium/drivers/asahi/agx_pipe.c
++++ b/src/gallium/drivers/asahi/agx_pipe.c
+@@ -2089,6 +2089,9 @@
+                (surf->format == PIPE_FORMAT_B8G8R8A8_UNORM ||
+                 surf->format == PIPE_FORMAT_B8G8R8X8_UNORM ||
+                 surf->format == PIPE_FORMAT_R8G8B8X8_UNORM);
++   /* More colour formats on GPU-tiled targets (agx_g15_extra_rt_format). */
++   bool extra = formats && tiled && surf->format == res->layout.format &&
++                agx_g15_extra_rt_format(surf->format);
+    /* Levels above 0 of a GPU-tiled texture (ASAHI_G15_MIPS, default 1): the end-of-
+     * tile store addresses the level through its descriptor's level field and
+     * the background loads it with lod = level, both over the whole tree. */
+@@ -2102,7 +2105,7 @@
+                 surf->first_layer, surf->last_layer,
+                 linear ? ail_get_linear_stride_B(&res->layout, 0) : 0,
+                 res->layout.size_B - res->layout.level_offsets_B[0],
+-                rgba || bgra, linear);
++                rgba || bgra || extra, linear);
+    if (!ok && getenv("AGX_G15_TRACE_TARGET"))
+       fprintf(stderr, "G15 colour target refused: %s/%s tiling %d comp %d "
+               "linear %d fb %ux%u layers %u samples %u level %u\n",

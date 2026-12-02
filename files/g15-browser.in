@@ -68,9 +68,9 @@ if [ -n "$gpu" ]; then
     export GBM_BACKENDS_PATH=$G15_MESA/lib/gbm
     export __EGL_VENDOR_LIBRARY_FILENAMES=$G15_MESA/50_g15_mesa.json
     export ASAHI_G15_GRAPHICS=1 allow_rgb10_configs=false
-    # The G15 emulation (patches/mesa-0001-g15-browser-emulation.patch);
-    # its sysval tables and flat varyings are on by default.
-    export ASAHI_G15_PROMOTE=1
+    # The G15 emulation (patches/mesa-0001-g15-browser-emulation.patch): its
+    # sysval tables and flat varyings are on by default, and R8/RG8/A8 render
+    # targets are native since mesa-0004, so no variable is needed here.
 fi
 
 case "$browser" in

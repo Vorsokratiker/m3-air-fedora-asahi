@@ -56,7 +56,6 @@ unless they name Gravity Mesa or m1n1; function and parameter names are in
 | `fix-mesa-runpath.sh` | KWin ignores `LD_LIBRARY_PATH` | Install the G15 Mesa as the system Mesa (a package); no driver change | - |
 | plasmashell on the CPU (`QT_QUICK_BACKEND=software`), inherited by Qt Quick apps started from the panel | Depth targets under 64 px are refused (volume OSD: 417x60) | Small and stencil-only depth/stencil targets | 3 |
 | patch 0004, `allow_rgb10_configs=false`, `KWIN_DRM_PREFER_COLOR_DEPTH=24` | No RGB10A2 render target | Render-target formats | 2 |
-| `ASAHI_G15_PROMOTE` | No R8, RG8 or A8 render target | Render-target formats | 2 |
 | Chrome's `--force-color-profile=srgb` | No RGBA16F render target | Tile-buffer state from the command | 2 |
 | `ASAHI_G15_FAKE_MSAA` | No MSAA | MSAA | 4 |
 | Chrome's `--disable-gpu-rasterization` | Skia's stencil paths | Stencil-only targets and MSAA, after a trace | 3, 4 |
@@ -152,8 +151,20 @@ built-in profile (same file, section 4).
   the tile-buffer size that the profile describes (inference), so Mesa can
   admit them in `agx_g15_render_target_supported` one by one, using the
   format handling Gravity Mesa has for the M4, each tested against llvmpipe.
-  This removes `ASAHI_G15_PROMOTE`, patch 0004, `allow_rgb10_configs=false`
-  and `KWIN_DRM_PREFER_COLOR_DEPTH=24`.
+  **Done 2026-12-02 (mesa-0004), except the desktop part.** The tile buffer
+  stores each as one 32-bit word, as RGBA8, and Mesa rounds a pixel up to 8
+  bytes anyway, so the tile geometry and the kernel's profile are
+  unchanged; only Mesa's two format gates (`agx_g15_render_target_supported`,
+  `agx_apple9_prepare_draw`) refused them. Render and read back of R8, RG8
+  and RGB10A2 match llvmpipe exactly; piglit's fbo-clear, -colormask,
+  -blending and -alphatest-formats fix RGB10 and RGB10_A2 in all four with
+  no format worse; Firefox and Chrome run without `ASAHI_G15_PROMOTE`,
+  which the launcher no longer sets. Still to do: the 10-bit desktop (patch
+  0004, `allow_rgb10_configs=false`, `KWIN_DRM_PREFER_COLOR_DEPTH=24`), as
+  a one-boot trial, since a mistake there is a black desktop. The Chrome
+  test also found 2x2 shared targets that still failed the row-3 size check;
+  mesa-0003 now pads those too. The packed 16-bit formats (565, 5551, 4444)
+  should fit the same way and are not admitted yet.
 - **Tile-buffer state from the command.** RGBA16F (8 bytes per pixel) and
   several render targets change the tile-buffer size, so the kernel has to
   program the utile and sample registers from the command. A macOS capture
@@ -456,7 +467,7 @@ day to day. Sizes are rough judgements, not time estimates.
 | 1 | Offer KWin only the buffer layouts G15 renders (**done**, mesa-0002) | Mesa | `KWIN_DRM_USE_MODIFIERS=0` | tests | S |
 | 2 | Flat varyings and draw-parameter tables tested, then on by default (**done**, piglit) | Mesa | two browser switches | tests | S |
 | 3 | The EINVAL for thin targets (**done**, mesa-0003) | Mesa | `ASAHI_G15_MIN_DIM` | tests | S |
-| 4 | R8, RG8, A8 and RGB10A2 render targets | Mesa | `ASAHI_G15_PROMOTE`, patch 0004, the 8-bit settings | tests | M |
+| 4 | R8, RG8, A8 and RGB10A2 render targets (**done** in Mesa, mesa-0004; the 10-bit desktop still needs a trial boot) | Mesa | `ASAHI_G15_PROMOTE`; then patch 0004 and the 8-bit settings | tests | M |
 | 5 | Small and stencil-only depth/stencil targets | kernel, Mesa | skipped draws into small or stencil-only targets (plasmashell's 417x60 OSD, section 3) | tests or a macOS capture | M |
 | 6 | GPU setup from Apple's device tree | m1n1, device tree, overlay | patch 0001 | tests | M |
 | 7 | Tile-buffer state from the command: RGBA16F, several targets | kernel, Mesa | Chrome's colour-profile switch | macOS capture | M |
@@ -477,7 +488,8 @@ compute.
 Upstream captured macOS under the m1n1 hypervisor on a J613 for its own
 work, so the "macOS capture" rows have a known method. The first steps need
 none: the wait is measured (section 1), the plasmashell refusal is traced
-(section 3), and rows 1 to 3 are done; next is row 4.
+(section 3), rows 1 to 3 are done and row 4 is done in Mesa; next are the
+10-bit desktop trial of row 4 and row 5.
 
 ## 9. The display path
 

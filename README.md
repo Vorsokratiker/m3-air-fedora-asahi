@@ -34,6 +34,7 @@ What it adds on top of upstream:
 | [patches/0005-brcmfmac-report-port-authorized-4way-offload.patch](patches/0005-brcmfmac-report-port-authorized-4way-offload.patch) | Backport of upstream's "wifi: brcmfmac: cfg80211: Report port_authorized for 4-way HS offload" (Janne Grunau). Fedora's wpa_supplicant 2.12 dropped the revert that kept Apple's Broadcom Wi-Fi working, so without it every WPA2 connection times out after associating. The stock Asahi kernel 7.3.4 already has it. |
 | [patches/mesa-0002-g15-offer-renderable-modifiers.patch](patches/mesa-0002-g15-offer-renderable-modifiers.patch) | On G15, Mesa offers only the buffer layouts it renders to (linear and uncompressed GPU-tiled, not compressed), so KWin can use modifiers on the Apple display driver. Without it, set `touch ~/.config/g15-plasma-no-modifiers`. |
 | [patches/mesa-0003-g15-pad-thin-tiled-targets.patch](patches/mesa-0003-g15-pad-thin-tiled-targets.patch) | Pads narrow GPU-tiled textures to the size the G15 kernel checks; rendering into a texture up to 16 px wide and taller than 128 px (Firefox draws such a 3x766 target) failed with EINVAL and aborted the program. |
+| [patches/mesa-0004-g15-more-render-target-formats.patch](patches/mesa-0004-g15-more-render-target-formats.patch) | Lets G15 render into R8, RG8, A8 and RGB10A2 textures (it rendered only RGBA8/BGRA8); they keep RGBA8's tile layout, so only Mesa's format checks change. Replaces `ASAHI_G15_PROMOTE`. |
 | [patches/mesa-0001-g15-browser-emulation.patch](patches/mesa-0001-g15-browser-emulation.patch) | Mesa emulation so browsers render on G15. On by default, qualified with piglit: the draw-parameters table and flat varyings. Opt-in through environment variables: 1- and 2-channel 8-bit textures stored as RGBA8, a minimum render size, and fake robustness and multisampling for Chrome's ANGLE. |
 | [scripts/install-browser-launchers.sh](scripts/install-browser-launchers.sh), [files/g15-browser.in](files/g15-browser.in) | Makes the normal Firefox and Google Chrome (menu entries and commands, normal profiles) start with the right variables and switches; on another kernel they start as usual. |
 | [patches/libva-v4l2-request-0001-apple-avd-chrome.patch](patches/libva-v4l2-request-0001-apple-avd-chrome.patch), [scripts/build-libva-v4l2-request.sh](scripts/build-libva-v4l2-request.sh) | Fixes megi's VA-API driver for V4L2 stateless decoders so Chrome decodes video on the M3's AVD: frames Chrome imports before decoding stayed empty (green), AV1 buffers in Chrome's order were dropped, a teardown race crashed ffmpeg. Fedora's packaged version is from 2019 and doesn't work. |
@@ -186,6 +187,7 @@ changes, so rebuild with `ninja`:
 git -C ~/g15/mesa-src apply ~/g15/m3-air-fedora-asahi/patches/mesa-0002-g15-offer-renderable-modifiers.patch
 git -C ~/g15/mesa-src apply ~/g15/m3-air-fedora-asahi/patches/mesa-0003-g15-pad-thin-tiled-targets.patch
 git -C ~/g15/mesa-src apply ~/g15/m3-air-fedora-asahi/patches/mesa-0001-g15-browser-emulation.patch
+git -C ~/g15/mesa-src apply ~/g15/m3-air-fedora-asahi/patches/mesa-0004-g15-more-render-target-formats.patch
 podman exec g15-compiler ninja -C $HOME/g15/mesa-src/build install
 ~/g15/m3-air-fedora-asahi/scripts/fix-mesa-runpath.sh ~/g15/mesa
 ```
@@ -415,7 +417,6 @@ What the launchers set, and why:
 
 | Setting | Why |
 |---|---|
-| `ASAHI_G15_PROMOTE=1` | Firefox renders masks into R8 textures; G15 only renders RGBA8/BGRA8. |
 | `ASAHI_G15_FAKE_ROBUSTNESS=1` (Chrome) | Chrome only takes robust contexts. |
 | `ASAHI_G15_FAKE_MSAA=1` (Chrome) | ANGLE offers ES 3.0 only with `MAX_SAMPLES >= 4`; G15 has none, so multisampled buffers are created single-sampled (no anti-aliasing). |
 | Firefox: `gfx.webrender.all`, `gfx.webrender.compositor=false` | GPU renderer, one window buffer. |
