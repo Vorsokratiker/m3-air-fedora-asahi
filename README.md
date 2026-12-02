@@ -443,10 +443,10 @@ also outside Chrome, and the picture breaks up until the next keyframe.
 Chrome still decodes AV1 in software, and YouTube prefers AV1 whenever the
 browser supports it, so install the Chrome extension **enhanced-h264ify**
 and tick **only "Block AV1"**. YouTube then sends VP9, which the AVD decodes
-bit-exactly. Known problem: seeking in an H.264 video (ARTE, 2026-12-02)
-failed, with `avd … Frame processing timed out` in the kernel log and
-`vaBeginPicture failed` in Chrome's; whether it happens without GPU
-rasterization too has not been checked. Check with `sudo fuser /dev/video0` during playback (Chrome's
+bit-exactly. HEVC (ARTE switches to it on seek) decodes too; before the
+fix in the libva patch it timed out on the first frame
+(`avd … Frame processing timed out`, `vaBeginPicture failed`).
+Check with `sudo fuser /dev/video0` during playback (Chrome's
 GPU process should hold it) or in `chrome://media-internals`
 (`kVideoDecoderName: VaapiVideoDecoder`). Firefox keeps decoding in
 software: its decoding process is sandboxed away from `/dev/video0`.

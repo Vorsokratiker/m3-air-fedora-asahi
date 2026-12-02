@@ -529,14 +529,18 @@ none: the wait is measured (section 1), the plasmashell refusal is traced
 canvases on the GPU again.
 
 Outside the GPU, the same browsing session found a video-decoder problem:
-seeking in an H.264 video (ARTE) failed, with `avd … Frame processing timed
-out` and `H0 00 error` in the kernel log and `vaBeginPicture failed` in
-Chrome's log, while the GPU had no error. Chrome decodes H.264 on the M3's
-AVD through libva-v4l2-request (README, step 13); YouTube was only tested
-with VP9. Open: check whether it happens with the CPU raster flags too (it
-should, the decoder path is the same), then either fix the AVD driver's
-seek handling or hide H.264 from the hardware path as AV1 is
-(`V4L2R_DISABLE_AV1`).
+seeking on arte.tv failed, with `avd … Frame processing timed out` and
+`H0 00 error` in the kernel log and `vaBeginPicture failed` in Chrome's
+log. Traced 2026-12-02: not H.264 and not the seek. On a seek ARTE's
+player switches from H.264 to its 1080p HEVC stream, and every HEVC frame
+timed out because libva-v4l2-request set the slice's `bit_size` to the
+payload only, while the AVD driver reads it as the whole slice (header
+included) and so got each slice cut short by its header length. GStreamer's
+`v4l2slh265dec` decoded the same stream, which placed the bug in
+libva-v4l2-request. Fixed in
+`patches/libva-v4l2-request-0001-apple-avd-chrome.patch`: all 1002 frames
+of a 40 s ARTE HEVC clip now match `v4l2slh265dec`, and Chrome plays HEVC
+with seeks and an H.264 to HEVC switch without errors.
 
 ## 9. The display path
 

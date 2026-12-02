@@ -29,6 +29,13 @@ decoder, ffmpeg and Google Chrome.
   streams such as YouTube's with "H9 00 error"); V4L2R_AV1_MIN_HEIGHT
   reports a minimum AV1 height; V4L2R_AV1_DUMP=1 prints each AV1 frame's
   controls to stderr for debugging.
+- HEVC slice size: bit_size now covers the whole slice NAL unit (start
+  code, header and payload) and data_byte_offset is relative to the
+  slice, as the AVD driver and GStreamer's v4l2codecs expect. Counting
+  only the payload cut every slice short by its header length; ARTE's
+  1080p HEVC then timed out on the first frame ("H0 00 error"), which
+  showed up as seeking failing on arte.tv when the player switched from
+  H.264 to HEVC.
 
 SPDX-License-Identifier: GPL-3.0-or-later (same as libva-v4l2_request)
 ---
@@ -260,6 +267,76 @@ index 02d33aa..6c5b2e0 100644
  	/* Copy this frame's assembled state into the held slot instead of
  	 * submitting it: refresh_frame_flags is only known once the next
  	 * frame's ref_frame_map is seen (see struct av1_context). */
+diff --git a/src/codec_hevc.c b/src/codec_hevc.c
+index b57536a..1b22d42 100644
+--- a/src/codec_hevc.c
++++ b/src/codec_hevc.c
+@@ -530,18 +530,23 @@ static void hevc_fill_slice_params(struct v4l2r_context *ctx,
+ 				   struct v4l2_ctrl_hevc_slice_params *params,
+ 				   const VASliceParameterBufferHEVC *slice,
+ 				   const struct hevc_slice_info *info,
+-				   uint32_t data_byte_offset)
++				   uint32_t prefix_bytes)
+ {
+ 	struct hevc_context *codec = ctx->codec_priv;
+ 	const VAPictureParameterBufferHEVC *pic = &codec->va_pic;
+ 
+-	uint32_t payload_bytes =
+-		slice->slice_data_byte_offset <= slice->slice_data_size ?
+-		slice->slice_data_size - slice->slice_data_byte_offset : 0;
+-
++	/*
++	 * bit_size covers the whole slice NAL unit as placed in the OUTPUT
++	 * buffer (start code, if any, plus header plus payload), and
++	 * data_byte_offset is relative to the start of that slice: drivers
++	 * take the payload as bit_size / 8 - data_byte_offset and step to the
++	 * next slice by bit_size / 8 (Apple AVD, and GStreamer's v4l2codecs
++	 * fill it the same way). Counting only the payload made the hardware
++	 * read a slice cut short by its header length and time out on it.
++	 */
+ 	*params = (struct v4l2_ctrl_hevc_slice_params) {
+-		.bit_size = payload_bytes * 8,
+-		.data_byte_offset = data_byte_offset + slice->slice_data_byte_offset,
++		.bit_size = (prefix_bytes + slice->slice_data_size) * 8,
++		.data_byte_offset = prefix_bytes + slice->slice_data_byte_offset,
+ 		.num_entry_point_offsets = 0,
+ 
+ 		.nal_unit_type = info->nal_unit_type,
+@@ -665,7 +670,7 @@ static VAStatus hevc_process_slice(struct v4l2r_context *ctx,
+ 	struct hevc_context *codec = ctx->codec_priv;
+ 	const uint8_t *slice_data = data + va_slice->slice_data_offset;
+ 	struct hevc_slice_info info;
+-	uint32_t data_byte_offset;
++	uint32_t prefix_bytes;
+ 	VAStatus status;
+ 
+ 	if (!codec->have_pic)
+@@ -710,14 +715,14 @@ static VAStatus hevc_process_slice(struct v4l2r_context *ctx,
+ 				V4L2_HEVC_DECODE_PARAM_FLAG_NO_OUTPUT_OF_PRIOR;
+ 	}
+ 
++	prefix_bytes = 0;
+ 	if (codec->start_code == V4L2_STATELESS_HEVC_START_CODE_ANNEX_B) {
+ 		status = v4l2r_append_output(ctx, annexb_start_code, 3);
+ 		if (status != VA_STATUS_SUCCESS)
+ 			return status;
++		prefix_bytes = sizeof(annexb_start_code);
+ 	}
+ 
+-	data_byte_offset = ctx->pic.output->bytesused;
+-
+ 	status = v4l2r_append_output(ctx, slice_data, va_slice->slice_data_size);
+ 	if (status != VA_STATUS_SUCCESS)
+ 		return status;
+@@ -731,7 +736,7 @@ static VAStatus hevc_process_slice(struct v4l2r_context *ctx,
+ 
+ 		hevc_fill_slice_params(ctx,
+ 				       &codec->slice_params[codec->num_slice_params],
+-				       va_slice, &info, data_byte_offset);
++				       va_slice, &info, prefix_bytes);
+ 		codec->num_slice_params++;
+ 	}
+ 
 diff --git a/src/context.c b/src/context.c
 index d905a6b..02b4d0b 100644
 --- a/src/context.c
