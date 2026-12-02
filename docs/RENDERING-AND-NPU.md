@@ -210,15 +210,16 @@ built-in profile (same file, section 4).
   against 4.6, so many skip). The browser launchers no longer set either
   variable; `ASAHI_G15_ALLOW_SYSVAL_TABLES=0` and `ASAHI_G15_ALLOW=none`
   turn them off. Offering them upstream is still open.
-- **Transform feedback gives wrong results (open).**
-  `gles-3.0-transform-feedback-uniform-buffer-object` reads, through a
-  UBO, what a transform-feedback pass wrote, and gets wrong values on G15
-  (`0,1,1` where `0,0,0` is expected; llvmpipe passes). With flat varyings
-  off it only seemed to pass, because both of its draws were skipped. It is
-  the only transform-feedback test that runs: desktop GL 2.1 offers no
-  transform-feedback extension, so the others skip. Next: find whether the
-  feedback writes are missing, late (ordering with the following draw) or
-  wrong.
+- **Transform feedback (done 2026-12-02, mesa-0007).**
+  `gles-3.0-transform-feedback-uniform-buffer-object` read `0,1,1` where
+  `0,0,0` is expected. Cause: Mesa captures transform feedback with a
+  variant of the vertex shader that stores its outputs to the XFB buffers,
+  and the G15 gate refuses every stage with buffer stores, so the capture
+  draws were dropped and the buffer kept its old contents. mesa-0007 marks
+  that variant and admits its stores; all other stores stay refused. Of 78
+  transform-feedback and GLES 3.0 tests, 7 now pass, none got worse, no GPU
+  fault. Still failing: primitive counting and `draw-auto`, `points`,
+  `structs_gles3`, `overflow-edge-cases`. `ASAHI_G15_XFB=0` turns it off.
 
 ## 3. Depth and stencil
 
