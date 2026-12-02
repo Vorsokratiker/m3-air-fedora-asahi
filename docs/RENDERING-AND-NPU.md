@@ -370,6 +370,20 @@ command, and Mesa's M4 path provides the rest. This removes
 - Gravity Mesa's Vulkan driver, Honeykrisp, has no Apple9 code; it covers the
   M1 and M2 generations only.
 
+**Done 2026-12-02 (patch 0008, mesa-0008): compute and graphics in one
+device mode.** With `ASAHI_G15_GL_COMPUTE=1`, GL contexts compile and
+dispatch compute shaders, each dispatch its own compute-only submission.
+The first try failed at the render after a compute: compute's kernel
+objects (per-job buffers, the 10 x 4 MiB compute UMA pool, its 4 MiB page
+list) sat under the render path's fixed user sections, so the render got
+EBUSY or ENOSPC. Patch 0008 gives each VM four heaps of their own in the
+unused 0x100_0c00_0000..0x100_1000_0000 (pool 46 MiB, lists 8 MiB, per-job
+code and data 5 MiB each, about 80 jobs in flight). Tested: compute alone
+and 50 rounds of compute -> draw (the draw reads the compute result as a
+UBO), every pixel right, no kernel error. The compute gate is still the
+minimal one (next piece). For large workloads (neural networks) the
+per-job heaps will need to grow.
+
 **Pieces to add.**
 
 | Piece | Where | Needs |
@@ -546,7 +560,7 @@ day to day. Sizes are rough judgements, not time estimates.
 | 5 | Small (**done**, patch 0006, mesa-0005) and stencil-only (**done**, mesa-0006) depth/stencil targets | kernel, Mesa | skipped draws into small or stencil-only targets (plasmashell's 417x60 OSD, section 3; Chrome's canvas clips) | tests or a macOS capture | M |
 | 6 | GPU memory regions from Apple's device tree (**done**, m1n1-0001, patch 0007); power tables **blocked** on the T8122 fuse addresses and constants (section 6) | m1n1, device tree, overlay | patch 0001's addresses (kept as fallback) | tests; for the power tables, static analysis of macOS's AGX kext | M |
 | 7 | Tile-buffer state from the command: RGBA16F, several targets | kernel, Mesa | Chrome's colour-profile switch | macOS capture | M |
-| 8 | Compute in GL contexts, the M4 compute ABI, spill memory, compute registers | Mesa, kernel | no GPU compute, glmark2's terrain scene refused | tests, port | L |
+| 8 | Compute in GL contexts (**done**, patch 0008, mesa-0008, opt-in), the M4 compute ABI, spill memory, compute registers | Mesa, kernel | no GPU compute, glmark2's terrain scene refused | tests, port | L |
 | 9 | Recovery from hangs the firmware does not report | kernel | the reboot after a hang | macOS capture | L |
 | 10 | OpenCL (rusticl) | Mesa | no OpenCL | tests | M |
 | 11 | Vulkan (Honeykrisp on Apple9) | Mesa | no Vulkan, so no llama.cpp on the GPU | port | L |
