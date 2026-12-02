@@ -420,7 +420,7 @@ What the launchers set, and why:
 | `ASAHI_G15_FAKE_ROBUSTNESS=1` (Chrome) | Chrome only takes robust contexts. |
 | `ASAHI_G15_FAKE_MSAA=1` (Chrome) | ANGLE offers ES 3.0 only with `MAX_SAMPLES >= 4`; G15 has none, so multisampled buffers are created single-sampled (no anti-aliasing). |
 | Firefox: `gfx.webrender.all`, `gfx.webrender.compositor=false` | GPU renderer, one window buffer. |
-| Chrome: `--force-color-profile=srgb`, `--disable-gpu-rasterization` | No half-float layers, and page content is rasterized on the CPU (Skia's stencil paths need stencil, which G15 lacks); compositing and video stay on the GPU. |
+| Chrome: `--force-color-profile=srgb`, `--disable-gpu-rasterization`, `--disable-accelerated-2d-canvas` | No half-float layers, and page content and canvases are rasterized on the CPU (Skia's stencil paths and canvas clips need stencil-only targets, which G15 refuses; clipped canvas drawing went missing); compositing and video stay on the GPU. |
 
 **Hardware video decoding in Chrome (optional).** Build the VA-API bridge
 and pass its folder as a second argument:
@@ -472,6 +472,14 @@ commands name the path): without it, `olddefconfig` records
 the container's newer rustc in `.config`, and the Rust modules (the GPU
 driver) are rebuilt with a compiler the installed kernel wasn't built with.
 `install-module-fixes.sh --undo` restores the original modules.
+
+To check what the GPU renders correctly in a browser, open
+[tests/g15-browser-test.html](tests/g15-browser-test.html) (no network
+needed). It renders into each target format and size, tests flat varyings,
+draw parameters, stencil, transform feedback and MSAA by reading pixels back,
+compares a GPU canvas with a CPU canvas, and shows CSS effects to check by
+eye. Known gaps show as KNOWN with their row of the
+[plan](docs/RENDERING-AND-NPU.md); "Copy results" copies the table.
 
 ## When something goes wrong
 

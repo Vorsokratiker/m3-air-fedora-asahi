@@ -58,7 +58,7 @@ unless they name Gravity Mesa or m1n1; function and parameter names are in
 | patch 0004, `allow_rgb10_configs=false`, `KWIN_DRM_PREFER_COLOR_DEPTH=24` | No RGB10A2 render target | Render-target formats | 2 |
 | Chrome's `--force-color-profile=srgb` | No RGBA16F render target | Tile-buffer state from the command | 2 |
 | `ASAHI_G15_FAKE_MSAA` | No MSAA | MSAA | 4 |
-| Chrome's `--disable-gpu-rasterization` | Skia's stencil paths | Stencil-only targets and MSAA, after a trace | 3, 4 |
+| Chrome's `--disable-gpu-rasterization`, `--disable-accelerated-2d-canvas` | Skia's stencil paths; clipped canvas drawing was skipped | Stencil-only targets and MSAA, after a trace | 3, 4 |
 | `ASAHI_G15_FAKE_ROBUSTNESS` | No robust buffer access, no reset status | Bounds-checked accesses; reset status once hangs recover | 7 |
 | `GSK_RENDERER=cairo` | GTK4's GL renderer draws blank windows | Trace the refusal with `AGX_G15_TRACE_TARGET=1`, then the matching piece | - |
 | Ghostty on the CPU | Needs desktop GL 4.3 | MSAA, compute and timestamps on the way to GL 3.x and 4.x | 4, 5 |
@@ -286,7 +286,14 @@ depth.
   needs a hardware test or a macOS capture of a small depth pass.
 - **Stencil-only attachments.** The depth/stencil control word has separate
   stencil load and store bits (14 and 18), so Mesa has to admit a
-  framebuffer without a depth part and set only those bits.
+  framebuffer without a depth part and set only those bits. Chrome's
+  accelerated Canvas 2D clips with them: in `tests/g15-browser-test.html`
+  (2026-12-02) everything drawn inside a `clip()` was missing from the GPU
+  canvas (26 % of the pixels off, the rest identical to a CPU canvas), and
+  Chrome logged 1,621 refused `s8_uint` targets up to 1131x510 in a normal
+  browsing session. The launcher therefore adds
+  `--disable-accelerated-2d-canvas` until this piece exists; with it the
+  test page has no failure.
 
 Together they bring plasmashell back to the GPU (its volume OSD needs a
 417x60 depth/stencil target), and with it every Qt Quick (Kirigami) app

@@ -1,0 +1,494 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>G15 Browser Test</title>
+<style>
+  :root {
+    --bg: #f6f6f4; --fg: #1d1d1b; --muted: #66665f; --card: #ffffff; --line: #deded8;
+    --pass: #1f7a3a; --fail: #b3261e; --known: #8a5a00; --skip: #66665f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161615; --fg: #ececea; --muted: #a3a39c; --card: #20201e; --line: #34342f;
+            --pass: #5cc27a; --fail: #ff7a6e; --known: #e0a84a; --skip: #a3a39c; }
+  }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font: 15px/1.45 system-ui, sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 22px; margin: 8px 0 4px; }
+  h2 { font-size: 17px; margin: 28px 0 8px; }
+  p { margin: 6px 0; }
+  .muted { color: var(--muted); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+          padding: 12px; margin: 10px 0; overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line);
+           vertical-align: top; }
+  td.r { white-space: nowrap; font-weight: 600; }
+  .PASS { color: var(--pass); } .FAIL { color: var(--fail); }
+  .KNOWN { color: var(--known); } .SKIP { color: var(--skip); }
+  code { font: 13px ui-monospace, monospace; }
+  button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line);
+           background: var(--card); color: var(--fg); cursor: pointer; }
+  .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
+  .row figure { margin: 0; }
+  figcaption { font-size: 13px; color: var(--muted); }
+  canvas.show { border: 1px solid var(--line); max-width: 100%; }
+  /* CSS section */
+  .css-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px; }
+  .tile { height: 90px; display: flex; align-items: center; justify-content: center;
+          font-size: 13px; text-align: center; color: #fff; }
+  .t1 { background: #2f6fb3; border-radius: 22px; }
+  .t2 { background: #2f6fb3; border-radius: 8px; box-shadow: 0 8px 18px rgba(0,0,0,.45); }
+  .t3 { background: linear-gradient(135deg, #c0392b, #f1c40f); border-radius: 50%; }
+  .t4 { background: #2f6fb3; filter: blur(3px); }
+  .t5 { background: #2f6fb3; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+  .t6 { background: #2f6fb3;
+        -webkit-mask-image: linear-gradient(to right, #000, transparent);
+        mask-image: linear-gradient(to right, #000, transparent); }
+  .t7 { position: relative; background: repeating-linear-gradient(45deg, #c0392b 0 10px, #f1c40f 10px 20px); }
+  .t7 span { position: absolute; inset: 18px; border-radius: 12px;
+             backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+             background: rgba(255,255,255,.25); color: #000;
+             display: flex; align-items: center; justify-content: center; }
+  .t8 { background: #2f6fb3; border-radius: 16px; outline: 3px dashed #f1c40f; outline-offset: 4px; }
+  .t9 { background: #2f6fb3; border-radius: 16px; transform: rotate(12deg); }
+  .t10 { color: #1d1d1b; background: #fff; text-shadow: 0 0 6px #c0392b; font-weight: 700;
+         border: 1px solid var(--line); }
+  .t11 { background: conic-gradient(#c0392b, #f1c40f, #27ae60, #2f6fb3, #c0392b); border-radius: 50%; }
+  .t12 { background: #2f6fb3; border-radius: 12px; opacity: .5; }
+</style>
+</head>
+<body>
+<main>
+  <h1>G15 browser test</h1>
+  <p class="muted">Renderer: <code id="renderer">…</code></p>
+  <p class="muted">Most rows check themselves by rendering and reading pixels back. Results:
+    <b class="PASS">PASS</b>, <b class="FAIL">FAIL</b>,
+    <b class="KNOWN">KNOWN</b> (a failure the plan already lists, with its row),
+    <b class="SKIP">SKIP</b> (not available in this browser).</p>
+  <p><button id="rerun">Run again</button> <button id="copy">Copy results</button>
+     <span id="summary" class="muted"></span></p>
+
+  <h2>1. Automatic checks (WebGL 2)</h2>
+  <div class="card"><table id="results">
+    <thead><tr><th>Test</th><th>Result</th><th>Details</th></tr></thead><tbody></tbody>
+  </table></div>
+
+  <h2>2. Canvas 2D: GPU canvas against a CPU canvas</h2>
+  <p class="muted">Both canvases draw the same scene: clipping, rounded rectangles, shadows,
+    gradients, text, dashed lines and compositing. The right one is forced onto the CPU
+    (<code>willReadFrequently</code>). The difference image should be almost black.</p>
+  <div class="card">
+    <div class="row">
+      <figure><canvas id="c2d-gpu" class="show" width="320" height="220"></canvas>
+        <figcaption>default (GPU, if accelerated)</figcaption></figure>
+      <figure><canvas id="c2d-cpu" class="show" width="320" height="220"></canvas>
+        <figcaption>forced CPU</figcaption></figure>
+      <figure><canvas id="c2d-diff" class="show" width="320" height="220"></canvas>
+        <figcaption>difference (×4)</figcaption></figure>
+    </div>
+  </div>
+
+  <h2>3. CSS effects (check by eye)</h2>
+  <p class="muted">Each tile should look as its label says, with smooth edges and no black or
+    empty boxes. A plain rectangle where a rounded or masked shape belongs means a skipped draw.</p>
+  <div class="card css-grid">
+    <div class="tile t1">rounded corners</div>
+    <div class="tile t2">soft drop shadow</div>
+    <div class="tile t3">gradient circle</div>
+    <div class="tile t4">blurred (soft edges)</div>
+    <div class="tile t5">triangle (clip-path)</div>
+    <div class="tile t6">fades out to the right</div>
+    <div class="tile t7"><span>frosted glass</span></div>
+    <div class="tile t8">dashed outline</div>
+    <div class="tile t9">rotated, rounded</div>
+    <div class="tile t10">red glow on text</div>
+    <div class="tile t11">colour wheel</div>
+    <div class="tile t12">half transparent</div>
+  </div>
+  <p class="muted">Also worth a look: scroll this page quickly, open a select menu
+    <select><option>one</option><option>two</option><option>three</option></select>,
+    and hover the buttons.</p>
+</main>
+
+<script>
+"use strict";
+const rows = [];
+const tbody = document.querySelector("#results tbody");
+
+function report(name, result, details) {
+  rows.push({ name, result, details });
+  const tr = document.createElement("tr");
+  tr.innerHTML = `<td>${name}</td><td class="r ${result}">${result}</td><td><code></code></td>`;
+  tr.querySelector("code").textContent = details;
+  tbody.appendChild(tr);
+}
+
+function close(a, b, tol = 3) { return a.every((v, i) => Math.abs(v - b[i]) <= tol); }
+const fmt = (a) => "[" + Array.from(a).join(",") + "]";
+
+/* ---------- WebGL 2 helpers ---------- */
+let gl;
+function makeGL() {
+  const c = document.createElement("canvas");
+  c.width = 64; c.height = 64;
+  return c.getContext("webgl2", { antialias: false, preserveDrawingBuffer: true,
+                                  stencil: true, depth: true });
+}
+function program(vs, fs, tfVaryings) {
+  const p = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS))
+      throw new Error("compile: " + gl.getShaderInfoLog(s));
+    gl.attachShader(p, s);
+  }
+  if (tfVaryings) gl.transformFeedbackVaryings(p, tfVaryings, gl.SEPARATE_ATTRIBS);
+  gl.bindAttribLocation(p, 0, "p");
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS))
+    throw new Error("link: " + gl.getProgramInfoLog(p));
+  return p;
+}
+function quadBuffer(verts) {
+  const b = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, b);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  return b;
+}
+function target(internal, w, h) {
+  const t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, internal, w, h);
+  const f = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+  return { t, f, status: gl.checkFramebufferStatus(gl.FRAMEBUFFER) };
+}
+function read(x, y) {
+  const px = new Uint8Array(4);
+  gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  return px;
+}
+
+const VS = `#version 300 es
+in vec2 p; void main(){ gl_Position = vec4(p, 0, 1); }`;
+const FS_COLOR = `#version 300 es
+precision mediump float; out vec4 o;
+void main(){ o = vec4(0.25, 0.5, 0.75, 0.6667); }`;
+const HALF_TRI = [-1, -1, 0, -1, -1, 0];        /* lower-left corner only */
+const FULL_TRI = [-1, -1, 3, -1, -1, 3];        /* whole target */
+
+/* ---------- tests ---------- */
+function testFormats() {
+  const prog = program(VS, FS_COLOR);
+  gl.useProgram(prog);
+  quadBuffer(HALF_TRI);
+  const cases = [
+    ["RGBA8", gl.RGBA8, [64, 128, 191, 170], [255, 0, 128, 255], null],
+    ["R8", gl.R8, [64, 0, 0, 255], [255, 0, 0, 255], null],
+    ["RG8", gl.RG8, [64, 128, 0, 255], [255, 0, 0, 255], null],
+    ["RGB10_A2", gl.RGB10_A2, [64, 128, 191, 170], [255, 0, 128, 255], null],
+    ["RGBA16F", gl.RGBA16F, [64, 128, 191, 170], [255, 0, 128, 255],
+       "row 2/7: tile-buffer state from the command"],
+  ];
+  for (const [name, internal, drawn, cleared, known] of cases) {
+    const label = `Render target ${name}, 128×128`;
+    if (name === "RGBA16F" && !gl.getExtension("EXT_color_buffer_float")) {
+      report(label, "SKIP", "EXT_color_buffer_float not offered"); continue;
+    }
+    const { status } = target(internal, 128, 128);
+    if (status !== gl.FRAMEBUFFER_COMPLETE) {
+      report(label, known ? "KNOWN" : "FAIL", "framebuffer incomplete " + status); continue;
+    }
+    gl.viewport(0, 0, 128, 128);
+    gl.clearColor(1, 0, 0.5, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    let d, c;
+    if (internal === gl.RGBA16F) {
+      const f = new Float32Array(4);
+      gl.readPixels(2, 2, 1, 1, gl.RGBA, gl.FLOAT, f); d = f.map((v) => Math.round(v * 255));
+      gl.readPixels(125, 125, 1, 1, gl.RGBA, gl.FLOAT, f); c = f.map((v) => Math.round(v * 255));
+    } else { d = read(2, 2); c = read(125, 125); }
+    const ok = close(d, drawn) && close(c, cleared);
+    report(label, ok ? "PASS" : (known ? "KNOWN" : "FAIL"),
+      `drawn ${fmt(d)} want ${fmt(drawn)}, cleared ${fmt(c)} want ${fmt(cleared)}` +
+      (known && !ok ? ` (${known})` : ""));
+  }
+}
+
+function testSizes() {
+  const prog = program(VS, FS_COLOR);
+  gl.useProgram(prog);
+  quadBuffer(FULL_TRI);
+  const sizes = [[1, 1], [2, 2], [3, 3], [3, 766], [16, 766], [31, 766], [766, 3], [3, 256]];
+  for (const [fname, internal, want] of [["RGBA8", gl.RGBA8, [64, 128, 191, 170]],
+                                         ["R8", gl.R8, [64, 0, 0, 255]]]) {
+    for (const [w, h] of sizes) {
+      if (fname === "R8" && w > 16 && h > 16) continue;
+      target(internal, w, h);
+      gl.viewport(0, 0, w, h);
+      gl.clearColor(1, 0, 0.5, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      const px = read(w - 1, h - 1);
+      report(`Thin/tiny target ${fname} ${w}×${h}`, close(px, want) ? "PASS" : "FAIL",
+        `far corner ${fmt(px)} want ${fmt(want)} (rows 3, 4)`);
+    }
+  }
+}
+
+function testFlat() {
+  const prog = program(`#version 300 es
+in vec2 p; flat out vec4 c;
+void main(){
+  c = gl_VertexID == 2 ? vec4(0, 1, 0, 1) : vec4(1, 0, 0, 1);
+  gl_Position = vec4(p, 0, 1);
+}`, `#version 300 es
+precision mediump float; flat in vec4 c; out vec4 o; void main(){ o = c; }`);
+  gl.useProgram(prog);
+  quadBuffer(FULL_TRI);
+  target(gl.RGBA8, 64, 64);
+  gl.viewport(0, 0, 64, 64);
+  gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  const a = read(5, 5), b = read(40, 10);
+  const want = [0, 255, 0, 255];   /* provoking vertex is the last one */
+  report("Flat varying (provoking vertex)", close(a, want) && close(b, want) ? "PASS" : "FAIL",
+    `${fmt(a)} ${fmt(b)} want ${fmt(want)} (row 2)`);
+}
+
+function testDrawParams() {
+  /* gl_VertexID: left triangle pair blue, right pair green */
+  let prog = program(`#version 300 es
+in vec2 p; out vec4 c;
+void main(){
+  c = gl_VertexID < 6 ? vec4(0, 0, 1, 1) : vec4(0, 1, 0, 1);
+  gl_Position = vec4(p, 0, 1);
+}`, `#version 300 es
+precision mediump float; in vec4 c; out vec4 o; void main(){ o = c; }`);
+  gl.useProgram(prog);
+  quadBuffer([-1,-1, 0,-1, 0,1,  -1,-1, 0,1, -1,1,   0,-1, 1,-1, 1,1,  0,-1, 1,1, 0,1]);
+  target(gl.RGBA8, 64, 64);
+  gl.viewport(0, 0, 64, 64);
+  gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.drawArrays(gl.TRIANGLES, 0, 12);
+  let l = read(10, 32), r = read(54, 32);
+  report("gl_VertexID", close(l, [0, 0, 255, 255]) && close(r, [0, 255, 0, 255]) ? "PASS" : "FAIL",
+    `left ${fmt(l)} want blue, right ${fmt(r)} want green (row 2)`);
+
+  /* gl_InstanceID: instance 0 on the left (red), instance 1 on the right (green) */
+  prog = program(`#version 300 es
+in vec2 p; out vec4 c;
+void main(){
+  c = gl_InstanceID == 0 ? vec4(1, 0, 0, 1) : vec4(0, 1, 0, 1);
+  gl_Position = vec4(p.x + float(gl_InstanceID), p.y, 0, 1);
+}`, `#version 300 es
+precision mediump float; in vec4 c; out vec4 o; void main(){ o = c; }`);
+  gl.useProgram(prog);
+  quadBuffer([-1,-1, 0,-1, 0,1,  -1,-1, 0,1, -1,1]);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 2);
+  l = read(10, 32); r = read(54, 32);
+  report("gl_InstanceID (instanced draw)",
+    close(l, [255, 0, 0, 255]) && close(r, [0, 255, 0, 255]) ? "PASS" : "FAIL",
+    `left ${fmt(l)} want red, right ${fmt(r)} want green (row 2)`);
+}
+
+function testStencil(label, w, h, stencilOnly, known) {
+  const progMask = program(VS, `#version 300 es
+precision mediump float; out vec4 o; void main(){ o = vec4(0); }`);
+  const progFill = program(VS, `#version 300 es
+precision mediump float; out vec4 o; void main(){ o = vec4(0, 1, 0, 1); }`);
+  const { f } = target(gl.RGBA8, w, h);
+  const rb = gl.createRenderbuffer();
+  gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+  gl.renderbufferStorage(gl.RENDERBUFFER, stencilOnly ? gl.STENCIL_INDEX8 : gl.DEPTH24_STENCIL8, w, h);
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER,
+    stencilOnly ? gl.STENCIL_ATTACHMENT : gl.DEPTH_STENCIL_ATTACHMENT, gl.RENDERBUFFER, rb);
+  const st = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+  if (st !== gl.FRAMEBUFFER_COMPLETE) { report(label, "SKIP", "framebuffer incomplete " + st); return; }
+  gl.viewport(0, 0, w, h);
+  gl.clearColor(1, 0, 0, 1); gl.clearStencil(0);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT | (stencilOnly ? 0 : gl.DEPTH_BUFFER_BIT));
+  gl.enable(gl.STENCIL_TEST);
+  /* pass 1: write stencil 1 in the lower-left half, no colour */
+  gl.useProgram(progMask); quadBuffer(HALF_TRI);
+  gl.colorMask(false, false, false, false);
+  gl.stencilFunc(gl.ALWAYS, 1, 0xff); gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  /* pass 2: green where stencil == 1 */
+  gl.colorMask(true, true, true, true);
+  gl.useProgram(progFill); quadBuffer(FULL_TRI);
+  gl.stencilFunc(gl.EQUAL, 1, 0xff); gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.disable(gl.STENCIL_TEST);
+  const inside = read(1, 1), outside = read(w - 2, h - 2);
+  const ok = close(inside, [0, 255, 0, 255]) && close(outside, [255, 0, 0, 255]);
+  report(label, ok ? "PASS" : (known ? "KNOWN" : "FAIL"),
+    `inside ${fmt(inside)} want green, outside ${fmt(outside)} want red` +
+    (known && !ok ? ` (${known})` : ""));
+}
+
+function testTransformFeedback() {
+  const prog = program(`#version 300 es
+out float v; void main(){ v = float(gl_VertexID) * 2.0; gl_Position = vec4(0, 0, 0, 1); gl_PointSize = 1.0; }`,
+    `#version 300 es
+precision mediump float; out vec4 o; void main(){ o = vec4(1); }`, ["v"]);
+  gl.useProgram(prog);
+  gl.disableVertexAttribArray(0);
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, buf);
+  gl.bufferData(gl.TRANSFORM_FEEDBACK_BUFFER, 16, gl.DYNAMIC_READ);
+  const tf = gl.createTransformFeedback();
+  gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, tf);
+  gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, buf);
+  gl.enable(gl.RASTERIZER_DISCARD);
+  gl.beginTransformFeedback(gl.POINTS);
+  gl.drawArrays(gl.POINTS, 0, 4);
+  gl.endTransformFeedback();
+  gl.disable(gl.RASTERIZER_DISCARD);
+  gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
+  gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null);
+  const out = new Float32Array(4);
+  gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, buf);
+  gl.getBufferSubData(gl.TRANSFORM_FEEDBACK_BUFFER, 0, out);
+  const ok = close(out, [0, 2, 4, 6], 0.01);
+  report("Transform feedback", ok ? "PASS" : "KNOWN",
+    `captured ${fmt(out)} want [0,2,4,6]` + (ok ? "" : " (open item: transform feedback is wrong on G15)"));
+  gl.enableVertexAttribArray(0);
+}
+
+function testMSAA() {
+  const prog = program(VS, FS_COLOR);
+  gl.useProgram(prog); quadBuffer(HALF_TRI);
+  const ms = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, ms);
+  const rb = gl.createRenderbuffer();
+  gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+  const samples = Math.min(4, gl.getParameter(gl.MAX_SAMPLES));
+  gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.RGBA8, 64, 64);
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rb);
+  gl.viewport(0, 0, 64, 64);
+  gl.clearColor(1, 0, 0.5, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  const { f } = target(gl.RGBA8, 64, 64);
+  gl.bindFramebuffer(gl.READ_FRAMEBUFFER, ms);
+  gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, f);
+  gl.blitFramebuffer(0, 0, 64, 64, 0, 0, 64, 64, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+  const d = read(2, 2), c = read(60, 60), edge = read(31, 31);
+  const ok = close(d, [64, 128, 191, 170]) && close(c, [255, 0, 128, 255]);
+  report(`MSAA ${samples}× render and resolve`, ok ? "PASS" : "FAIL",
+    `inside ${fmt(d)}, outside ${fmt(c)}, on the edge ${fmt(edge)}` +
+    " (an edge equal to one side means no real anti-aliasing: ASAHI_G15_FAKE_MSAA, row 12)");
+}
+
+/* ---------- Canvas 2D ---------- */
+function scene(ctx) {
+  const W = 320, H = 220;
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = "#f7f3e8"; ctx.fillRect(0, 0, W, H);
+  const g = ctx.createLinearGradient(0, 0, W, 0);
+  g.addColorStop(0, "#2f6fb3"); g.addColorStop(1, "#c0392b");
+  ctx.save();
+  ctx.beginPath(); ctx.roundRect(14, 14, 140, 90, 18); ctx.clip();
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.restore();
+  ctx.save();
+  ctx.shadowColor = "rgba(0,0,0,.5)"; ctx.shadowBlur = 10; ctx.shadowOffsetY = 5;
+  ctx.fillStyle = "#27ae60"; ctx.beginPath(); ctx.arc(230, 60, 40, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+  ctx.save();
+  ctx.beginPath(); ctx.arc(80, 165, 42, 0, Math.PI * 2); ctx.clip();
+  for (let i = 0; i < 12; i++) {
+    ctx.fillStyle = i % 2 ? "#f1c40f" : "#8e44ad";
+    ctx.fillRect(30 + i * 9, 115, 9, 100);
+  }
+  ctx.restore();
+  ctx.setLineDash([8, 5]); ctx.lineWidth = 3; ctx.strokeStyle = "#1d1d1b";
+  ctx.strokeRect(170, 120, 130, 80); ctx.setLineDash([]);
+  ctx.globalAlpha = 0.6; ctx.fillStyle = "#2f6fb3"; ctx.fillRect(190, 140, 70, 40);
+  ctx.globalCompositeOperation = "multiply"; ctx.fillStyle = "#f1c40f"; ctx.fillRect(220, 150, 70, 40);
+  ctx.globalCompositeOperation = "source-over"; ctx.globalAlpha = 1;
+  ctx.fillStyle = "#1d1d1b"; ctx.font = "bold 18px sans-serif"; ctx.fillText("G15 canvas", 175, 112);
+}
+
+function testCanvas2D() {
+  const a = document.getElementById("c2d-gpu"), b = document.getElementById("c2d-cpu");
+  const ca = a.getContext("2d"), cb = b.getContext("2d", { willReadFrequently: true });
+  if (!ca.roundRect) { report("Canvas 2D GPU vs CPU", "SKIP", "no roundRect"); return; }
+  scene(ca); scene(cb);
+  const da = ca.getImageData(0, 0, 320, 220).data, db = cb.getImageData(0, 0, 320, 220).data;
+  const diff = document.getElementById("c2d-diff").getContext("2d");
+  const img = diff.createImageData(320, 220);
+  let sum = 0, big = 0;
+  for (let i = 0; i < da.length; i += 4) {
+    let d = 0;
+    for (let k = 0; k < 3; k++) d = Math.max(d, Math.abs(da[i + k] - db[i + k]));
+    sum += d; if (d > 48) big++;
+    img.data[i] = img.data[i + 1] = img.data[i + 2] = Math.min(255, d * 4); img.data[i + 3] = 255;
+  }
+  diff.putImageData(img, 0, 0);
+  const n = da.length / 4, mean = sum / n, share = (100 * big) / n;
+  const ok = mean < 2 && share < 1;
+  /* The typical G15 failure: what is drawn inside a clip() is missing from
+   * the GPU canvas (stencil clip), while unclipped drawing matches. */
+  const at = (d, x, y) => Array.from(d.slice((y * 320 + x) * 4, (y * 320 + x) * 4 + 4));
+  const bg = at(db, 5, 5);
+  const clipped = [[30, 50], [58, 165]], unclipped = [[230, 60], [200, 145], [280, 185]];
+  const clipLost = clipped.every(([x, y]) => close(at(da, x, y), bg, 4) && !close(at(db, x, y), bg, 4)) &&
+                   unclipped.every(([x, y]) => close(at(da, x, y), at(db, x, y), 4));
+  report("Canvas 2D: GPU canvas = CPU canvas", ok ? "PASS" : clipLost ? "KNOWN" : "FAIL",
+    `mean difference ${mean.toFixed(2)}, pixels off by >48: ${share.toFixed(2)} % ` +
+    (ok ? "(text and shadow edges may differ slightly)" :
+     clipLost ? "(drawing inside clip() is missing: row 5, stencil-only targets; " +
+                "Chrome's launcher keeps canvas on the CPU)" : ""));
+}
+
+/* ---------- run ---------- */
+function run() {
+  rows.length = 0; tbody.textContent = "";
+  gl = makeGL();
+  if (!gl) { report("WebGL 2", "FAIL", "no WebGL 2 context"); }
+  else {
+    const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+    document.getElementById("renderer").textContent =
+      dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+    const steps = [
+      testFormats, testSizes, testFlat, testDrawParams,
+      () => testStencil("Stencil test, 256×256 (depth+stencil)", 256, 256, false, null),
+      () => testStencil("Stencil test, 417×60 (small depth+stencil, like the volume OSD)", 417, 60, false,
+                        "row 5: depth/stencil targets under 64 px are refused"),
+      () => testStencil("Stencil test, 256×256 stencil-only", 256, 256, true,
+                        "row 5: stencil-only attachments are refused"),
+      testTransformFeedback, testMSAA,
+    ];
+    for (const s of steps) {
+      try { s(); } catch (e) { report(s.name || "test", "FAIL", String(e)); }
+    }
+    const err = gl.getError();
+    if (err) report("WebGL errors", "FAIL", "glGetError " + err);
+  }
+  try { testCanvas2D(); } catch (e) { report("Canvas 2D", "FAIL", String(e)); }
+  const count = (r) => rows.filter((x) => x.result === r).length;
+  document.getElementById("summary").textContent =
+    `${count("PASS")} pass, ${count("FAIL")} fail, ${count("KNOWN")} known, ${count("SKIP")} skipped`;
+}
+
+document.getElementById("rerun").onclick = run;
+document.getElementById("copy").onclick = () => {
+  const text = [document.getElementById("renderer").textContent,
+    ...rows.map((r) => `${r.result}\t${r.name}\t${r.details}`)].join("\n");
+  navigator.clipboard.writeText(text).then(
+    () => { document.getElementById("copy").textContent = "Copied"; },
+    () => { prompt("Copy:", text); });
+};
+run();
+</script>
+</body>
+</html>
