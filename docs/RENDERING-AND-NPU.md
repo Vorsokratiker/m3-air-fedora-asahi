@@ -313,6 +313,16 @@ depth.
   browsing session. The launcher therefore adds
   `--disable-accelerated-2d-canvas` until this piece exists; with it the
   test page has no failure.
+  **Done 2026-12-02 (mesa-0006).** Mesa now admits a bare S8 attachment
+  (GPU-tiled, uncompressed, one level, the framebuffer's size); no kernel
+  change was needed, since `g15_check_stencil` bounds the S8 buffer by
+  itself and depth is checked only when bound. S8 targets from 1x1 to
+  1131x510 keep a stencil mask across two renders; piglit's stencil tests
+  fixed 19 (the `fbo-stencil-gl_stencil_index*` and three HiZ stencil-only
+  tests) with none worse; and the test page passes its stencil-only and
+  Canvas 2D checks with Chrome's GPU canvas and GPU rasterization on. The
+  Chrome launcher still keeps both flags until a browsing test without
+  them.
 
 The small targets brought plasmashell back to the GPU (its volume OSD
 needs a 417x60 depth/stencil target), and with it the Qt Quick (Kirigami)
@@ -494,7 +504,7 @@ day to day. Sizes are rough judgements, not time estimates.
 | 2 | Flat varyings and draw-parameter tables tested, then on by default (**done**, piglit) | Mesa | two browser switches | tests | S |
 | 3 | The EINVAL for thin targets (**done**, mesa-0003) | Mesa | `ASAHI_G15_MIN_DIM` | tests | S |
 | 4 | R8, RG8, A8 and RGB10A2 render targets (**done**, mesa-0004, 10-bit desktop included) | Mesa | `ASAHI_G15_PROMOTE`, patch 0004, the 8-bit settings | tests | M |
-| 5 | Small (**done**, patch 0006, mesa-0005) and stencil-only depth/stencil targets | kernel, Mesa | skipped draws into small or stencil-only targets (plasmashell's 417x60 OSD, section 3; Chrome's canvas clips) | tests or a macOS capture | M |
+| 5 | Small (**done**, patch 0006, mesa-0005) and stencil-only (**done**, mesa-0006) depth/stencil targets | kernel, Mesa | skipped draws into small or stencil-only targets (plasmashell's 417x60 OSD, section 3; Chrome's canvas clips) | tests or a macOS capture | M |
 | 6 | GPU setup from Apple's device tree | m1n1, device tree, overlay | patch 0001 | tests | M |
 | 7 | Tile-buffer state from the command: RGBA16F, several targets | kernel, Mesa | Chrome's colour-profile switch | macOS capture | M |
 | 8 | Compute in GL contexts, the M4 compute ABI, spill memory, compute registers | Mesa, kernel | no GPU compute, glmark2's terrain scene refused | tests, port | L |
@@ -514,8 +524,8 @@ compute.
 Upstream captured macOS under the m1n1 hypervisor on a J613 for its own
 work, so the "macOS capture" rows have a known method. The first steps need
 none: the wait is measured (section 1), the plasmashell refusal is traced
-(section 3), rows 1 to 4 and the small targets of row 5 are done; next are
-stencil-only targets (row 5).
+(section 3), and rows 1 to 5 are done; next is a Chrome browsing test
+without `--disable-gpu-rasterization` and `--disable-accelerated-2d-canvas`.
 
 ## 9. The display path
 
