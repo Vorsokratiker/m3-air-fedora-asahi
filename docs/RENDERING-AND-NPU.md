@@ -384,6 +384,25 @@ UBO), every pixel right, no kernel error. The compute gate is still the
 minimal one (next piece). For large workloads (neural networks) the
 per-job heaps will need to grow.
 
+**Done 2026-12-02 (mesa-0009): the compute gate widened.** Grids up to
+65535 workgroups per dimension, workgroups up to 1024 invocations (1D and
+2D), several SSBOs and UBOs (uniforms), shader preambles, threadgroup
+memory with barriers, and atomics including returned values; each checked
+against the CPU on the GPU (largest: 4096 x 1024 invocations, a tiled
+1024 x 1024 float matrix multiply exact in every element), no kernel
+error. On by default within GL compute; `ASAHI_G15_COMPUTE_ALLOW=none`
+returns to the minimal gate. Test program: `g15-compute` (modes for each
+step). Limits that remain:
+
+- Threadgroup memory: only 128 to 1024 bytes, the sizes the known M4
+  launch record encodes; GL advertises 1024 bytes on G15. GLES 3.1 asks for
+  16 KiB and fast matrix kernels want 16 to 32 KiB: the launch encoding of
+  larger sizes is unknown (a macOS capture would show it).
+- Register spills (scratch), textures and images in compute, indirect
+  dispatch and the descriptor-table ABI are still refused.
+- GL compute stays opt-in (`ASAHI_G15_GL_COMPUTE=1`, and ES 3.1 contexts
+  need `MESA_GLES_VERSION_OVERRIDE=3.1`).
+
 **Pieces to add.**
 
 | Piece | Where | Needs |
