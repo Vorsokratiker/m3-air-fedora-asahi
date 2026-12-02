@@ -411,6 +411,19 @@ addresses, so m1n1's output can be checked against them. Apple's device tree
 also carries `gpu-region-base` and `gfx-data-base`, which patch 0001 does
 not set; find out whether the T8122 path needs them.
 
+**Done 2026-12-02 (memory regions):** `patches/m1n1-0001-t8122-gpu-regions.patch`
+makes m1n1 copy the regions from `/arm-io/sgx` into `/chosen`
+(`asahi,gpu-uat-handoff`, `-shared-l2`, `-pagetables`, `-ttbs`, plus
+`asahi,gpu-gfx-data`), and patch 0007 puts them into the overlay. On this
+16 GB J613 all four match the macOS values above, and `dmesg` reports
+`g15_dt_overlay: GPU memory regions from the boot loader`. `gpu-region` is
+the region the overlay calls `uat-ttbs`, so nothing was missing; `gfx-data`
+is not used; its value under Linux (0x100_0188_0000 + 0xb_0000) differs
+from the one read under macOS (0x100_0166_0000 + 0xf_0000), so iBoot places
+it per boot or per OS. Patch 0001's values stay as the fallback for an older m1n1. Still
+open from this row: the power tables (`calc_power` for T8122); the kernel
+keeps its built-in tables for the 14.7 firmware.
+
 Then one kernel works on 8, 16 and 24 GB machines, and the runtime overlay
 loses its hard-coded addresses. The other built-in values (render profile,
 firmware tables, init data) belong to the 14.7 GPU firmware of the Asahi
@@ -506,7 +519,7 @@ day to day. Sizes are rough judgements, not time estimates.
 | 3 | The EINVAL for thin targets (**done**, mesa-0003) | Mesa | `ASAHI_G15_MIN_DIM` | tests | S |
 | 4 | R8, RG8, A8 and RGB10A2 render targets (**done**, mesa-0004, 10-bit desktop included) | Mesa | `ASAHI_G15_PROMOTE`, patch 0004, the 8-bit settings | tests | M |
 | 5 | Small (**done**, patch 0006, mesa-0005) and stencil-only (**done**, mesa-0006) depth/stencil targets | kernel, Mesa | skipped draws into small or stencil-only targets (plasmashell's 417x60 OSD, section 3; Chrome's canvas clips) | tests or a macOS capture | M |
-| 6 | GPU setup from Apple's device tree | m1n1, device tree, overlay | patch 0001 | tests | M |
+| 6 | GPU memory regions from Apple's device tree (**done**, m1n1-0001, patch 0007); power tables from it still open | m1n1, device tree, overlay | patch 0001's addresses (kept as fallback) | tests | M |
 | 7 | Tile-buffer state from the command: RGBA16F, several targets | kernel, Mesa | Chrome's colour-profile switch | macOS capture | M |
 | 8 | Compute in GL contexts, the M4 compute ABI, spill memory, compute registers | Mesa, kernel | no GPU compute, glmark2's terrain scene refused | tests, port | L |
 | 9 | Recovery from hangs the firmware does not report | kernel | the reboot after a hang | macOS capture | L |

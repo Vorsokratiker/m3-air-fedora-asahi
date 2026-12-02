@@ -1,0 +1,83 @@
+From: Vorsokratiker <47345848+Vorsokratiker@users.noreply.github.com>
+Subject: [PATCH] kboot_gpu: pass the T8122 GPU memory regions in /chosen
+
+Against m1n1 1.9.9 (Fedora 45). dt_set_gpu stopped with "unsupported chip"
+on the T8122 (M3), so the J613 kernel hard-coded the GPU's memory regions
+for one RAM size. For the T8122, copy the regions iBoot placed from
+Apple's device tree (/arm-io/sgx) to /chosen as
+asahi,gpu-uat-{handoff,shared-l2,pagetables,ttbs} and asahi,gpu-gfx-data,
+each <base size> in 64-bit cells. Never fatal; the power tables stay out.
+Kernel side: patch 0007.
+
+---
+--- a/src/kboot_gpu.c
++++ b/src/kboot_gpu.c
+@@ -490,6 +490,59 @@
+     return 0;
+ }
+ 
++/*
++ * T8122 (M3): the kernel's device trees have no GPU node yet; the J613 driver
++ * adds it at runtime. Hand over the GPU memory regions iBoot placed for this
++ * machine's RAM size, so the kernel does not need per-RAM-size addresses.
++ * Each /chosen property is <base size> as two 64-bit cells. Never fatal: a
++ * kernel without the property falls back to its built-in values.
++ */
++static int dt_set_gpu_regions_t8122(void *dt)
++{
++    static const struct {
++        const char *adt;
++        const char *fdt;
++    } regions[] = {
++        {"gfx-handoff", "asahi,gpu-uat-handoff"},
++        {"gfx-shared-l2-region", "asahi,gpu-uat-shared-l2"},
++        {"gfx-shared-region", "asahi,gpu-uat-pagetables"},
++        {"gpu-region", "asahi,gpu-uat-ttbs"},
++        {"gfx-data", "asahi,gpu-gfx-data"},
++    };
++    int sgx = adt_path_offset(adt, "/arm-io/sgx");
++    int chosen = fdt_path_offset(dt, "/chosen");
++
++    if (sgx < 0 || chosen < 0) {
++        printf("FDT: GPU: T8122: no sgx or /chosen, regions not passed\n");
++        return 0;
++    }
++
++    for (size_t i = 0; i < ARRAY_SIZE(regions); i++) {
++        u64 base = 0, size = 0;
++        char prop[64];
++        fdt64_t reg[2];
++
++        snprintf(prop, sizeof(prop), "%s-base", regions[i].adt);
++        if (ADT_GETPROP(adt, sgx, prop, &base) < 0 || !base)
++            continue;
++        snprintf(prop, sizeof(prop), "%s-size", regions[i].adt);
++        if (ADT_GETPROP(adt, sgx, prop, &size) < 0 || !size)
++            continue;
++
++        fdt64_st(&reg[0], base);
++        fdt64_st(&reg[1], size);
++        if (fdt_setprop(dt, chosen, regions[i].fdt, reg, sizeof(reg))) {
++            printf("FDT: GPU: T8122: could not set %s\n", regions[i].fdt);
++            return 0;
++        }
++        /* fdt_setprop may move nodes; refresh the offset. */
++        chosen = fdt_path_offset(dt, "/chosen");
++        printf("FDT: GPU: T8122: %s = 0x%lx + 0x%lx\n", regions[i].fdt, base, size);
++    }
++
++    return 0;
++}
++
+ int dt_set_gpu(void *dt)
+ {
+     bool has_cs_afr = false;
+@@ -521,6 +574,8 @@
+         case T8112:
+             calc_power = calc_power_t600x;
+             break;
++        case T8122:
++            return dt_set_gpu_regions_t8122(dt);
+         default:
+             printf("ADT: GPU: unsupported chip!\n");
+             return 0;
