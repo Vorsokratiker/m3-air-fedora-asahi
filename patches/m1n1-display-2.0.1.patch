@@ -7,17 +7,20 @@ one, unchanged. dt_reserve_asc_firmware gained a sixth argument (skip
 segments at this physical address); the J613 dcpext call passes 0 like the
 other callers, and its segments are already checked to be non-zero.
 
-Since m1n1 commit 607e4ce531, dt_reserve_asc_firmware leaves out the
-__OS_LOG segment ("usually a part of the co-processor's SRAM and not
-mapped in its iommu"). On the J613 the external DCP's __OS_LOG is in DRAM
-(0x20000 bytes inside System RAM once unreserved) and mapped in its DART,
-and j613_dispext_overlay expects all four segments, so the J613 code
-reserves __OS_LOG itself (no-map node, IOMMU mapping, memory-region entry)
-and puts memory-region and memory-region-names back into the ADT's
-segment-ranges order, which the kernel module takes them in, as 1.9.9 did.
+__OS_LOG: since m1n1 commit 607e4ce531, dt_reserve_asc_firmware leaves out
+the __OS_LOG segment ("usually a part of the co-processor's SRAM and not
+mapped in its iommu"). On the J613 both display coprocessors' log buffers
+are 0x20000 bytes of DRAM, mapped at the same address in their DARTs and
+placed anew on each boot, so dt_reserve_asc_os_log reserves them (no-map
+node, IOMMU mapping, memory-region entry "OS_LOG"):
+- dcpext: as 1.9.9 did; memory-region and memory-region-names are then put
+  back into the ADT's segment-ranges order, which j613_dispext_overlay
+  takes them in.
+- dcp (internal display): the t8122 carveout list (regions 49/50/57/94/95)
+  never covered it, in 1.9.9 either; best effort, never fails the boot.
 
 diff --git a/src/kboot.c b/src/kboot.c
-index e0af6d8..5990a58 100644
+index e0af6d8..f4eef6e 100644
 --- a/src/kboot.c
 +++ b/src/kboot.c
 @@ -1883,7 +1883,7 @@ static int dt_reserve_asc_firmware(const char *adt_path, const char *adt_path_al
@@ -29,10 +32,65 @@ index e0af6d8..5990a58 100644
          uint32_t mem_phandle = fdt_get_phandle(dt, mem_node);
  
          ret = dt_device_set_reserved_mem(mem_node, node_name, dev_phandle, iova, seg_size);
-@@ -1900,6 +1900,161 @@ static int dt_reserve_asc_firmware(const char *adt_path, const char *adt_path_al
+@@ -1900,6 +1900,190 @@ static int dt_reserve_asc_firmware(const char *adt_path, const char *adt_path_al
      return 0;
  }
  
++/*
++ * Reserve an ASC's __OS_LOG segment. m1n1 2.0's dt_reserve_asc_firmware skips
++ * it as "usually a part of the co-processor's SRAM"; on the T8122 the display
++ * coprocessors' log buffers are 0x20000 bytes of DRAM, mapped in their DARTs
++ * at the same address, placed anew on each boot. Unreserved, Linux may hand
++ * them out while the firmware writes its log there.
++ */
++static int dt_reserve_asc_os_log(const char *adt_path, const char *fdt_path, const char *label)
++{
++    const struct adt_segment_ranges *seg;
++    u32 len = 0;
++    int ret;
++
++    int adt_node = adt_path_offset(adt, adt_path);
++    if (adt_node < 0)
++        bail("ADT: '%s' not found\n", adt_path);
++    seg = adt_getprop(adt, adt_node, "segment-ranges", &len);
++    if (!seg || !len || len % sizeof(*seg))
++        bail("ADT: invalid segment-ranges in '%s'\n", adt_path);
++
++    int node = fdt_path_offset(dt, fdt_path);
++    if (node < 0)
++        bail("FDT: '%s' not found\n", fdt_path);
++    uint32_t dev_phandle = fdt_get_phandle(dt, node);
++    if (!dev_phandle)
++        bail("FDT: '%s' has no phandle\n", fdt_path);
++
++    for (unsigned i = 0; i < len / sizeof(*seg); i++) {
++        char seg_name[32];
++        char node_name[64];
++        u64 size = ALIGN_UP((u64)seg[i].size, SZ_16K);
++
++        if (adt_get_segment_name(adt, adt_node, i, seg_name, sizeof(seg_name)) ||
++            strncmp(seg_name, "__OS_LOG", sizeof(seg_name)))
++            continue;
++        if (!seg[i].phys || !size || (seg[i].phys & (SZ_16K - 1)))
++            bail("ADT: invalid __OS_LOG segment in '%s'\n", adt_path);
++
++        snprintf(node_name, sizeof(node_name), "asc-firmware@%lx", seg[i].phys);
++        int mem_node =
++            dt_get_or_add_reserved_mem(node_name, "apple,asc-mem", true, seg[i].phys, size);
++        if (mem_node < 0)
++            return mem_node;
++        uint32_t mem_phandle = fdt_get_phandle(dt, mem_node);
++        ret = dt_device_set_reserved_mem(mem_node, node_name, dev_phandle, seg[i].remap, size);
++        if (ret < 0)
++            return ret;
++        ret = dt_device_add_mem_region(fdt_path, mem_phandle, "OS_LOG");
++        if (ret < 0)
++            return ret;
++        printf("FDT: J613 %s: reserved __OS_LOG at 0x%lx\n", label, seg[i].phys);
++    }
++    return 0;
++}
++
 +/*
 + * J613: reserve the external DCP's live firmware segments before Linux can
 + * allocate them. dcpext and its DARTs stay disabled; j613_dispext_overlay
@@ -81,38 +139,12 @@ index e0af6d8..5990a58 100644
 +        return ret;
 +
 +    /*
-+     * m1n1 2.0 leaves out __OS_LOG in dt_reserve_asc_firmware. The external
-+     * DCP was only tested with every live segment reserved (1.9.9 did), so
-+     * reserve the log segment here as well; its firmware may still write it.
++     * m1n1 2.0 leaves out __OS_LOG in dt_reserve_asc_firmware; on the J613 it
++     * is DRAM mapped in the DCP's DART, so reserve it here as well.
 +     */
-+    node = fdt_path_offset(dt, path);
-+    if (node < 0)
-+        return node;
-+    uint32_t dev_phandle = fdt_get_phandle(dt, node);
-+    int adt_node = adt_path_offset(adt, adt_path);
-+    for (unsigned i = 0; i < len / sizeof(*seg); i++) {
-+        char seg_name[32];
-+        char node_name[64];
-+        u64 size = ALIGN_UP((u64)seg[i].size, SZ_16K);
-+
-+        if (adt_get_segment_name(adt, adt_node, i, seg_name, sizeof(seg_name)) ||
-+            strncmp(seg_name, "__OS_LOG", sizeof(seg_name)))
-+            continue;
-+
-+        snprintf(node_name, sizeof(node_name), "asc-firmware@%lx", seg[i].phys);
-+        int mem_node =
-+            dt_get_or_add_reserved_mem(node_name, "apple,asc-mem", true, seg[i].phys, size);
-+        if (mem_node < 0)
-+            return mem_node;
-+        uint32_t mem_phandle = fdt_get_phandle(dt, mem_node);
-+        ret = dt_device_set_reserved_mem(mem_node, node_name, dev_phandle, seg[i].remap, size);
-+        if (ret < 0)
-+            return ret;
-+        ret = dt_device_add_mem_region(path, mem_phandle, "OS_LOG");
-+        if (ret < 0)
-+            return ret;
-+        printf("FDT: J613 dcpext also reserved __OS_LOG at 0x%lx\n", seg[i].phys);
-+    }
++    ret = dt_reserve_asc_os_log(adt_path, path, "dcpext");
++    if (ret)
++        return ret;
 +
 +    /*
 +     * The appended __OS_LOG entry is now last; j613_dispext_overlay takes the
@@ -191,7 +223,7 @@ index e0af6d8..5990a58 100644
  static const char dcpext_aliases[][8] = {
      "dcpext",  "dcpext0", "dcpext1", "dcpext2", "dcpext3",
      "dcpext4", "dcpext5", "dcpext6", "dcpext7",
-@@ -2117,6 +2272,15 @@ static struct disp_mapping disp_reserved_regions_t8112[] = {
+@@ -2117,6 +2301,15 @@ static struct disp_mapping disp_reserved_regions_t8112[] = {
      {"region-id-95", "region95", true, false, true},
  };
  
@@ -207,7 +239,7 @@ index e0af6d8..5990a58 100644
  static struct disp_mapping disp_reserved_regions_t600x[] = {
      {"region-id-50", "dcp_data", true, false, false},
      {"region-id-57", "region57", true, false, false},
-@@ -2239,6 +2403,28 @@ static int dt_set_display(void)
+@@ -2239,6 +2432,33 @@ static int dt_set_display(void)
              return ret;
      } else if (!fdt_node_check_compatible(dt, 0, "apple,t6022")) {
          /* noop */
@@ -222,6 +254,11 @@ index e0af6d8..5990a58 100644
 +                                           ARRAY_SIZE(disp_reserved_regions_t8122));
 +        if (!ret)
 +            ret = dt_vram_reserved_region("dcp", "disp0");
++        if (!ret) {
++            /* Best effort, like the rest of this branch: never fail the boot. */
++            if (dt_reserve_asc_os_log("/arm-io/dcp/iop-dcp-nub", "dcp", "dcp"))
++                printf("FDT: J613 dcp: __OS_LOG not reserved\n");
++        }
 +        if (ret) {
 +            printf("FDT: t8122 display setup failed (%d), disabling dcp\n", ret);
 +            int dcp_node = fdt_path_offset(dt, "dcp");
