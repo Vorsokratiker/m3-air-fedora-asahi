@@ -394,10 +394,10 @@ error. On by default within GL compute; `ASAHI_G15_COMPUTE_ALLOW=none`
 returns to the minimal gate. Test program: `g15-compute` (modes for each
 step). Limits that remain:
 
-- Threadgroup memory: only 128 to 1024 bytes, the sizes the known M4
-  launch record encodes; GL advertises 1024 bytes on G15. GLES 3.1 asks for
-  16 KiB and fast matrix kernels want 16 to 32 KiB: the launch encoding of
-  larger sizes is unknown (a macOS capture would show it).
+- Threadgroup memory: up to 32 KiB per workgroup since mesa-0012 (was
+  1 KiB). The launch record's `(bytes << 2) | 0x80` size continues into
+  byte 6; encoding a smaller size than a shader uses leaves exactly that
+  many bytes correct, so the field really sets the per-workgroup size.
 - Register spills (scratch): on by default since mesa-0011, up to the
   compiler's 32 KiB per thread (16 KB and 30 KB tested on kernel patch
   0009); larger private arrays are refused and the dispatch is skipped.

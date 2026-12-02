@@ -1,0 +1,119 @@
+From: Vorsokratiker <47345848+Vorsokratiker@users.noreply.github.com>
+Subject: [PATCH] asahi/g15: threadgroup memory up to 32 KiB
+
+Applies on top of m3_gpu's mesa/g15-render.patch and mesa-0001 to mesa-0011.
+
+G15 compute launched threadgroup memory of 128 to 1024 bytes only, the
+sizes the known M4 launch record had execution evidence for; GL advertised
+1 KiB, below GLES 3.1's 16 KiB minimum and too small for tiled matrix
+kernels.
+
+The allocation word (bytes << 2) | 0x80 continues into byte 6 of the
+stage allocation: 32 KiB = 0x20080 executes as 32 KiB. Shown on J615
+(M3, 16 GB) with a test where every workgroup fills shared memory with a
+pattern unique to the group and checks words written by other
+invocations (256 x 256 and 64 x 1024 invocations), at 1, 2, 4, 8, 16 and
+32 KiB: 0 mismatches. Negative control: encoding 128 B, 1 KiB or 8 KiB
+for a shader using 32 KiB leaves exactly 128 B, 1 KiB or 8 KiB correct
+per round (the rest wraps), so the field sets the per-workgroup size and
+the passes are real.
+
+G15 now launches power-of-two sizes from 128 B to 32 KiB; other targets
+keep 1 KiB. The compiler accepts up to 32 KiB (the launch check decides),
+and the G15 cap of GL's MAX_COMPUTE_SHARED_MEMORY_SIZE to 1 KiB is
+removed (the driver's value is 32 KiB).
+---
+--- a/src/gallium/drivers/asahi/agx_apple9.c
++++ b/src/gallium/drivers/asahi/agx_apple9.c
+@@ -80,8 +80,9 @@
+        profile->resource_binding_count > abi->resource_count ||
+        (profile->abi == AGX_APPLE9_COMPUTE_ABI_DIRECT_BUFFERS &&
+         profile->resource_binding_count > AGX_APPLE9_COMPUTE_DIRECT_MAX_RESOURCES) ||
++       /* the largest (G15) sizes; the launch builder checks the device's */
+        !agx_apple9_launch_threadgroup_memory_supported(
+-          profile->required_threadgroup_memory_bytes) ||
++          profile->required_threadgroup_memory_bytes, true) ||
+        (profile->atomic_frame_size != 0 && profile->atomic_frame_size != 4) ||
+        profile->preamble_size > AGX_APPLE9_MAX_PREAMBLE_BYTES ||
+        profile->scratch_size > AGX_APPLE9_MAX_SCRATCH_BYTES ||
+--- a/src/gallium/drivers/asahi/agx_apple9_launch.c
++++ b/src/gallium/drivers/asahi/agx_apple9_launch.c
+@@ -16,10 +16,14 @@
+ }
+ 
+ bool
+-agx_apple9_launch_threadgroup_memory_supported(uint32_t bytes)
++agx_apple9_launch_threadgroup_memory_supported(uint32_t bytes, bool g15)
+ {
++   /* G15: 128 B to 32 KiB executed (128 B, 1, 8 and 32 KiB shown exact by
++    * encoding a smaller size than the shader uses). Others: the M4 sizes
++    * with execution evidence, 128 to 1024 bytes. */
++   uint32_t max = g15 ? 32768 : 1024;
+    return bytes == 0 ||
+-          (bytes >= 128 && bytes <= 1024 && !(bytes & (bytes - 1)));
++          (bytes >= 128 && bytes <= max && !(bytes & (bytes - 1)));
+ }
+ 
+ size_t
+@@ -44,7 +48,11 @@
+    out[2] = 0x2a;
+    out[3] = 0x41;
+    if (stage == AGX_APPLE9_LAUNCH_COMPUTE && params->threadgroup_memory_bytes) {
+-      write16(out + 4, (params->threadgroup_memory_bytes << 2) | 0x80);
++      /* (bytes << 2) | 0x80, 24 bits: the size continues into byte 6
++       * (32 KiB = 0x20080 executes as 32 KiB on G15). */
++      uint32_t v = (params->threadgroup_memory_bytes << 2) | 0x80;
++      write16(out + 4, v);
++      out[6] = v >> 16;
+    } else if (stage == AGX_APPLE9_LAUNCH_FRAGMENT) {
+       unsigned units = (params->tile_bytes + 7) / 8;
+       if (params->samples == 4) {
+@@ -140,7 +148,9 @@
+        params->publication_count > 1022 ||
+        (params->threadgroup_memory_bytes &&
+         (!compute || !agx_apple9_launch_threadgroup_memory_supported(
+-                        params->threadgroup_memory_bytes))) ||
++                        params->threadgroup_memory_bytes,
++                        params->target_format ==
++                           AGX_APPLE9_LAUNCH_TARGET_G15_ABSOLUTE))) ||
+        (compute && !agx_apple9_launch_call_offset(stage, params->resource_count)) ||
+        (stage == AGX_APPLE9_LAUNCH_FRAGMENT &&
+         (params->tile_bytes > (params->samples == 1 ? 128 : 64) ||
+--- a/src/gallium/drivers/asahi/agx_apple9_launch.h
++++ b/src/gallium/drivers/asahi/agx_apple9_launch.h
+@@ -51,7 +51,7 @@
+ 
+ /* Current T8132 execution evidence covers these allocation sizes. This does
+  * not imply that the compiler implements shared load/store/barrier lowering. */
+-bool agx_apple9_launch_threadgroup_memory_supported(uint32_t bytes);
++bool agx_apple9_launch_threadgroup_memory_supported(uint32_t bytes, bool g15);
+ 
+ /* Offset of the encoded entry field, for diagnostics and frame inspection. */
+ size_t agx_apple9_launch_call_offset(enum agx_apple9_launch_stage stage,
+--- a/src/gallium/drivers/asahi/agx_pipe.c
++++ b/src/gallium/drivers/asahi/agx_pipe.c
+@@ -2828,13 +2828,6 @@
+       os_get_gpu_heap_size(screen->heap_memory_percent, NULL);
+ 
+    caps->max_local_size = 32768;
+-   /* G15 launches encode threadgroup memory of 128 to 1024 bytes only (the
+-    * M4 launch record); larger sizes are refused by the compiler. Advertise
+-    * what runs, so applications get a link error instead of a failed
+-    * dispatch. Below GLES 3.1's 16 KiB minimum: larger sizes are open. */
+-   if (dev->g15_graphics || dev->g15_compute)
+-      caps->max_local_size = 1024;
+-
+    caps->max_clock_frequency = dev->params.max_frequency_khz / 1000;
+ 
+    caps->max_compute_units = agx_get_num_cores(dev);
+--- a/src/asahi/compiler/agx_compile_apple9.c
++++ b/src/asahi/compiler/agx_compile_apple9.c
+@@ -2687,7 +2687,7 @@
+          apple9_compare_buffer_resource);
+    if (nir->info.shared_size) {
+       if (nir->info.stage != MESA_SHADER_COMPUTE ||
+-          nir->info.shared_size > 1024 ||
++          nir->info.shared_size > 32768 || /* the launch gate decides */
+           map->count == AGX_APPLE9_COMPUTE_MAX_RESOURCES) {
+          *reason = "Apple9 shared memory exceeds the supported compute allocation";
+          return false;
