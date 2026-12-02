@@ -398,9 +398,9 @@ step). Limits that remain:
   launch record encodes; GL advertises 1024 bytes on G15. GLES 3.1 asks for
   16 KiB and fast matrix kernels want 16 to 32 KiB: the launch encoding of
   larger sizes is unknown (a macOS capture would show it).
-- Register spills (scratch): mesa-0010 admits them only with an explicit
-  `ASAHI_G15_COMPUTE_ALLOW=...,scratch` (tested up to 16 KB per thread,
-  before kernel patch 0009; to be repeated on it).
+- Register spills (scratch): on by default since mesa-0011, up to the
+  compiler's 32 KiB per thread (16 KB and 30 KB tested on kernel patch
+  0009); larger private arrays are refused and the dispatch is skipped.
 - Textures and images in compute, indirect dispatch and the
   descriptor-table ABI are still refused.
 - GL compute stays opt-in (`ASAHI_G15_GL_COMPUTE=1`, and ES 3.1 contexts

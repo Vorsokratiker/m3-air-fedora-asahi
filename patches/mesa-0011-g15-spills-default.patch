@@ -1,0 +1,87 @@
+From: Vorsokratiker <47345848+Vorsokratiker@users.noreply.github.com>
+Subject: [PATCH] asahi/g15: spills on by default, refused compute shaders no longer crash
+
+Applies on top of m3_gpu's mesa/g15-render.patch and mesa-0001 to mesa-0010.
+
+Spills repeated on kernel patch 0009 (J615, M3 16 GB, from a fresh
+boot): 16 KB and 30 KB private arrays per thread at 16 x 64 and
+64 x 256 invocations match the CPU, and loop 200 / mix 50 with spills
+allowed pass without kernel errors. So "scratch" joins the default gate
+(and "all"), up to the compiler's 32 KiB per thread;
+ASAHI_G15_COMPUTE_ALLOW=none still turns it off.
+
+A 64 KB private array crashed the program: the compiler refuses it
+(over AGX_APPLE9_MAX_SCRATCH_BYTES), the variant is stored as NULL, and
+agx_launch_grid dereferenced it. Skip the dispatch with a message
+instead (and also when no compute shader is bound); no job reaches the
+GPU.
+---
+--- a/src/asahi/lib/agx_g15_compute.h
++++ b/src/asahi/lib/agx_g15_compute.h
+@@ -60,8 +60,9 @@
+  *             (128 to 1024 bytes, powers of two)
+  *   atomics   atomics whose returned value is used (a 4-byte per-thread
+  *             atomic frame in the launch record)
+- *   scratch   register spills and private arrays (per-thread frame sizes in
+- *             the launch record, like the atomic frame) */
++ *   scratch   register spills and private arrays, up to the compiler's
++ *             32 KiB per thread (per-thread frame sizes in the launch
++ *             record, like the atomic frame) */
+ static inline bool
+ agx_g15_compute_allowed(const char *feature)
+ {
+@@ -81,18 +82,6 @@
+    return false;
+ }
+ 
+-/* Spills: not part of the defaults (nor of "all") yet. They passed on the
+- * GPU, but those runs predate the kernel fix for the compute event-control
+- * reuse hang (patch 0009), so they are still to be repeated on it; until
+- * then only an explicit "scratch" entry in ASAHI_G15_COMPUTE_ALLOW enables
+- * them. */
+-static inline bool
+-agx_g15_compute_scratch_allowed(void)
+-{
+-   const char *env = getenv("ASAHI_G15_COMPUTE_ALLOW");
+-   return env && strcmp(env, "all") && agx_g15_compute_allowed("scratch");
+-}
+-
+ static inline bool
+ agx_g15_compute_shader_supported(const struct agx_apple9_compute_profile *p)
+ {
+@@ -116,7 +105,7 @@
+            (agx_g15_compute_allowed("local") &&
+             p->local_size[0] * p->local_size[1] * p->local_size[2] <= 1024)) &&
+           (!p->required_threadgroup_memory_bytes || agx_g15_compute_allowed("shared")) &&
+-          (!p->scratch_size || agx_g15_compute_scratch_allowed()) &&
++          (!p->scratch_size || agx_g15_compute_allowed("scratch")) &&
+           (!p->preamble_size || agx_g15_compute_allowed("preamble")) &&
+           (!p->atomic_frame_size || agx_g15_compute_allowed("atomics"));
+ }
+--- a/src/gallium/drivers/asahi/agx_state.c
++++ b/src/gallium/drivers/asahi/agx_state.c
+@@ -7737,6 +7737,10 @@
+ 
+    struct agx_uncompiled_shader *uncompiled =
+       ctx->stage[MESA_SHADER_COMPUTE].shader;
++   if (unlikely(!uncompiled)) {
++      fprintf(stderr, "no compute shader bound; dispatch skipped\n");
++      return;
++   }
+ 
+    /* There is exactly one variant. Obtain its launch requirements before
+     * touching batch statistics or checking command-stream capacity. */
+@@ -7748,6 +7752,13 @@
+    }
+    struct agx_compiled_shader *cs = variant->data;
+ 
++   /* A shader the compiler or the G15 gate refused leaves a NULL variant;
++    * skip the dispatch instead of dereferencing it. */
++   if (unlikely(!cs)) {
++      fprintf(stderr, "compute shader was refused; dispatch skipped\n");
++      return;
++   }
++
+    if (cs->apple9_tiny && is_indirect &&
+        !agx_apple9_compute_indirect_dispatch_supported(
+           &cs->apple9_compute_profile)) {

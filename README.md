@@ -46,6 +46,7 @@ What it adds on top of upstream:
 | [patches/mesa-0008-g15-compute-in-gl-contexts.patch](patches/mesa-0008-g15-compute-in-gl-contexts.patch) | Compute shaders in ordinary GL contexts, opt-in with `ASAHI_G15_GL_COMPUTE=1`; each dispatch is its own submission. Also fixes the separate compute mode, which failed at context creation. |
 | [patches/mesa-0009-g15-wider-compute.patch](patches/mesa-0009-g15-wider-compute.patch) | Widens G15 compute: many workgroups, workgroups up to 1024 invocations, several buffers and uniforms, threadgroup memory up to 1 KiB with barriers, atomics. Tested with a tiled 1024x1024 matrix multiply. `ASAHI_G15_COMPUTE_ALLOW=none` returns to the minimal gate. |
 | [patches/mesa-0010-g15-compute-spills.patch](patches/mesa-0010-g15-compute-spills.patch) | Admits compute shaders with register spills and private arrays, only with an explicit `scratch` in `ASAHI_G15_COMPUTE_ALLOW` (not in the defaults, not in `all`). |
+| [patches/mesa-0011-g15-spills-default.patch](patches/mesa-0011-g15-spills-default.patch) | Spills on by default (up to 32 KiB per thread), retested on kernel patch 0009; a compute shader the compiler refuses no longer crashes the dispatch. |
 | [patches/mesa-0001-g15-browser-emulation.patch](patches/mesa-0001-g15-browser-emulation.patch) | Mesa emulation so browsers render on G15. On by default, qualified with piglit: the draw-parameters table and flat varyings. Opt-in through environment variables: 1- and 2-channel 8-bit textures stored as RGBA8, a minimum render size, and fake robustness and multisampling for Chrome's ANGLE. |
 | [scripts/install-browser-launchers.sh](scripts/install-browser-launchers.sh), [files/g15-browser.in](files/g15-browser.in) | Makes the normal Firefox and Google Chrome (menu entries and commands, normal profiles) start with the right variables and switches; on another kernel they start as usual. |
 | [patches/libva-v4l2-request-0001-apple-avd-chrome.patch](patches/libva-v4l2-request-0001-apple-avd-chrome.patch), [scripts/build-libva-v4l2-request.sh](scripts/build-libva-v4l2-request.sh) | Fixes megi's VA-API driver for V4L2 stateless decoders so Chrome decodes video on the M3's AVD: frames Chrome imports before decoding stayed empty (green), AV1 buffers in Chrome's order were dropped, a teardown race crashed ffmpeg. Fedora's packaged version is from 2019 and doesn't work. |
@@ -209,6 +210,7 @@ git -C ~/g15/mesa-src apply ~/g15/m3-air-fedora-asahi/patches/mesa-0007-g15-tran
 git -C ~/g15/mesa-src apply ~/g15/m3-air-fedora-asahi/patches/mesa-0008-g15-compute-in-gl-contexts.patch
 git -C ~/g15/mesa-src apply ~/g15/m3-air-fedora-asahi/patches/mesa-0009-g15-wider-compute.patch
 git -C ~/g15/mesa-src apply ~/g15/m3-air-fedora-asahi/patches/mesa-0010-g15-compute-spills.patch
+git -C ~/g15/mesa-src apply ~/g15/m3-air-fedora-asahi/patches/mesa-0011-g15-spills-default.patch
 podman exec g15-compiler ninja -C $HOME/g15/mesa-src/build install
 ~/g15/m3-air-fedora-asahi/scripts/fix-mesa-runpath.sh ~/g15/mesa
 ```
