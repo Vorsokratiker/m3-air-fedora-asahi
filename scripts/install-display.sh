@@ -22,8 +22,9 @@
 #     Fedora's entries get module_blacklist=appledrm, so they stay on the boot
 #     framebuffer as before (the G15 device trees enable the display
 #     controller, which Fedora's kernel was never tested with).
-#     The G15 entry also gets appledrm.no_10bit_formats=1 (patch 0004): the
-#     G15 Mesa can't render into the 10-bit buffers KWin would pick.
+#     appledrm.no_10bit_formats=1 (patch 0004) is no longer added, and is
+#     removed from earlier installs: with patches/mesa-0004 the G15 Mesa
+#     renders into the 10-bit (AR30) buffers KWin picks.
 set -euo pipefail
 G15=7.2.2-display-driver-g15
 G15_IMAGE=/boot/g15/Image
@@ -119,7 +120,8 @@ systemctl daemon-reload
 systemctl enable j613-display.service
 
 # --- 3. kernel command lines ---
-grubby --update-kernel="$G15_IMAGE" --args='modprobe.blacklist=sn201202x appledrm.no_10bit_formats=1'
+grubby --update-kernel="$G15_IMAGE" --args='modprobe.blacklist=sn201202x' \
+    --remove-args='appledrm.no_10bit_formats=1'
 for k in $(stock_kernels); do grubby --update-kernel="$k" --args='module_blacklist=appledrm'; done
 echo
 grubby --info=ALL | grep -E '^(kernel|args)='

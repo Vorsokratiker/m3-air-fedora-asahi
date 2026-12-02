@@ -8,7 +8,9 @@ stores R8, RG8, A8 and RGB10A2 as one 32-bit word per pixel, as RGBA8, and
 Mesa rounds a pixel up to 8 bytes anyway, so the tile geometry and the
 kernel's built-in profile are unchanged; only Mesa's two format gates
 (agx_g15_render_target_supported, agx_apple9_prepare_draw) refused them.
-Both now admit them on GPU-tiled targets (agx_g15_extra_rt_format). The
+Both now admit them on GPU-tiled targets, and on linear ones when they
+have 4 bytes per pixel (RGB10A2): KWin's 10-bit scanout buffers on the
+Apple display driver are linear (agx_g15_extra_rt_format). The
 size padding of mesa-0003 covers narrow targets of these formats.
 
 Tested on a 16 GB J613: render and read back R8, RG8 and RGB10A2 (GLES 3)
@@ -67,17 +69,20 @@ SPDX-License-Identifier: MIT (same as the Mesa files it changes)
                                                       &pipeline->fragment};
 --- a/src/gallium/drivers/asahi/agx_pipe.c
 +++ b/src/gallium/drivers/asahi/agx_pipe.c
-@@ -2089,6 +2089,9 @@
+@@ -2089,6 +2089,12 @@
                 (surf->format == PIPE_FORMAT_B8G8R8A8_UNORM ||
                  surf->format == PIPE_FORMAT_B8G8R8X8_UNORM ||
                  surf->format == PIPE_FORMAT_R8G8B8X8_UNORM);
-+   /* More colour formats on GPU-tiled targets (agx_g15_extra_rt_format). */
-+   bool extra = formats && tiled && surf->format == res->layout.format &&
++   /* More colour formats (agx_g15_extra_rt_format): GPU-tiled, or linear
++    * when they have RGBA8's 4 bytes per pixel (RGB10A2), since the linear
++    * stride check assumes 4. KWin's 10-bit scanout buffers are linear. */
++   bool extra = formats && surf->format == res->layout.format &&
++                (tiled || (linear && util_format_get_blocksize(surf->format) == 4)) &&
 +                agx_g15_extra_rt_format(surf->format);
     /* Levels above 0 of a GPU-tiled texture (ASAHI_G15_MIPS, default 1): the end-of-
      * tile store addresses the level through its descriptor's level field and
      * the background loads it with lod = level, both over the whole tree. */
-@@ -2102,7 +2105,7 @@
+@@ -2102,7 +2108,7 @@
                  surf->first_layer, surf->last_layer,
                  linear ? ail_get_linear_stride_B(&res->layout, 0) : 0,
                  res->layout.size_B - res->layout.level_offsets_B[0],

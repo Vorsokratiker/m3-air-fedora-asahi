@@ -61,9 +61,14 @@ echo ASAHI_G15_GRAPHICS=1
 echo KWIN_COMPOSE=O2ES
 # simpledrm has no cursor plane; the hardware cursor path left trails.
 echo KWIN_FORCE_SW_CURSOR=1
-# The G15 Mesa cannot render to 10-bit (B10G10R10A2) buffers and silently skips
-# those draws; apps that pick the deepest EGL config (es2gears) drew nothing.
-echo allow_rgb10_configs=false
+# 10-bit (RGB10A2) rendering works since patches/mesa-0004, but the desktop
+# stays 8-bit while the kernel is started with appledrm.no_10bit_formats=1
+# (patch 0004, the G15 GRUB entry): then apps get no 10-bit EGL configs and
+# KWin prefers 8-bit scanout. Without that option (a trial entry, plan row 4)
+# both are left to KWin and the apps.
+tenbit=
+grep -qw 'appledrm.no_10bit_formats=1' /proc/cmdline || tenbit=1
+[ -n "$tenbit" ] || echo allow_rgb10_configs=false
 # GTK4: no Vulkan on G15 and its GL renderer draws blank windows; use cairo.
 echo GSK_RENDERER=cairo
 # Scan out only on display devices, never on the GPU's own node (it has no
@@ -91,6 +96,6 @@ if [ -n "$apple" ]; then
     # layouts it renders to. For a G15 Mesa without that patch:
     #   touch ~/.config/g15-plasma-no-modifiers
     [ ! -e "$HOME/.config/g15-plasma-no-modifiers" ] || echo KWIN_DRM_USE_MODIFIERS=0
-    echo KWIN_DRM_PREFER_COLOR_DEPTH=24
+    [ -n "$tenbit" ] || echo KWIN_DRM_PREFER_COLOR_DEPTH=24
     echo AGX_G15_TRACE_TARGET=1
 fi
