@@ -8,8 +8,9 @@
 #
 # M3_GPU_DIR: the vartia-ai/m3_gpu checkout (has display/m1n1.patch).
 # OUTDIR:     new or empty work folder; the result is OUTDIR/m1n1.bin.
-# Tested with m1n1 1.9.9-1.fc45 (Fedora's patches + the display patch apply
-# cleanly; the display patch only touches src/kboot.c).
+# Tested with m1n1 1.9.9-1.fc45 (m3_gpu's display patch) and 2.0.1-1.fc45
+# (patches/m1n1-display-2.0.1.patch, the same patch ported); the display
+# patch only touches src/kboot.c.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 m3gpu=$(cd -- "${1:?usage: $0 M3_GPU_DIR OUTDIR}" && pwd)
@@ -19,6 +20,10 @@ mkdir -p "$out"; out=$(cd -- "$out" && pwd)
 patch=$m3gpu/display/m1n1.patch
 [[ -s $patch ]] || { echo "no $patch" >&2; exit 1; }
 nvr=$(rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}' m1n1)
+# m1n1 2.0 moved the code the display patch hooks into: use this repo's port.
+if [[ $(rpm -q --qf '%{VERSION}' m1n1) == 2.* ]]; then
+    patch=$here/../patches/m1n1-display-2.0.1.patch
+fi
 image=registry.fedoraproject.org/fedora:$(rpm -E %fedora)
 
 mkdir -p "$out/srpm" "$out/SOURCES" "$out/SPECS"
@@ -51,6 +56,7 @@ mkdir -p "$out/extract"
 cp "$out/extract/usr/lib/m1n1/m1n1.bin" "$out/m1n1.bin"
 n=$(strings "$out/m1n1.bin" | grep -c 'J613 dcpext' || true)
 [[ $n -gt 0 ]] || { echo 'the built m1n1.bin has no J613 dcpext code' >&2; exit 1; }
-strings "$out/m1n1.bin" | grep -q 'GPU: T8122' || { echo 'the built m1n1.bin has no T8122 GPU-region code' >&2; exit 1; }
+g=$(strings "$out/m1n1.bin" | grep -c 'GPU: T8122' || true)
+[[ $g -gt 0 ]] || { echo 'the built m1n1.bin has no T8122 GPU-region code' >&2; exit 1; }
 echo "built $out/m1n1.bin from $nvr + display patch ($n display messages) + GPU regions"
 sha256sum "$out/m1n1.bin"
