@@ -398,10 +398,27 @@ step). Limits that remain:
   launch record encodes; GL advertises 1024 bytes on G15. GLES 3.1 asks for
   16 KiB and fast matrix kernels want 16 to 32 KiB: the launch encoding of
   larger sizes is unknown (a macOS capture would show it).
-- Register spills (scratch), textures and images in compute, indirect
-  dispatch and the descriptor-table ABI are still refused.
+- Register spills (scratch): mesa-0010 admits them only with an explicit
+  `ASAHI_G15_COMPUTE_ALLOW=...,scratch` (tested up to 16 KB per thread,
+  before kernel patch 0009; to be repeated on it).
+- Textures and images in compute, indirect dispatch and the
+  descriptor-table ABI are still refused.
 - GL compute stays opt-in (`ASAHI_G15_GL_COMPUTE=1`, and ES 3.1 contexts
   need `MESA_GLES_VERSION_OVERRIDE=3.1`).
+
+**Fixed 2026-12-02 (kernel patch 0009): compute hung after 25 to 216
+jobs.** Back-to-back compute submissions, even without any render, hung
+the GPU (watchdog fail-stop, reboot needed), always at or after job 37,
+the first reuse of one of the channel's 36 event-control states. The
+cause is the render path's F2 on the compute channel: the firmware writes
+a finished job's event control up to ~300 us after its completion
+callback, and compute reseeded the state inside that window. Compute now
+records its finish time and waits `g15_reseed_min_age_us` like renders
+do. Since then 500 compute-only jobs and 200 compute -> draw rounds pass
+from a fresh boot. The wait costs up to 300 us per back-to-back job
+(about 3000 small jobs per second); neural-network work should use few
+large dispatches rather than many tiny ones until the window is better
+understood.
 
 **Pieces to add.**
 
