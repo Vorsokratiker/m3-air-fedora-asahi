@@ -40,10 +40,10 @@ unless they name Gravity Mesa or m1n1; function and parameter names are in
   it supports the T8122, which replaces patch 0001; flat varyings and
   draw-parameter tables are qualified and on by default in this
   repository's Mesa patch.
-- **The largest structural cost has no known fix yet:** one GPU job at a
-  time and a 300 µs wait after each render. Finding the firmware's signal
-  for the end of a job is research; the driver's counters show what the wait
-  costs here ([section 1](#1-one-job-at-a-time-and-the-wait-after-each-render)).
+- **The largest structural cost left is one GPU job at a time.** The
+  300 µs wait after each render is gone since patch 0010 (2026-12-04): the
+  driver now sets each event-control state's count as macOS does
+  ([section 1](#1-one-job-at-a-time-and-the-wait-after-each-render)).
 - **The ANE cannot take over rendering.** Once the G15 driver has compute,
   the GPU joins the ANE as an accelerator for machine learning; until then
   such work runs on the CPU ([section 10](#10-the-neural-engine)).
@@ -117,9 +117,35 @@ to 3 of [section 8](#8-the-pieces-in-order) first. Workloads with more
 render passes per frame (scrolling with GPU rasterization, KWin blur) are
 not measured yet and may pay more.
 
-**Fix.** Lowering `g15_reseed_min_age_us` is no fix: retirement was seen to
-take up to 187 µs, and a hang needs a reboot. The fix is research on the
-laptop:
+**Fixed 2026-12-04 (patch 0010): the wait is gone.** Hypervisor traces of
+macOS (the m1n1 hypervisor on a Raspberry Pi, 2026-12-03) show that macOS
+reseeds the next event-control state about 20 µs after the previous
+completion and never waits. After filling the 0xc0 control, it raises the
+state's four-byte stamp (the count the control's +0x00 points at) once per
+command it queues on the state: to 2 for a render, whose TA and 3D commands
+share one state. This driver left that count at 0. Patch 0010 sets it (1
+for compute, 2 on the render pair's shared state, 0 on the TA lease's
+unused one), gives every count its own 64-byte cache line, and splits the
+wait into `g15_reseed_min_age_us` (renders) and
+`g15_compute_reseed_min_age_us`, both 0 by default. Boot tests with the
+desktop on the CPU:
+
+| Kernel | Wait | Result |
+|---|---|---|
+| count lines only | 0 | compute hung after about 1,000 jobs |
+| count 1 on compute | 0 for compute | 8,500 compute jobs, mix and fill pass |
+| count 1 on renders too | 300 µs | first render's 3D command hangs |
+| count 2 on the shared render state | 300 µs | all pass |
+| count 2 on the shared render state | 0 | all pass, 0 waits; `mix 500` 0.72 → 0.45 s |
+
+On the GPU desktop, glmark2-es2-wayland (800 x 600) then scored 1141 over
+458,694 submissions without a wait or an error. The old behaviour stays one
+line away: `g15_evctl_count=0 g15_reseed_min_age_us=300
+g15_compute_reseed_min_age_us=300` in `/etc/g15-load.options`.
+
+The earlier, superseded analysis: lowering `g15_reseed_min_age_us` was no
+fix while the count was wrong: retirement was seen to take up to 187 µs,
+and a hang needs a reboot. The research ideas were:
 
 - Find a firmware word that marks the end of retirement and wait for it
   instead of a fixed time. The diagnostics `g15_retire_trace` and
@@ -415,10 +441,10 @@ a finished job's event control up to ~300 us after its completion
 callback, and compute reseeded the state inside that window. Compute now
 records its finish time and waits `g15_reseed_min_age_us` like renders
 do. Since then 500 compute-only jobs and 200 compute -> draw rounds pass
-from a fresh boot. The wait costs up to 300 us per back-to-back job
-(about 3000 small jobs per second); neural-network work should use few
-large dispatches rather than many tiny ones until the window is better
-understood.
+from a fresh boot. The wait cost up to 300 us per back-to-back job
+(about 3000 small jobs per second). Since patch 0010 (2026-12-04) compute
+sets its event-control count as macOS does and needs no wait: 2,000
+compute-only jobs take about 0.45 s, including process start.
 
 **Measured 2026-12-02: compute performance, and why it is low.** Test
 modes of `g15-compute` (all results checked against the CPU):
@@ -652,7 +678,7 @@ day to day. Sizes are rough judgements, not time estimates.
 | 12 | MSAA | kernel, Mesa | `ASAHI_G15_FAKE_MSAA` | macOS capture | L |
 | 13 | Timestamps | kernel, Mesa | no timer queries | macOS capture | M |
 | 14 | Robust buffer access and reset status | Mesa, kernel | `ASAHI_G15_FAKE_ROBUSTNESS` | new work, after row 9 | M |
-| 15 | Wait for the firmware instead of 300 µs; more than one job in flight | kernel | idle GPU time between renders | research, macOS capture | M-L |
+| 15 | ~~Wait for the firmware instead of 300 µs~~ (**done**, patch 0010: event-control counts, no wait); more than one job in flight | kernel | idle GPU time between renders | research, macOS capture | M-L |
 | 16 | GPU suspend | kernel | power drawn in system sleep | macOS capture | L |
 | 17 | GPU clock: the firmware stays at its lowest perf state (338 MHz) under load (section 5) | kernel | none; compute and rendering run 3 to 4 times slower | macOS powermetrics, static analysis of the AGX kext, or a trace | M |
 | 18 | Compiler loop code: loop-invariant loads, copies at loop boundaries (section 5) | Mesa | unrolled shaders | tests on the laptop | M |
