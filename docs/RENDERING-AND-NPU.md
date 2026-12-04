@@ -420,6 +420,55 @@ from a fresh boot. The wait costs up to 300 us per back-to-back job
 large dispatches rather than many tiny ones until the window is better
 understood.
 
+**Measured 2026-12-02: compute performance, and why it is low.** Test
+modes of `g15-compute` (all results checked against the CPU):
+
+- Matrix multiply, N x N floats: 21 GFLOPS naive; best 105 GFLOPS at
+  N = 2048 with 64 x 64 output tiles, 4 x 4 per invocation and 16 KiB of
+  threadgroup memory.
+- Pure FMA throughput: about 350 GFLOPS with a simple loop, up to about
+  2100 GFLOPS (roughly 60 % of the M3's ~3.4 TFLOPS at 1338 MHz) with the
+  loop unrolled, when the clock happens to be high.
+
+Two causes, each worth a factor of about 3 to 4:
+
+1. **Compiler loop code.** The same arithmetic gives 237 GFLOPS with one
+   block of 8 FMAs per loop iteration and 1756 with eight blocks
+   (`AGX_APPLE9_ASM` shows why): every iteration reloads a uniform used in
+   the loop from memory and waits for it, does 9 register copies at the
+   loop boundary and about 7 loop-control instructions. Loop-invariant
+   load hoisting and copy coalescing in the Apple9 compiler are the fixes
+   (Mesa only, testable without a reboot).
+2. **The GPU clock stays at its lowest state.** The firmware's perf state
+   (`pstate_actual/tgt/cur` in debugfs `asahi/g15_accounting`, sampled
+   every 20 ms) stays at state 1, 338 MHz, under full compute load and
+   under full render load alike, with only brief jumps (to 3, 4, 7 or 8).
+   The state indexes distinct voltage levels: 1 = 338 MHz, 8 = 1338 MHz.
+   Identical jobs take either 34.8 ms (state 1) or 10.1 ms (near the top),
+   nothing between; a single workgroup slows by the same factor, so it is
+   the clock, not the core count. Not thermal: the SMC heatpipe power
+   reads about 2 W under load. This also slows the desktop.
+
+   Tried without effect (kernel parameter `g15_perf_boost`, off by
+   default, not in the patches): writing the ADT boost words into q4 after
+   init (+0x98 min util 90, +0x9c CE step 50, +0xa4 valid 1), and in
+   addition +0x90 performance target 800. The firmware accepts them and
+   everything keeps working, but the target stays at 1. These words match
+   macOS at init (zero); whether macOS changes them at runtime is not
+   known. That the firmware raises its target briefly when the GPU is
+   nearly idle but not under load suggests it does not count our work as
+   utilisation (counters not set up, a power model that believes it is at
+   its limit, or a runtime message macOS sends and Linux does not).
+
+   Ways to find the cause:
+   - macOS, `sudo powermetrics --samplers gpu_power -i 100` during a GPU
+     load: how fast and how high macOS raises the clock (the target
+     behaviour, not the mechanism);
+   - static analysis of macOS's AGX kext: the code that drives the
+     firmware's performance controller and what it writes at runtime;
+   - a trace of what macOS writes to shared firmware memory under load
+     (most direct).
+
 **Pieces to add.**
 
 | Piece | Where | Needs |
@@ -605,6 +654,8 @@ day to day. Sizes are rough judgements, not time estimates.
 | 14 | Robust buffer access and reset status | Mesa, kernel | `ASAHI_G15_FAKE_ROBUSTNESS` | new work, after row 9 | M |
 | 15 | Wait for the firmware instead of 300 µs; more than one job in flight | kernel | idle GPU time between renders | research, macOS capture | M-L |
 | 16 | GPU suspend | kernel | power drawn in system sleep | macOS capture | L |
+| 17 | GPU clock: the firmware stays at its lowest perf state (338 MHz) under load (section 5) | kernel | none; compute and rendering run 3 to 4 times slower | macOS powermetrics, static analysis of the AGX kext, or a trace | M |
+| 18 | Compiler loop code: loop-invariant loads, copies at loop boundaries (section 5) | Mesa | unrolled shaders | tests on the laptop | M |
 
 GL 3.x and 4.x, which Ghostty and other apps need, follow from rows 8, 12
 and 13 plus geometry and tessellation shaders, which Asahi's Mesa runs as
