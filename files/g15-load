@@ -12,13 +12,21 @@ esac
 if [ -e /sys/kernel/debug/asahi/g15_accounting ]; then
     echo "the G15 driver is already loaded on this boot"; exit 0
 fi
+# Watchdog: a GPU job running longer than g15_job_timeout_ms stops the GPU
+# until reboot. 30 s by default: at the lowest GPU clock, ordinary compute
+# jobs take several seconds (a 10-run 2048 matmul batch: 3-8 s), so 5 s
+# killed working jobs. Override in /etc/g15-load.timeout (ms). Extra module
+# options go in /etc/g15-load.options; never repeat an option set here, the
+# module refuses a repeated parameter and the GPU does not come up.
 # Refuses (ENODEV) unless this is a J613 whose iBoot loaded the macOS 14.7
 # GPU firmware; see kernel/README.md.
 modprobe g15_dt_overlay
 modprobe --ignore-install asahi g15_render_trial=1 g15_stage_delay_ms=0 \
     g15_recovery=1 g15_ordinary_compute=1 g15_render_user_vdm=1 g15_render_user_rt=1 \
     g15_render_user_regs=1 g15_render_mesa_shape=1 g15_render_bridge=1 \
-    g15_render_user_bgeot=1 g15_job_timeout_ms=5000
+    g15_render_user_bgeot=1 \
+    g15_job_timeout_ms=$(cat /etc/g15-load.timeout 2>/dev/null || echo 30000) \
+    $(cat /etc/g15-load.options 2>/dev/null)
 sleep 2
 grep -E '^(crashed|submissions)=' /sys/kernel/debug/asahi/g15_accounting
 echo "G15 driver loaded"

@@ -456,6 +456,14 @@ modes of `g15-compute` (all results checked against the CPU):
   2100 GFLOPS (roughly 60 % of the M3's ~3.4 TFLOPS at 1338 MHz) with the
   loop unrolled, when the clock happens to be high.
 
+`bench N V R` puts its R runs into one GPU job (one `glFinish`), so the job
+lasts R times the per-run time. At N = 2048 and the lowest clock that is
+0.3 to 0.8 s per run; 10 runs (3 to 8 s) tripped the former 5 s watchdog and
+stopped the GPU (2026-12-04, not a hang: with 30 s all variants pass). A
+result of 105 versus 58 GFLOPS for the same variant is the clock state, not
+a code change. Rerun 2026-12-04 at state 1, N = 2048, 10 runs: variants 0-4
+give 21.0, 26.6, 30.7, 27.5 and 57.9 GFLOPS, `alu` 190, `alu2` 601.
+
 Two causes, each worth a factor of about 3 to 4:
 
 1. **Compiler loop code.** The same arithmetic gives 237 GFLOPS with one
@@ -649,7 +657,8 @@ versions would need tables per version, as the M1/M2 driver has.
   leak stays; reboot between long test runs.
 
 - **Hangs the firmware does not report** (endless shaders, some render
-  hangs): the watchdog stops the GPU after 5 s, and the laptop needs a
+  hangs): the watchdog stops the GPU after 30 s (`g15_job_timeout_ms`,
+  set by `files/g15-load`; 5 s until 2026-12-04), and the laptop needs a
   reboot. macOS recovers; upstream suspects the firmware's context-switch
   and kill limits (`docs/g15-spec/70-known-limits.md`, section 3). Piece: a
   macOS capture of such a hang and of what macOS does, then the same in the
