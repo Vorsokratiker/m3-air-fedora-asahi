@@ -1,0 +1,1514 @@
+From: Vorsokratiker <47345848+Vorsokratiker@users.noreply.github.com>
+Subject: [PATCH] drm/asahi: G15 frees an exited client's render memory, TVB after 1.1 s
+
+Applies on top of m3_gpu's kernel/g15.patch and patches 0001 to 0010.
+
+Every render client used to leak its render memory (about 4.6 MB per
+process): freeing it hung the GPU within 1 to 232 client exits.
+
+A read-only dump at the hang showed a GPU MMU fault from the tiling engine
+(TE): a write into the exited client's TVB in its eGartRange-1 window
+(0x10_xxxx_xxxx), after its last job had completed and its exit
+ContextOp had been acknowledged. Hypervisor traces of macOS (14.7
+firmware, J613) show that macOS unmaps a dead client's parameter-buffer
+blocks 1.1 to 2.7 s after the exit ContextOp, with no message or flush
+for them.
+
+This patch:
+
+- At queue teardown (job slot held), frees the client's render UMA heap
+  and its windows above eGartRange-1 (g15_teardown_release, default 1).
+- Hands the eGartRange-1 windows (TVB, TPC, context switch) to the
+  device's dead-windows list instead (g15_teardown_keep_tvb, default 2);
+  a later render submit or client exit frees them once they are
+  g15_reap_min_age_ms old (default 1100, the earliest time seen on macOS).
+- Releases range-8 kernel objects with the macOS FWCtl record
+  {va, 0, 0x40, 1, 2} and drains the q22 ring before unmapping
+  (g15_q22_drain_ms 2000, g15_q22_wake_kick 1).
+- Adds off-by-default diagnostics used to find this: GPU fault and
+  handoff dump at a fail-stop, the macOS PB user-slot unmap protocol
+  (g15_pb_unmap), GPTBAT low-32 invalidate, TLB flush variants.
+
+Tested (2026-12-04, defaults, no options): 400 render clients then
+piglit glsl-1.10/1.20 (3580 tests: 3182 pass, 61 fail, 337 skip),
+3594 dead windows freed, none leaked, no GPU fault. Shmem stays flat
+(about 0.4 MB per client over 400 clients, was 4.6 MB).
+---
+diff --git a/drivers/gpu/drm/asahi/alloc.rs b/drivers/gpu/drm/asahi/alloc.rs
+index 6ddaab6b3..38cd75759 100644
+--- a/drivers/gpu/drm/asahi/alloc.rs
++++ b/drivers/gpu/drm/asahi/alloc.rs
+@@ -1139,6 +1139,12 @@ pub(crate) struct HeapAllocator {
+ }
+ 
+ impl HeapAllocator {
++    /// Bytes of allocations not yet released, garbage included (collect the
++    /// garbage first to count only live allocations).
++    pub(crate) fn allocated_bytes(&self) -> usize {
++        self.mm.with_inner(|inner| inner.allocated)
++    }
++
+     /// Create a new HeapAllocator for a given `Vm` and address range.
+     #[allow(dead_code)]
+     #[allow(clippy::too_many_arguments)]
+diff --git a/drivers/gpu/drm/asahi/asahi.rs b/drivers/gpu/drm/asahi/asahi.rs
+index 925a84f3d..b718a47ab 100644
+--- a/drivers/gpu/drm/asahi/asahi.rs
++++ b/drivers/gpu/drm/asahi/asahi.rs
+@@ -202,6 +202,14 @@
+             default: 0,
+             description: "G15 F2 discriminator: write this many KiB of unrelated kernel memory before each render publish",
+         },
++        g15_perf_boost: u32 {
++            default: 0,
++            description: "G15 clock experiment: at the first submission write the ADT performance-boost words into q4 (+0x98 min util, +0x9c CE step, +0xa4 valid); 2 also sets +0x90 target to g15_perf_target",
++        },
++        g15_perf_target: u32 {
++            default: 0,
++            description: "G15 clock experiment: q4 +0x90 performance target written when g15_perf_boost=2",
++        },
+         g15_evctl_clean: u32 {
+             default: 0,
+             description: "G15 F2 experiment: DC CVAC each reseeded event-control stamp and control block",
+@@ -331,11 +339,67 @@
+             description: "G2 experiment: publish the TA command first and the 3D command only after the TA completion stamp changes (bounded 1 s), instead of 3D first with its Barrier waiting on TA (0: off)",
+         },
+         g15_q22_drain_ms: u32 {
+-            default: 0,
++            default: 2000,
+             description: "G15 experiment: q22 drain deadline before a shared bank-1 unmap, in ms (0: Apple's 150)",
+         },
+-        g15_q22_wake_kick: u32 {
++        g15_q22_apple_release: u32 {
++            default: 1,
++            description: "G15: release a range-8 kernel object as macOS 14.8.3 does: PTEs uncached, one q22 record {va, 0, ctx 0x40, 1, flags 2}, kick, wait drained, then clear PTEs (0: old per-page records with phys pages)",
++        },
++        g15_q22_map_records: u32 {
++            default: 1,
++            description: "G15 experiment: post a q22 record when a bank-1 object is mapped (0: no map records, as macOS 14.8.3 in the 2026-12-04 traces)",
++        },
++        g15_bank1_va_rest_ms: u32 {
++            default: 0,
++            description: "G15 experiment: keep a freed range-7 bank-1 VA reserved this many ms before another object may get it (0: reuse at once)",
++        },
++        g15_bank1_release_defer_ms: u32 {
++            default: 0,
++            description: "G15 experiment: keep a dropped bank-1 object mapped this many ms before its q22 release/unmap runs (0: release at once). macOS keeps the parameter-buffer Info of an exited client 5-8 s",
++        },
++        g15_q22_range7_unmap_records: u32 {
++            default: 1,
++            description: "G15 experiment: post a q22 unmap record when a range-7 bank-1 object is freed (0: none, as macOS 14.8.3 posts only range-8 release records; the PTEs are still cleared after a drain)",
++        },
++        g15_reap_parts: u32 {
++            default: 3,
++            description: "G15 experiment: which parts of a dead client's render memory the reap frees: bit0 window heaps (TVB, TPC, ctx-switch) with their fixed sections, bit1 render UMA heap; parts not selected stay leaked",
++        },
++        g15_pb_bind: u32 {
++            default: 0,
++            description: "G15 experiment, PB slot protocol as macOS 14.8.3: bit0 BufferInfo +0x8 (last_id) = PB slot before each render job, -1 after its completion (and -1 when the TVB blocks are installed); bit1 rewrite the PB descriptor record's first qword before every render job; bit2 leave the PB descriptor and UMA page-pool records as they are at queue teardown (no zeroing; the next owner rewrites them)",
++        },
++        g15_teardown_release: u32 {
++            default: 1,
++            description: "G15 experiment (macOS 8d order): the last queue of a client frees the VM's render windows and render UMA heap in its teardown, after the firmware release and with the job slot held, while the VM still owns its context (1); 2: only zero their PTEs and keep (leak) the pages; 0: hand them to the dead-windows reap at a later submit",
++        },
++        g15_teardown_unmap_parts: u32 {
++            default: 3,
++            description: "G15 experiment, with g15_teardown_release=2: which ranges get their PTEs zeroed: bit0 the window heaps, bit1 the render UMA heap (pages always kept)",
++        },
++        g15_bind_flush: u32 {
++            default: 0,
++            description: "G15 experiment: bit0 flush the whole GPU TLB (tlbi_all) instead of the slot's ASID when a VM takes a slot; bit1 also flush it all on every bind, even of the same VM to its old slot; bit2 flush it all after the teardown unmap (g15_teardown_release=2)",
++        },
++        g15_pb_unmap: u32 {
+             default: 0,
++            description: "G15 experiment (macOS 8e): at queue teardown, after the firmware release, unmap the parameter buffer's block list and then its page list from the client's context with the user-slot handoff protocol (AttrIndex 2, flush[slot] addr/size/0xdead-tagged addr, state 2, PTEs 0, state 0)",
++        },
++        g15_gptbat_inval_low32: u32 {
++            default: 0,
++            description: "G15 experiment (macOS 8e context invalidate): when a VM is dropped, its GPTBAT entry keeps only the low 32 bits of each qword with the valid bit clear (0: clear only the valid bit)",
++        },
++        g15_teardown_keep_tvb: u32 {
++            default: 2,
++            description: "G15 experiment, with g15_teardown_release=1: 1 keep (leak, mapped) the render windows below range 5 (eGartRange-1 TVB/TPC/ctxswitch at 0x10_xxxx_xxxx), free the other windows and the render UMA heap; 2 hand those windows to the reap, freed after g15_reap_min_age_ms",
++        },
++        g15_reap_min_age_ms: u32 {
++            default: 1100,
++            description: "G15 experiment: the reap frees a dead client's render memory only when the client died at least this many ms ago (0: at the next submit)",
++        },
++        g15_q22_wake_kick: u32 {
++            default: 1,
+             description: "G15 experiment: send the firmware kick doorbell before each q22 drain note (0: the note alone, as Apple)",
+         },
+         g15_omit_ane_doorbell: u32 {
+diff --git a/drivers/gpu/drm/asahi/buffer.rs b/drivers/gpu/drm/asahi/buffer.rs
+index 3bcd5c412..dc87294fa 100644
+--- a/drivers/gpu/drm/asahi/buffer.rs
++++ b/drivers/gpu/drm/asahi/buffer.rs
+@@ -3806,6 +3806,13 @@ pub(crate) struct Buffer {
+ 
+ #[versions(AGX)]
+ impl Buffer::ver {
++    /// G15 (`g15_pb_unmap`): the Info's own block list `(GPU VA, bytes)`.
++    pub(crate) fn g15_block_list_range(&self) -> (u64, u64) {
++        let inner = self.inner.lock();
++        let bl = &inner.info.block_list;
++        (bl.gpu_va().get(), (bl.as_slice().len() * 4) as u64)
++    }
++
+     /// FWVA of the buffer Info object (TA `+0x24` / 3D `+0x28`, PB descriptor).
+     /// G15 render only.
+     #[allow(dead_code)]
+@@ -4191,9 +4198,27 @@ pub(crate) fn g15_install_native_blocks(
+             raw.block_count.store(count as u32, Ordering::Relaxed);
+             raw.last_page.store(page_count - 1, Ordering::Relaxed);
+         });
++        #[ver(G == G15)]
++        if *crate::module_parameters::g15_pb_bind.value() & 1 != 0 {
++            drop(inner);
++            self.g15_set_last_id(-1);
++        }
+         Ok(())
+     }
+ 
++    /// `g15_pb_bind` bit0: BufferInfo +0x8 (`last_id`). macOS writes the PB
++    /// descriptor slot before each job and -1 after its completion.
++    pub(crate) fn g15_set_last_id(&self, id: i32) {
++        let inner = self.inner.lock();
++        inner.info.with(|raw, _inner| {
++            let p = core::ptr::addr_of!(raw.last_id) as *mut i32;
++            // SAFETY: `raw` is the live Info object; the firmware reads this
++            // word, nothing holds a Rust reference to it.
++            unsafe { core::ptr::write_volatile(p, id) };
++        });
++        crate::mem::sync();
++    }
++
+     /// Diagnostic: the first 32 words of the Info object as the GPU sees
+     /// it (G15 BufferInfo is 0x80 bytes).
+     pub(crate) fn g15_info_words(&self) -> [u32; 32] {
+diff --git a/drivers/gpu/drm/asahi/driver.rs b/drivers/gpu/drm/asahi/driver.rs
+index e2b9bb4e4..fddbb1f92 100644
+--- a/drivers/gpu/drm/asahi/driver.rs
++++ b/drivers/gpu/drm/asahi/driver.rs
+@@ -51,6 +51,8 @@ pub(crate) struct AsahiData {
+     pub(crate) g15_job_gate: Arc<crate::queue::G15JobGate>,
+     /// I09 R8b: the bridge render bundle root installed, if any.
+     pub(crate) g15_render_bridge: G15RenderBridge,
++    /// Render windows of dropped VMs, released by the next submit.
++    pub(crate) g15_dead_windows: crate::queue::g15_render_job::G15DeadWindowsList,
+ }
+ 
+ /// I09 R8b: the installed bridge bundle. Plain renders take a copy.
+@@ -124,6 +126,10 @@ fn g15_accounting_show(
+         "render_windows_live={}",
+         crate::queue::g15_resources::g15_render_windows_live()
+     )?;
++    let (pending, reaped, leaked) = crate::queue::g15_render_job::g15_dead_windows_counts();
++    writeln!(f, "dead_windows_pending={}", pending)?;
++    writeln!(f, "dead_windows_reaped={}", reaped)?;
++    writeln!(f, "dead_windows_leaked={}", leaked)?;
+     match dev.gpu.as_any().downcast_ref::<gpu::GpuManagerG15V14_7>() {
+         Some(gpu) => gpu.g15_write_accounting(f),
+         None => Ok(()),
+@@ -639,6 +645,7 @@ fn probe<'bound>(
+                 g15_pb_slots: crate::queue::g15_resources::G15PbSlotAllocator::new()?,
+                 g15_job_gate: crate::queue::G15JobGate::new()?,
+                 g15_render_bridge: Arc::pin_init(new_mutex!(None, "g15_render_bridge"), GFP_KERNEL)?,
++            g15_dead_windows: crate::queue::g15_render_job::new_dead_windows_list()?,
+             });
+ 
+             let ptr: *const AsahiData = &raw const **drm;
+@@ -748,6 +755,7 @@ fn probe<'bound>(
+             g15_pb_slots: crate::queue::g15_resources::G15PbSlotAllocator::new()?,
+             g15_job_gate: crate::queue::G15JobGate::new()?,
+             g15_render_bridge: Arc::pin_init(new_mutex!(None, "g15_render_bridge"), GFP_KERNEL)?,
++            g15_dead_windows: crate::queue::g15_render_job::new_dead_windows_list()?,
+         });
+ 
+         let ptr: *const AsahiData = &raw const **drm;
+diff --git a/drivers/gpu/drm/asahi/gpu.rs b/drivers/gpu/drm/asahi/gpu.rs
+index 81cb1d95e..328dc228c 100644
+--- a/drivers/gpu/drm/asahi/gpu.rs
++++ b/drivers/gpu/drm/asahi/gpu.rs
+@@ -505,6 +505,8 @@ fn free_context(
+     /// G15: fail-stop as on a firmware crash (`why` is logged): fail every
+     /// pending job and refuse new work, freeing nothing firmware-visible.
+     fn g15_fail_stop(&self, why: &str);
++    /// G15: read-only state dump at a fail-stop.
++    fn g15_fail_stop_forensics(&self);
+     /// Map a BO as a timestamp buffer
+     fn map_timestamp_buffer(
+         &self,
+@@ -3651,6 +3653,53 @@ fn g15_begin_submission(&self, reservation: &G15SubmissionReservation) -> Result
+             if reservation.armed.load(Ordering::Acquire) {
+                 return Err(EINVAL);
+             }
++            // Clock experiment (`g15_perf_boost`): the macOS performance
++            // controller updates q4 +0x90..+0xa4 after init; Linux leaves
++            // them zero and the firmware stays at its base perf state.
++            {
++                static PERF_DONE: AtomicBool = AtomicBool::new(false);
++                let mode = *crate::module_parameters::g15_perf_boost.value();
++                if mode != 0 && !PERF_DONE.swap(true, Ordering::AcqRel) {
++                    let (min_util, ce_step) = {
++                        let pwr = &self.dyncfg.pwr;
++                        (pwr.perf_boost_min_util, pwr.perf_boost_ce_step)
++                    };
++                    let target = *crate::module_parameters::g15_perf_target.value();
++                    self.initdata.g15_globals.with(|raw, _inner| {
++                        // SAFETY: CPU-mapped firmware-shared q4 words; the
++                        // firmware only reads them.
++                        unsafe {
++                            if mode == 2 {
++                                core::ptr::write_volatile(
++                                    core::ptr::addr_of!(raw.performance_target_090) as *mut U32,
++                                    U32(target),
++                                );
++                            }
++                            core::ptr::write_volatile(
++                                core::ptr::addr_of!(raw.performance_boost_min_util_098) as *mut U32,
++                                U32(min_util),
++                            );
++                            core::ptr::write_volatile(
++                                core::ptr::addr_of!(raw.performance_boost_ce_step_09c) as *mut U32,
++                                U32(ce_step),
++                            );
++                            core::ptr::write_volatile(
++                                core::ptr::addr_of!(raw.performance_boost_min_util_valid_0a4) as *mut u8,
++                                1,
++                            );
++                        }
++                    });
++                    mem::sync();
++                    let shown_target = if mode == 2 { target } else { 0 };
++                    dev_info!(
++                        self.dev.as_ref(),
++                        "G15 perf boost words written: min_util={} ce_step={} valid=1 target={}\n",
++                        min_util,
++                        ce_step,
++                        shown_target
++                    );
++                }
++            }
+             let before = self.initdata.g15_globals.with(|raw, _inner| {
+                 raw.pending_submissions_074.fetch_add(1, Ordering::AcqRel)
+             });
+@@ -3831,6 +3880,7 @@ pub(crate) fn g15_publish_barrier_queue(
+                     // Fail-stop so no later host doorbell can accidentally
+                     // consume it after backing storage is retired.
+                     self.crashed.store(true, Ordering::Release);
++                    dev_err!(self.dev.as_ref(), "G15 silent fail-stop at gpu.rs:3880 (submit path)\n");
+                     return Err(e);
+                 }
+             }
+@@ -3847,6 +3897,7 @@ pub(crate) fn g15_publish_barrier_queue(
+             );
+             if let Err(e) = wait_result {
+                 self.crashed.store(true, Ordering::Release);
++                dev_err!(self.dev.as_ref(), "G15 silent fail-stop at gpu.rs:3896 (submit path)\n");
+                 return Err(e);
+             }
+             Ok(())
+@@ -3980,6 +4031,7 @@ pub(crate) fn run_g15_selected_job(
+                 || !self.g15_firmware_command_gate_enabled()
+             {
+                 self.crashed.store(true, Ordering::Release);
++                dev_err!(self.dev.as_ref(), "G15 silent fail-stop at gpu.rs:4029 (submit path)\n");
+                 core::mem::drop(completion);
+                 return Err(ENODEV);
+             }
+@@ -3994,6 +4046,7 @@ pub(crate) fn run_g15_selected_job(
+             };
+             if let Err(err) = send_result {
+                 self.crashed.store(true, Ordering::Release);
++                dev_err!(self.dev.as_ref(), "G15 silent fail-stop at gpu.rs:4043 (submit path)\n");
+                 core::mem::drop(completion);
+                 return Err(err);
+             }
+@@ -4014,6 +4067,7 @@ pub(crate) fn run_g15_selected_job(
+             );
+             if let Err(err) = wait_result {
+                 self.crashed.store(true, Ordering::Release);
++                dev_err!(self.dev.as_ref(), "G15 silent fail-stop at gpu.rs:4063 (submit path)\n");
+                 core::mem::drop(completion);
+                 return Err(err);
+             }
+@@ -4024,6 +4078,7 @@ pub(crate) fn run_g15_selected_job(
+                 // completion ticket marks the scheduler state Uncertain on Drop;
+                 // fail-stop to prevent a second submission into ambiguous state.
+                 self.crashed.store(true, Ordering::Release);
++                dev_err!(self.dev.as_ref(), "G15 silent fail-stop at gpu.rs:4073 (submit path)\n");
+                 return Err(err);
+             }
+             dev_info!(
+@@ -4095,6 +4150,7 @@ pub(crate) fn run_g15_selected_render_pair(
+             let fail_stop = |published: bool, err: Error| -> Error {
+                 if published || err == ENOTRECOVERABLE {
+                     self.crashed.store(true, Ordering::Release);
++                    dev_err!(self.dev.as_ref(), "G15 silent fail-stop at gpu.rs:4144 (submit path)\n");
+                 }
+                 err
+             };
+@@ -4266,6 +4322,38 @@ pub(crate) fn g15_set_pb_descriptor(
+         }
+     }
+ 
++    /// `g15_pb_bind` bit2: rewrite the first qword of PB descriptor record
++    /// `slot` (macOS rewrites it before every job; the firmware updates the
++    /// second qword). Same ownership rule as `g15_set_pb_descriptor`.
++    pub(crate) fn g15_rewrite_pb_descriptor_head(
++        &self,
++        slot: u8,
++        descriptor: fw::initdata::raw::G15PBDescriptor,
++    ) -> Result {
++        #[ver(G != G15)]
++        {
++            let _ = (slot, descriptor);
++            return Err(EINVAL);
++        }
++        #[ver(G == G15)]
++        {
++            let base = self.initdata.runtime_pointers.g15_pb_desc_table.as_slice().as_ptr() as *mut u32;
++            let idx = usize::from(slot);
++            if idx >= self.initdata.runtime_pointers.g15_pb_desc_table.len() {
++                return Err(EINVAL);
++            }
++            let w = descriptor.words;
++            // SAFETY: inside the table; the slot lease makes the caller the
++            // only writer of this record.
++            unsafe {
++                let p = base.add(idx * 4) as *mut u64;
++                core::ptr::write_volatile(p, u64::from(w[0].0) | (u64::from(w[1].0) << 32));
++            }
++            mem::sync();
++            Ok(())
++        }
++    }
++
+     /// Kick a submission pipe for a submitted job to tell the firmware to start processing it.
+     pub(crate) fn run_job(&self, job: workqueue::JobSubmission::ver<'_>) -> Result {
+         mod_dev_dbg!(self.dev, "GPU: run_job\n");
+@@ -5033,11 +5121,52 @@ fn is_crashed(&self) -> bool {
+         self.crashed.load(Ordering::Relaxed)
+     }
+ 
++    /// Read-only state at a fail-stop: UAT handoff / GPTBAT, GFX power, the
++    /// GPU MMU fault registers (only with GFX on), the GFX ASC CPU_CONTROL.
++    fn g15_fail_stop_forensics(&self) {
++        self.uat.g15_forensics();
++        let rd = |pa: u64| -> Option<u32> {
++            // SAFETY: maps one MMIO page for one read; unmapped below.
++            let p = unsafe { kernel::bindings::ioremap_np(pa & !0xfff, 0x1000) } as *mut u8;
++            if p.is_null() {
++                return None;
++            }
++            // SAFETY: offset inside the mapped page.
++            let v = unsafe { kernel::bindings::readl(p.add((pa & 0xfff) as usize) as *const _) };
++            // SAFETY: `p` came from ioremap above.
++            unsafe { kernel::bindings::iounmap(p as *mut _) };
++            Some(v)
++        };
++        let pm = rd(0x2_d070_01e0);
++        let gfx_on = pm.is_some_and(|v| (v >> 4) & 0xf == 0xf);
++        dev_err!(self.dev.as_ref(), "G15 forensics: PMGR GFX +0x1e0={:x?} on={}\n", pm, gfx_on);
++        dev_err!(self.dev.as_ref(), "G15 forensics: ASC CPU_CONTROL={:x?}\n", rd(0x2_9240_0044));
++        if gfx_on {
++            let res = &(*self.dev).resources;
++            let lo = res.g15_sgx_peek32(0xd8c0) as u64 | (res.g15_sgx_peek32(0xd8c4) as u64) << 32;
++            let ad = res.g15_sgx_peek32(0xd8c8) as u64 | (res.g15_sgx_peek32(0xd8cc) as u64) << 32;
++            let legacy = res.g15_sgx_peek32(0x17030) as u64 | (res.g15_sgx_peek32(0x17034) as u64) << 32;
++            dev_err!(
++                self.dev.as_ref(),
++                "G15 forensics: FAULT_INFO(0xd8c0)={:#018x} FAULT_ADDR(0xd8c8)={:#018x} legacy 0x17030={:#018x}\n",
++                lo, ad, legacy
++            );
++            if lo & 1 != 0 {
++                dev_err!(
++                    self.dev.as_ref(),
++                    "G15 forensics: fault valid: vm_slot={} unit={:#x} level={} read={} reason={}\n",
++                    (lo >> 17) & 0x3f, (lo >> 9) & 0xff, (lo >> 7) & 3, (lo >> 4) & 1, (lo >> 1) & 7
++                );
++            }
++        }
++    }
++
+     fn g15_fail_stop(&self, why: &str) {
+         if self.crashed.swap(true, Ordering::AcqRel) {
+             return;
+         }
+         self.g15_recovery_snapshot(why);
++        self.g15_fail_stop_forensics();
+         dev_err!(
+             self.dev.as_ref(),
+             "G15 fail-stop ({}): failing all jobs, GPU unusable until reboot\n",
+diff --git a/drivers/gpu/drm/asahi/mmu.rs b/drivers/gpu/drm/asahi/mmu.rs
+index 2218af9c0..4187cd07a 100644
+--- a/drivers/gpu/drm/asahi/mmu.rs
++++ b/drivers/gpu/drm/asahi/mmu.rs
+@@ -1614,6 +1614,26 @@ fn map_pages(
+         Ok(())
+     }
+ 
++    /// macOS release step 1 for a range-8 object: rewrite each mapped leaf
++    /// with the same PA and AttrIndex 2 (0x443 -> 0x44b).
++    fn release_reprot_range8(&mut self, iova_range: Range<u64>) -> Result {
++        let count = self.validate_range(&iova_range)?;
++        self.validate_parents()?;
++        if !G15_GART_RANGE8.contains(&iova_range.start) {
++            return Err(EINVAL);
++        }
++        for page in 0..count {
++            let iova = iova_range.start + (page * UAT_PGSZ) as u64;
++            let pte = self.read_leaf(iova)?;
++            if pte & !self.oas_mask & !(UAT_PGMSK as u64) == Self::RANGE8_LEAF_BITS & !(UAT_PGMSK as u64)
++                && pte & UAT_PGMSK as u64 == Self::RANGE8_LEAF_BITS & UAT_PGMSK as u64
++            {
++                self.write_leaf(iova, (pte & !0x1c) | 0x8)?;
++            }
++        }
++        Ok(())
++    }
++
+     fn unmap_pages(&mut self, iova_range: Range<u64>) -> Result {
+         let count = self.validate_range(&iova_range)?;
+         self.validate_parents()?;
+@@ -1843,6 +1863,10 @@ pub(crate) struct G15MappingNotifier {
+     // reconstructed startup/runtime lifetime: bootstrap resource mappings are
+     // established while false; later dynamic changes are q22-visible once true.
+     active: bool,
++    /// Freed range-7 VA nodes resting before reuse (g15_bank1_va_rest_ms).
++    va_rest: KVec<(Instant<Monotonic>, mm::Node<(), G15SharedBank1MappingInner>)>,
++    /// Dropped bank-1 objects whose release waits (g15_bank1_release_defer_ms).
++    deferred: KVec<(Instant<Monotonic>, G15SharedBank1Mapping)>,
+ }
+ 
+ /// Cloneable, debug-safe strong owner for the q22 producer. Kernel Mutex does
+@@ -1913,6 +1937,8 @@ pub(crate) fn new(
+             dev: dev.into(),
+             backing,
+             active: false,
++            va_rest: KVec::new(),
++            deferred: KVec::new(),
+         }
+     }
+ 
+@@ -2197,6 +2223,44 @@ pub(crate) fn drain_before_submit(&mut self) -> Result {
+         Ok(())
+     }
+ 
++    /// macOS 14.8.3 release record for one range-8 kernel object (traced
++    /// 2026-12-04): {va, 0, context 0x40, count 1, flags 2}, one record per
++    /// object (first page), no physical page.
++    fn publish_apple_release(&mut self, addr: u64) -> Result {
++        if !G15_GART_RANGE8.contains(&addr) {
++            return Err(EINVAL);
++        }
++        let dev = self.dev.clone();
++        self.backing.with_mut(|raw, _inner| -> Result {
++            let write = raw.state.write_idx.load(Ordering::Relaxed);
++            let mut read = raw.state.read_idx.load(Ordering::Relaxed);
++            if write >= Self::RING_LEN || read >= Self::RING_LEN {
++                dev_err!(dev.as_ref(), "MMU: invalid G15 q22 cursors read={} write={}\n", read, write);
++                return Err(EIO);
++            }
++            let next = (write + 1) & 0xff;
++            let start = Instant::<Monotonic>::now();
++            while next == read {
++                if start.elapsed() > Delta::from_millis(150) {
++                    return Err(ETIMEDOUT);
++                }
++                core::hint::spin_loop();
++                read = raw.state.read_idx.load(Ordering::Relaxed);
++            }
++            raw.ring[write as usize] = fw::initdata::raw::G15CacheFlushEntry {
++                addr: fw::types::U64(addr),
++                phys_page_4k: fw::types::U32(0),
++                secure_context_id: fw::types::U32(0x40),
++                fw_page_count: 1,
++                mapping_flags: fw::initdata::raw::G15_MAP_FLAG_SPECIAL_APERTURE,
++                reserved_14: fw::types::U32(0),
++            };
++            fence(Ordering::SeqCst);
++            raw.state.write_idx.store(next, Ordering::Relaxed);
++            Ok(())
++        })
++    }
++
+     /// Exact G15 SecureGart lifetime fence used after unmap notification and
+     /// before the host tears down the corresponding PTE/VA. Apple sends the
+     /// q22 FWCTL note unconditionally, then waits until firmware has consumed
+@@ -2271,6 +2335,35 @@ fn drain_before_unmap(&mut self) -> Result {
+                 // further change to memory it can see (PTE removal, class
+                 // restores) has crashed it, so fail-stop now: callers and
+                 // teardown then keep every firmware-visible mapping.
++                // Diagnostic: the records around the stall (the ring keeps
++                // consumed entries, so read-4.. shows what came before).
++                self.backing.with(|raw, _inner| {
++                    let from = read.wrapping_sub(4) & 0xff;
++                    let n = (write.wrapping_sub(from) & 0xff).min(64);
++                    for k in 0..n {
++                        let i = ((from + k) & 0xff) as usize;
++                        let e = raw.ring[i];
++                        let mark = if i as u32 == read { " <read" } else { "" };
++                        let (va, ph, cx, cn, fl) = (
++                            e.addr.0,
++                            e.phys_page_4k.0,
++                            e.secure_context_id.0,
++                            e.fw_page_count,
++                            e.mapping_flags,
++                        );
++                        dev_err!(
++                            self.dev.as_ref(),
++                            "  q22 ring[{}]{} va={:#x} phys4k={:#x} ctx={:#x} cnt={} flags={:#x}\n",
++                            i,
++                            mark,
++                            va,
++                            ph,
++                            cx,
++                            cn,
++                            fl
++                        );
++                    }
++                });
+                 self.dev.gpu.g15_fail_stop("q22 drain timeout");
+                 return Err(ETIMEDOUT);
+             }
+@@ -2295,6 +2388,8 @@ pub(crate) struct G15SharedBank1Mapping {
+     notifier: Option<Arc<Mutex<G15MappingNotifier>>>,
+     notify_mode: G15MappingNotifyMode,
+     phys_pages: KVec<u64>,
++    /// Set on a mapping taken out of the deferred list: release it now.
++    no_defer: bool,
+ }
+ 
+ impl G15SharedBank1Mapping {
+@@ -2306,6 +2401,53 @@ pub(crate) fn iova(&self) -> u64 {
+ 
+ impl Drop for G15SharedBank1Mapping {
+     fn drop(&mut self) {
++        let defer_ms = *crate::module_parameters::g15_bank1_release_defer_ms.value();
++        if defer_ms != 0 && !self.no_defer && self.notify_mode == G15MappingNotifyMode::Immediate {
++            if let Some(notifier) = self.notifier.clone() {
++                let limit = Delta::from_millis(defer_ms.into());
++                let mut expired: KVec<G15SharedBank1Mapping> = KVec::new();
++                let mut parked = false;
++                {
++                    let mut n = notifier.lock();
++                    if n.is_active() && n.deferred.reserve(1, GFP_KERNEL).is_ok() {
++                        while n.deferred.first().is_some_and(|(t, _)| t.elapsed() >= limit) {
++                            let (_, mut old) = n.deferred.remove(0).unwrap();
++                            old.no_defer = true;
++                            if let Err(e) = expired.push(old, GFP_KERNEL) {
++                                // push dropped it already (released now).
++                                let _ = e;
++                            }
++                        }
++                        let me = G15SharedBank1Mapping {
++                            node: self.node.take(),
++                            inner: self.inner.clone(),
++                            notifier: self.notifier.clone(),
++                            notify_mode: self.notify_mode,
++                            phys_pages: core::mem::take(&mut self.phys_pages),
++                            no_defer: false,
++                        };
++                        match n.deferred.push_within_capacity((Instant::<Monotonic>::now(), me)) {
++                            Ok(()) => parked = true,
++                            Err(e) => {
++                                let (_, mut me) = e.0;
++                                self.node = me.node.take();
++                                self.phys_pages = core::mem::take(&mut me.phys_pages);
++                                me.no_defer = true;
++                                core::mem::forget(me);
++                            }
++                        }
++                    }
++                }
++                // Release the expired ones outside the notifier lock.
++                core::mem::drop(expired);
++                if parked {
++                    return;
++                }
++            }
++        }
++        if self.node.is_none() {
++            return;
++        }
+         let node = self.node.take().unwrap();
+         let iova = node.start();
+         let size = node.mapped_size;
+@@ -2317,6 +2459,40 @@ fn drop(&mut self) {
+             self.notifier.is_some()
+         ));
+         if let Some(notifier) = self.notifier.as_ref() {
++            let apple = *crate::module_parameters::g15_q22_apple_release.value() != 0
++                && G15_GART_RANGE8.contains(&iova);
++            if apple {
++                let mut notifier = notifier.lock();
++                let publish = match self.notify_mode {
++                    G15MappingNotifyMode::Immediate => true,
++                    G15MappingNotifyMode::AfterActivation => notifier.is_active(),
++                };
++                if publish {
++                    // macOS order: PTEs to AttrIndex 2, one record, kick,
++                    // wait until drained, then clear the PTEs (below).
++                    {
++                        let mut shared = self.inner.lock();
++                        if let Some(bank1) = shared.g15_shared_bank1.as_mut() {
++                            let _ = bank1
++                                .page_table
++                                .release_reprot_range8(iova..(iova + size as u64));
++                        }
++                    }
++                    fence(Ordering::SeqCst);
++                    mem::sync();
++                    let ok = notifier.publish_apple_release(iova).is_ok()
++                        && notifier.drain_before_unmap().is_ok();
++                    if !ok {
++                        pr_err!(
++                            "MMU: G15 q22 release of {:#x}:{:#x} not drained; preserving PTE and VA reservation\n",
++                            iova,
++                            size
++                        );
++                        core::mem::forget(node);
++                        return;
++                    }
++                }
++            } else {
+             let mut notifier = notifier.lock();
+             let publish = match self.notify_mode {
+                 G15MappingNotifyMode::Immediate => true,
+@@ -2328,8 +2504,10 @@ fn drop(&mut self) {
+                 publish,
+                 notifier.is_active()
+             ));
++            let skip_record = G15_GART_RANGE7.contains(&iova)
++                && *crate::module_parameters::g15_q22_range7_unmap_records.value() == 0;
+             if publish {
+-                if notifier.publish_unmapping(iova, &self.phys_pages).is_err() {
++                if !skip_record && notifier.publish_unmapping(iova, &self.phys_pages).is_err() {
+                     pr_err!(
+                         "MMU: failed to publish G15 shared bank-1 unmapping {:#x}:{:#x}; preserving PTE and VA reservation\n",
+                         iova,
+@@ -2366,6 +2544,7 @@ fn drop(&mut self) {
+                     iova
+                 ));
+             }
++            }
+         }
+         crate::debug::g15_trace(format_args!(
+             "bank1 unmap {:#x}+{:#x}: PTE removal next",
+@@ -2402,6 +2581,35 @@ fn drop(&mut self) {
+             "bank1 unmap {:#x}: TLBI done; releasing VA node",
+             iova
+         ));
++        let rest_ms = *crate::module_parameters::g15_bank1_va_rest_ms.value();
++        if rest_ms != 0 && G15_GART_RANGE7.contains(&iova) {
++            if let Some(notifier) = self.notifier.as_ref() {
++                let limit = Delta::from_millis(rest_ms.into());
++                let mut expired: KVec<mm::Node<(), G15SharedBank1MappingInner>> = KVec::new();
++                let mut node = Some(node);
++                {
++                    let mut n = notifier.lock();
++                    // Take out the nodes whose rest is over (oldest first).
++                    while n.va_rest.first().is_some_and(|(t, _)| t.elapsed() >= limit) {
++                        let (_, old) = n.va_rest.remove(0).unwrap();
++                        if let Err(e) = expired.push(old, GFP_KERNEL) {
++                            core::mem::drop(e);
++                        }
++                    }
++                    if n.va_rest.reserve(1, GFP_KERNEL).is_ok() {
++                        if let Some(nd) = node.take() {
++                            if let Err(e) = n.va_rest.push_within_capacity((Instant::<Monotonic>::now(), nd)) {
++                                node = Some(e.0 .1);
++                            }
++                        }
++                    }
++                }
++                // Release outside the notifier lock.
++                core::mem::drop(expired);
++                core::mem::drop(node);
++                return;
++            }
++        }
+         core::mem::drop(node);
+     }
+ }
+@@ -2568,7 +2776,7 @@ pub(crate) fn map(
+             let publish = match notify_mode {
+                 G15MappingNotifyMode::Immediate => true,
+                 G15MappingNotifyMode::AfterActivation => q22.is_active(),
+-            };
++            } && *crate::module_parameters::g15_q22_map_records.value() != 0;
+             if publish {
+                 if let Err(err) = q22.publish_mapping(base, &phys_pages) {
+                     // Native G15 ordering is secure-GART map first, q22 publication
+@@ -2601,6 +2809,7 @@ pub(crate) fn map(
+         }
+ 
+         Ok(G15SharedBank1Mapping {
++            no_defer: false,
+             node: Some(node),
+             inner: self.inner.clone(),
+             notifier,
+@@ -2774,6 +2983,33 @@ fn begin_flush(&self, start: u64, size: u64) {
+         flush.state.store(1, Ordering::Relaxed);
+     }
+ 
++    /// G15, macOS 8e user-slot PB unmap, step 2: addr, size, addr again,
++    /// addr tagged 0xdead in the top 16 bits, state 2 written by the kernel.
++    fn g15_user_release_begin(&self, start: u64, size: u64) {
++        // SAFETY: Per the type invariant, this is safe
++        let flush = unsafe { self.0.as_ref().unwrap() };
++        let state = flush.state.load(Ordering::Relaxed);
++        if state != 0 {
++            pr_err!("Handoff: G15 user release: expected flush state 0, got {}\n", state);
++        }
++        flush.addr.store(start, Ordering::Relaxed);
++        flush.size.store(size, Ordering::Relaxed);
++        flush.addr.store(start, Ordering::Relaxed);
++        flush.addr.store((0xdead_u64 << 48) | (start & 0xffff_ffff_ffff), Ordering::Relaxed);
++        fence(Ordering::SeqCst);
++        flush.state.store(2, Ordering::Relaxed);
++        fence(Ordering::SeqCst);
++    }
++
++    /// Step 4: state back to 0.
++    fn g15_user_release_end(&self) {
++        // SAFETY: Per the type invariant, this is safe
++        let flush = unsafe { self.0.as_ref().unwrap() };
++        fence(Ordering::SeqCst);
++        flush.state.store(0, Ordering::Relaxed);
++        fence(Ordering::SeqCst);
++    }
++
+     /// Complete a flush operation for the coprocessor
+     fn end_flush(&self) {
+         // SAFETY: Per the type invariant, this is safe
+@@ -2787,6 +3023,54 @@ fn end_flush(&self) {
+ }
+ 
+ impl Vm {
++    /// G15 (`g15_pb_unmap`): macOS 8e protocol to unmap a parameter-buffer
++    /// list from a user context: PTEs to AttrIndex 2, handoff flush[slot]
++    /// {addr, size, addr, 0xdead<<48|addr, state 2}, PTEs 0, state 0. No
++    /// FWCtl, no kick, no lock. Returns (slot, PTEs zeroed).
++    pub(crate) fn g15_pb_unmap(&self, va: u64, size: u64) -> Result<(u32, usize)> {
++        let start = va & !(UAT_PGMSK as u64);
++        let end = (va + size + UAT_PGMSK as u64) & !(UAT_PGMSK as u64);
++        let range = start..end;
++        let mut inner = self.inner.exec_lock(None, false)?;
++        let Some(slot) = inner.slot() else {
++            let n = inner.page_table.g15_zero_pages_quiet(range)?;
++            return Ok((u32::MAX, n));
++        };
++        let tlbi = |asid: u32| {
++            fence(Ordering::SeqCst);
++            mem::tlbi_range(asid as u8, start as usize, (end - start) as usize);
++            mem::sync();
++        };
++        inner.page_table.g15_attr2_pages_quiet(range.clone())?;
++        tlbi(slot);
++        let uat_inner = inner.uat_inner.clone();
++        let flush = uat_inner.lock_flush(slot);
++        flush.g15_user_release_begin(va, size);
++        let n = inner.page_table.g15_zero_pages_quiet(range)?;
++        tlbi(slot);
++        flush.g15_user_release_end();
++        Ok((slot, n))
++    }
++
++    /// G15 experiment (`g15_teardown_release=2`): zero the PTEs of a
++    /// driver-owned range without freeing what they map, then flush the TLB
++    /// range. Returns how many PTEs were valid.
++    pub(crate) fn g15_zero_ptes(&self, range: Range<u64>) -> Result<usize> {
++        let mut inner = self.inner.exec_lock(None, false)?;
++        let n = inner.page_table.g15_zero_pages_quiet(range.clone())?;
++        if let Some(asid) = inner.slot() {
++            fence(Ordering::SeqCst);
++            mem::tlbi_range(asid as u8, range.start as usize, (range.end - range.start) as usize);
++            mem::sync();
++        }
++        if *module_parameters::g15_bind_flush.value() & 4 != 0 {
++            fence(Ordering::SeqCst);
++            mem::tlbi_all();
++            mem::sync();
++        }
++        Ok(n)
++    }
++
+     /// The VM's unique id (G15 job-slot owner tracking).
+     pub(crate) fn id(&self) -> u64 {
+         self.id
+@@ -3339,12 +3623,20 @@ fn drop(&mut self) {
+                 if g15_banked {
+                     // Apple invalidateGPTBATEntry() preserves both roots/context IDs
+                     // and clears only the valid bit in both adjacent qwords.
++                    // g15_gptbat_inval_low32 (trace 8e): macOS 14.8.3 keeps
++                    // only the low 32 bits of each qword, valid bit clear
++                    // (0x0006_0100_cdfd_4001 -> 0xcdfd_4000).
++                    let mask = if *module_parameters::g15_gptbat_inval_low32.value() != 0 {
++                        0xffff_ffff_u64 & !TTBR_VALID
++                    } else {
++                        !TTBR_VALID
++                    };
+                     uat_inner.ttbs()[idx]
+                         .ttb0
+-                        .store(ttb_cur & !TTBR_VALID, Ordering::SeqCst);
++                        .store(ttb_cur & mask, Ordering::SeqCst);
+                     uat_inner.ttbs()[idx]
+                         .ttb1
+-                        .store(ttb1_cur & !TTBR_VALID, Ordering::SeqCst);
++                        .store(ttb1_cur & mask, Ordering::SeqCst);
+                 } else {
+                     uat_inner.ttbs()[idx].ttb0.store(0, Ordering::SeqCst);
+                     uat_inner.ttbs()[idx].ttb1.store(0, Ordering::SeqCst);
+@@ -3369,6 +3661,44 @@ fn drop(&mut self) {
+ }
+ 
+ impl Uat {
++    /// G15 fail-stop forensics (read-only): handoff header, every flush
++    /// slot that is not idle, every GPTBAT entry with a nonzero qword.
++    /// Uses try_lock so it never waits on a lock the failing path may hold.
++    pub(crate) fn g15_forensics(&self) {
++        let Some(sh) = self.inner.shared.try_lock() else {
++            pr_err!("G15 forensics: UAT lock busy, handoff/GPTBAT not read\n");
++            return;
++        };
++        let h = sh.handoff();
++        pr_err!(
++            "G15 forensics: handoff magic_ap={:#x} magic_fw={:#x} lock_ap={} lock_fw={} turn={} cur_slot={:#x} unk2={:#x} unk3={:#x}\n",
++            h.magic_ap.load(Ordering::Relaxed),
++            h.magic_fw.load(Ordering::Relaxed),
++            h.lock_ap.load(Ordering::Relaxed),
++            h.lock_fw.load(Ordering::Relaxed),
++            h.turn.load(Ordering::Relaxed),
++            h.cur_slot.load(Ordering::Relaxed),
++            h.unk2.load(Ordering::Relaxed),
++            h.unk3.load(Ordering::Relaxed)
++        );
++        for (i, f) in h.flush.iter().enumerate() {
++            let (s, a, z) = (
++                f.state.load(Ordering::Relaxed),
++                f.addr.load(Ordering::Relaxed),
++                f.size.load(Ordering::Relaxed),
++            );
++            if s != 0 || a != 0 || z != 0 {
++                pr_err!("G15 forensics: flush[{}] state={:#x} addr={:#x} size={:#x}\n", i, s, a, z);
++            }
++        }
++        for (i, t) in sh.ttbs().iter().enumerate() {
++            let (t0, t1) = (t.ttb0.load(Ordering::Relaxed), t.ttb1.load(Ordering::Relaxed));
++            if t0 != 0 || t1 != 0 {
++                pr_err!("G15 forensics: GPTBAT[{}] ttb0={:#018x} ttb1={:#018x}\n", i, t0, t1);
++            }
++        }
++    }
++
+     /// Multi-process diagnostic (`g15_fault_walk`, read-only): walk slot
+     /// `slot`'s G15 page table for `va` from its TTBAT root (bank by VA bit
+     /// 42), reading each level's entry through the kernel's own mapping of
+@@ -3768,7 +4098,11 @@ pub(crate) fn bind(&self, vm: &Vm) -> Result<VmBind> {
+                 core::mem::drop(uat_inner);
+ 
+                 // Make sure all TLB entries from the previous owner of this ASID are gone
+-                mem::tlbi_asid(idx as u8);
++                if *module_parameters::g15_bind_flush.value() & 1 != 0 {
++                    mem::tlbi_all();
++                } else {
++                    mem::tlbi_asid(idx as u8);
++                }
+                 mem::sync();
+ 
+                 if self.cfg.gpu_gen == hw::GpuGen::G15 {
+@@ -3778,6 +4112,10 @@ pub(crate) fn bind(&self, vm: &Vm) -> Result<VmBind> {
+                 }
+             }
+ 
++            if *module_parameters::g15_bind_flush.value() & 2 != 0 {
++                mem::tlbi_all();
++                mem::sync();
++            }
+             binding.bind_token = Some(slot.token());
+             binding.binding = Some(slot);
+         }
+diff --git a/drivers/gpu/drm/asahi/pgtable.rs b/drivers/gpu/drm/asahi/pgtable.rs
+index c0995ea3c..b29d522d5 100644
+--- a/drivers/gpu/drm/asahi/pgtable.rs
++++ b/drivers/gpu/drm/asahi/pgtable.rs
+@@ -790,6 +790,39 @@ pub(crate) fn pages_have_prot(&mut self, iova_range: Range<u64>, prots: &[Prot])
+         Ok(matched == pages)
+     }
+ 
++    /// G15 (macOS 8e PB unmap step 1): set AttrIndex 2 on every valid leaf
++    /// PTE in the range (0x...c03 -> 0x...c0b). Returns how many.
++    pub(crate) fn g15_attr2_pages_quiet(&mut self, iova_range: Range<u64>) -> Result<usize> {
++        let mut n = 0usize;
++        self.with_pages(iova_range, false, false, |_iova, ptes| {
++            for pte in ptes.iter() {
++                let v = pte.load(Ordering::Relaxed);
++                if v & PTE_TYPE_LEAF_TABLE != 0 {
++                    pte.store((v & !0x1c) | 0x8, Ordering::Relaxed);
++                    n += 1;
++                }
++            }
++            Ok(())
++        })?;
++        Ok(n)
++    }
++
++    /// G15 experiment: zero every leaf PTE in the range, holes allowed.
++    /// Returns how many were valid.
++    pub(crate) fn g15_zero_pages_quiet(&mut self, iova_range: Range<u64>) -> Result<usize> {
++        let mut n = 0usize;
++        self.with_pages(iova_range, false, false, |_iova, ptes| {
++            for pte in ptes.iter() {
++                if pte.load(Ordering::Relaxed) & PTE_TYPE_LEAF_TABLE != 0 {
++                    n += 1;
++                }
++                pte.store(0, Ordering::Relaxed);
++            }
++            Ok(())
++        })?;
++        Ok(n)
++    }
++
+     pub(crate) fn unmap_pages(&mut self, iova_range: Range<u64>) -> Result {
+         mod_pr_debug!("UATPageTable::unmap_pages: {:#x?}\n", iova_range);
+         self.with_pages(iova_range, false, false, |iova, ptes| {
+diff --git a/drivers/gpu/drm/asahi/queue/g15_channel.rs b/drivers/gpu/drm/asahi/queue/g15_channel.rs
+index 4598d0e13..4b7859b43 100644
+--- a/drivers/gpu/drm/asahi/queue/g15_channel.rs
++++ b/drivers/gpu/drm/asahi/queue/g15_channel.rs
+@@ -1481,6 +1481,10 @@ pub(super) fn pipe(&self) -> PipeType {
+ 
+     /// Zero UMA descriptor-table record `id` ([`G15RenderPoolRef`]).
+     fn clear_uma_descriptor(dev: &AsahiDevRef, id: u32) -> Result {
++        // `g15_pb_bind` bit2: macOS leaves the record for the next owner.
++        if *crate::module_parameters::g15_pb_bind.value() & 4 != 0 {
++            return Ok(());
++        }
+         (**dev)
+             .gpu
+             .as_any()
+diff --git a/drivers/gpu/drm/asahi/queue/g15_render_job.rs b/drivers/gpu/drm/asahi/queue/g15_render_job.rs
+index 2552f18a1..eda6e203d 100644
+--- a/drivers/gpu/drm/asahi/queue/g15_render_job.rs
++++ b/drivers/gpu/drm/asahi/queue/g15_render_job.rs
+@@ -263,6 +263,337 @@ pub(crate) struct G15VmRenderWindows {
+         Option<Arc<Mutex<crate::alloc::DefaultAllocator>>>,
+         Option<Arc<Mutex<crate::alloc::DefaultAllocator>>>,
+     ),
++    /// The device, set on first use: on drop the windows go to its
++    /// dead-windows list instead of being released (see `Drop`).
++    dev: Option<AsahiDevRef>,
++}
++
++/// What a dropped `G15VmRenderWindows` leaves to release: its persistent
++/// fixed sections, its window heaps and its render UMA heap. Released by
++/// [`g15_reap_dead_windows`] in a later submit, with the job slot held.
++pub(crate) struct G15DeadWindows {
++    died: kernel::time::Instant<kernel::time::Monotonic>,
++    persistent_fixed: Option<Arc<G15PersistentFixed>>,
++    windows: KVec<G15RenderVaWindow>,
++    render_uma: Option<Arc<Mutex<crate::alloc::DefaultAllocator>>>,
++}
++
++/// Device-wide list of dropped VMs' render windows awaiting release.
++pub(crate) type G15DeadWindowsList = Arc<Mutex<KVec<G15DeadWindows>>>;
++
++pub(crate) fn new_dead_windows_list() -> Result<G15DeadWindowsList> {
++    Arc::pin_init(new_mutex!(KVec::new(), "g15_dead_windows"), GFP_KERNEL)
++}
++
++/// Debugfs `g15_accounting`: dead render windows waiting, released, leaked.
++static G15_DEAD_WINDOWS_PENDING: AtomicU64 = AtomicU64::new(0);
++static G15_DEAD_WINDOWS_REAPED: AtomicU64 = AtomicU64::new(0);
++static G15_DEAD_WINDOWS_LEAKED: AtomicU64 = AtomicU64::new(0);
++
++/// (pending, reaped, leaked) dead render windows.
++pub(crate) fn g15_dead_windows_counts() -> (u64, u64, u64) {
++    (
++        G15_DEAD_WINDOWS_PENDING.load(Ordering::Relaxed),
++        G15_DEAD_WINDOWS_REAPED.load(Ordering::Relaxed),
++        G15_DEAD_WINDOWS_LEAKED.load(Ordering::Relaxed),
++    )
++}
++
++impl Drop for G15VmRenderWindows {
++    fn drop(&mut self) {
++        // The window heaps are keep-garbage heaps: their freed nodes wait in
++        // the heap's inner allocator and hold it, so a heap dropped with
++        // garbage pending would keep its backing (about 4.5 MB per client)
++        // forever. Releasing it here instead fail-stopped the GPU: the
++        // windows are firmware-visible and this drop runs at any time, also
++        // while another client's job is on the GPU. So hand everything to
++        // the device's dead-windows list; the next submit releases it with
++        // the job slot held, as it collects a live VM's garbage.
++        let dead = G15DeadWindows {
++            died: kernel::time::Instant::<kernel::time::Monotonic>::now(),
++            persistent_fixed: self.persistent_fixed.take(),
++            windows: core::mem::take(&mut self.windows),
++            render_uma: self.render_uma.take(),
++        };
++        if dead.persistent_fixed.is_none() && dead.windows.is_empty() && dead.render_uma.is_none() {
++            return;
++        }
++        let Some(dev) = self.dev.as_ref() else {
++            G15_DEAD_WINDOWS_LEAKED.fetch_add(1, Ordering::Relaxed);
++            core::mem::forget(dead);
++            return;
++        };
++        let mut list = dev.g15_dead_windows.lock();
++        // `push` would drop the entry on allocation failure, releasing it
++        // here after all; reserve first, and on failure keep the old
++        // behaviour (leak), never release outside the job slot.
++        if list.reserve(1, GFP_KERNEL).is_err() {
++            G15_DEAD_WINDOWS_LEAKED.fetch_add(1, Ordering::Relaxed);
++            core::mem::forget(dead);
++            return;
++        }
++        if let Err(err) = list.push_within_capacity(dead) {
++            G15_DEAD_WINDOWS_LEAKED.fetch_add(1, Ordering::Relaxed);
++            core::mem::forget(err.0);
++            return;
++        }
++        G15_DEAD_WINDOWS_PENDING.fetch_add(1, Ordering::Relaxed);
++    }
++}
++
++/// Counters for `g15_teardown_release`: freed at teardown, and left to the
++/// reap (another holder, or live allocations).
++static G15_TD_RELEASED: AtomicU64 = AtomicU64::new(0);
++static G15_TD_DEFERRED: AtomicU64 = AtomicU64::new(0);
++
++/// macOS order (trace 8d): a client's render memory is unmapped after its
++/// firmware release and before its context goes, then freed. Called from the
++/// queue teardown with the job slot held, right after the release: if this
++/// queue holds the last reference to the VM's windows, free them now while
++/// the VM (still referenced by the heaps' mappings) keeps its context.
++/// Otherwise, or with allocations still live, leave them to the normal path
++/// (windows `Drop` -> dead-windows list -> reap).
++pub(crate) fn g15_teardown_release_windows(
++    w: Arc<Mutex<G15VmRenderWindows>>,
++    vm: &crate::mmu::Vm,
++    mode: u32,
++) {
++    let Some(unique) = Arc::into_unique_or_drop(w) else {
++        let n = G15_TD_DEFERRED.fetch_add(1, Ordering::Relaxed) + 1;
++        pr_info!("G15 teardown release: windows still shared, left to the reap (deferred {})\n", n);
++        return;
++    };
++    if mode == 2 {
++        // Unmap only: zero the PTEs of every window and the render UMA heap,
++        // then leak the heaps (backing pages and their mapping objects stay
++        // allocated, never reused, never unmapped again).
++        let mut guard = unique.lock();
++        let wins = &mut *guard;
++        let parts = *crate::module_parameters::g15_teardown_unmap_parts.value();
++        let mut ranges: KVec<Range<u64>> = KVec::new();
++        for w in wins.windows.iter() {
++            if parts & 1 != 0 {
++                let _ = ranges.push(w.va_range(), GFP_KERNEL);
++            }
++        }
++        if parts & 2 != 0 && wins.render_uma.is_some() {
++            let _ = ranges.push(crate::mmu::G15_GART_RANGE5_RENDER_UMA, GFP_KERNEL);
++        }
++        let mut zeroed = 0usize;
++        for r in ranges.iter() {
++            match vm.g15_zero_ptes(r.clone()) {
++                Ok(n) => zeroed += n,
++                Err(e) => pr_err!("G15 teardown unmap-only: {:#x?} failed: {:?}\n", r, e),
++            }
++        }
++        core::mem::forget(wins.persistent_fixed.take());
++        core::mem::forget(core::mem::take(&mut wins.windows));
++        core::mem::forget(wins.render_uma.take());
++        drop(guard);
++        let n = G15_TD_RELEASED.fetch_add(1, Ordering::Relaxed) + 1;
++        if n <= 5 || n % 50 == 0 {
++            pr_info!("G15 teardown unmap-only: zeroed {} PTEs in {} ranges, pages kept ({} so far)\n", zeroed, ranges.len(), n);
++        }
++        return;
++    }
++    {
++        let mut guard = unique.lock();
++        let wins = &mut *guard;
++        drop(wins.persistent_fixed.take());
++        for w in wins.windows.iter() {
++            w.collect_garbage();
++        }
++        if let Some(heap) = wins.render_uma.as_ref() {
++            super::g15_resources::g15_collect_garbage(heap);
++        }
++        let live = wins.windows.iter().map(|w| w.allocated_bytes()).sum::<usize>()
++            + wins.render_uma.as_ref().map_or(0, |h| h.lock().allocated_bytes());
++        if live > 0 {
++            let n = G15_TD_DEFERRED.fetch_add(1, Ordering::Relaxed) + 1;
++            pr_info!("G15 teardown release: {} bytes still allocated, left to the reap (deferred {})\n", live, n);
++            return; // dropping `unique` hands the rest to the dead-windows list
++        }
++        let keep_tvb = *crate::module_parameters::g15_teardown_keep_tvb.value();
++        if keep_tvb == 2 && wins.dev.is_some() {
++            // Trace 8f: macOS unmaps a dead client's PB blocks only 1-3 s
++            // after its exit ContextOp. Hand the windows below range 5 to
++            // the dead-windows list (died = now); the reap frees them once
++            // g15_reap_min_age_ms has passed, with the job slot held.
++            let all = core::mem::take(&mut wins.windows);
++            let mut deferred: KVec<G15RenderVaWindow> = KVec::new();
++            let mut others: KVec<G15RenderVaWindow> = KVec::new();
++            if deferred.reserve(all.len(), GFP_KERNEL).is_err()
++                || others.reserve(all.len(), GFP_KERNEL).is_err()
++            {
++                // Cannot sort them: keep everything mapped (leak), as keep_tvb=1.
++                core::mem::forget(all);
++            } else {
++                let mut bytes = 0u64;
++                for w in all.into_iter() {
++                    let r = w.va_range();
++                    if r.start < 0x100_0000_0000 {
++                        bytes += r.end - r.start;
++                        if let Err(e) = deferred.push_within_capacity(w) {
++                            core::mem::forget(e.0);
++                        }
++                    } else if let Err(e) = others.push_within_capacity(w) {
++                        core::mem::forget(e.0);
++                    }
++                }
++                drop(others);
++                let n_def = deferred.len();
++                let dead = G15DeadWindows {
++                    died: kernel::time::Instant::<kernel::time::Monotonic>::now(),
++                    persistent_fixed: None,
++                    windows: deferred,
++                    render_uma: None,
++                };
++                if let Some(dev) = wins.dev.as_ref() {
++                    let mut list = dev.g15_dead_windows.lock();
++                    if list.reserve(1, GFP_KERNEL).is_err() {
++                        G15_DEAD_WINDOWS_LEAKED.fetch_add(1, Ordering::Relaxed);
++                        core::mem::forget(dead);
++                    } else if let Err(err) = list.push_within_capacity(dead) {
++                        G15_DEAD_WINDOWS_LEAKED.fetch_add(1, Ordering::Relaxed);
++                        core::mem::forget(err.0);
++                    } else {
++                        G15_DEAD_WINDOWS_PENDING.fetch_add(1, Ordering::Relaxed);
++                    }
++                }
++                if G15_TD_RELEASED.load(Ordering::Relaxed) < 3 {
++                    pr_info!(
++                        "G15 teardown defer-TVB: {} window(s), {:#x} bytes of VA to the reap\n",
++                        n_def,
++                        bytes
++                    );
++                }
++            }
++        } else if keep_tvb != 0 {
++            // Fault forensics: the TE writes into the dead client's TVB
++            // (eGartRange-1 window, 0x10_xxxx_xxxx) after teardown. Leak the
++            // windows below range 5 (left mapped, never freed), free the rest.
++            let mut kept = 0usize;
++            let mut kept_bytes = 0u64;
++            for w in core::mem::take(&mut wins.windows).into_iter() {
++                let r = w.va_range();
++                if r.start < 0x100_0000_0000 {
++                    kept += 1;
++                    kept_bytes += r.end - r.start;
++                    core::mem::forget(w);
++                } else {
++                    drop(w);
++                }
++            }
++            let n = G15_TD_RELEASED.load(Ordering::Relaxed);
++            if n < 3 {
++                pr_info!("G15 teardown keep-TVB: kept {} window(s), {:#x} bytes of VA\n", kept, kept_bytes);
++            }
++        } else {
++            drop(core::mem::take(&mut wins.windows));
++        }
++        drop(wins.render_uma.take());
++    }
++    let n = G15_TD_RELEASED.fetch_add(1, Ordering::Relaxed) + 1;
++    if n <= 5 || n % 50 == 0 {
++        pr_info!("G15 teardown release: freed render windows at teardown ({} so far)\n", n);
++    }
++}
++
++/// Release the render windows of dropped VMs. Call with the device's job
++/// slot held (no G15 job in flight), like `G15VmRenderWindows::collect_garbage`.
++/// Order: drop the persistent fixed sections (their allocations go to the
++/// window heaps' garbage), collect every heap's garbage, then drop the heaps,
++/// which unmaps and frees their backing. An entry whose heaps still have live
++/// allocations (held by a retired job or another holder of the fixed
++/// sections) stays on the list for a later submit: dropping its heaps now
++/// would let those allocations, freed later, recreate the garbage cycle.
++pub(crate) fn g15_reap_dead_windows(dev: &AsahiDevice) {
++    let mut dead = core::mem::take(&mut *dev.g15_dead_windows.lock());
++    if dead.is_empty() {
++        return;
++    }
++    let mut keep: KVec<G15DeadWindows> = KVec::new();
++    if keep.reserve(dead.len(), GFP_KERNEL).is_err() {
++        // Cannot hold back busy entries: put everything back, try next time
++        // (or leak them if even that fails; never release them unchecked).
++        let mut list = dev.g15_dead_windows.lock();
++        if list.reserve(dead.len(), GFP_KERNEL).is_err() {
++            let n = dead.len() as u64;
++            G15_DEAD_WINDOWS_PENDING.fetch_sub(n, Ordering::Relaxed);
++            G15_DEAD_WINDOWS_LEAKED.fetch_add(n, Ordering::Relaxed);
++            core::mem::forget(dead);
++            return;
++        }
++        for d in dead.drain_all() {
++            if let Err(err) = list.push_within_capacity(d) {
++                G15_DEAD_WINDOWS_PENDING.fetch_sub(1, Ordering::Relaxed);
++                G15_DEAD_WINDOWS_LEAKED.fetch_add(1, Ordering::Relaxed);
++                core::mem::forget(err.0);
++            }
++        }
++        return;
++    }
++    let mut reaped = 0u64;
++    let parts = *crate::module_parameters::g15_reap_parts.value();
++    let min_age = kernel::time::Delta::from_millis(
++        (*crate::module_parameters::g15_reap_min_age_ms.value()).into(),
++    );
++    for mut d in dead.drain_all() {
++        if d.died.elapsed() < min_age {
++            if let Err(err) = keep.push_within_capacity(d) {
++                G15_DEAD_WINDOWS_PENDING.fetch_sub(1, Ordering::Relaxed);
++                G15_DEAD_WINDOWS_LEAKED.fetch_add(1, Ordering::Relaxed);
++                core::mem::forget(err.0);
++            }
++            continue;
++        }
++        // Experiment: leak the parts not selected (as without the reap).
++        if parts & 1 == 0 {
++            core::mem::forget(d.persistent_fixed.take());
++            core::mem::forget(core::mem::take(&mut d.windows));
++        }
++        if parts & 2 == 0 {
++            core::mem::forget(d.render_uma.take());
++        }
++        drop(d.persistent_fixed.take());
++        for w in d.windows.iter() {
++            w.collect_garbage();
++        }
++        if let Some(heap) = d.render_uma.as_ref() {
++            g15_collect_garbage(heap);
++        }
++        let live = d.windows.iter().map(|w| w.allocated_bytes()).sum::<usize>()
++            + d.render_uma.as_ref().map_or(0, |h| h.lock().allocated_bytes());
++        if live > 0 {
++            if let Err(err) = keep.push_within_capacity(d) {
++                G15_DEAD_WINDOWS_PENDING.fetch_sub(1, Ordering::Relaxed);
++                G15_DEAD_WINDOWS_LEAKED.fetch_add(1, Ordering::Relaxed);
++                core::mem::forget(err.0);
++            }
++            continue;
++        }
++        drop(d);
++        reaped += 1;
++    }
++    if !keep.is_empty() {
++        let mut list = dev.g15_dead_windows.lock();
++        if list.reserve(keep.len(), GFP_KERNEL).is_err() {
++            let n = keep.len() as u64;
++            G15_DEAD_WINDOWS_PENDING.fetch_sub(n, Ordering::Relaxed);
++            G15_DEAD_WINDOWS_LEAKED.fetch_add(n, Ordering::Relaxed);
++            core::mem::forget(keep);
++        } else {
++            for d in keep.drain_all() {
++                if let Err(err) = list.push_within_capacity(d) {
++                    G15_DEAD_WINDOWS_PENDING.fetch_sub(1, Ordering::Relaxed);
++                    G15_DEAD_WINDOWS_LEAKED.fetch_add(1, Ordering::Relaxed);
++                    core::mem::forget(err.0);
++                }
++            }
++        }
++    }
++    G15_DEAD_WINDOWS_PENDING.fetch_sub(reaped, Ordering::Relaxed);
++    G15_DEAD_WINDOWS_REAPED.fetch_add(reaped, Ordering::Relaxed);
+ }
+ 
+ impl G15VmRenderWindows {
+@@ -276,6 +607,7 @@ pub(crate) fn new(kernel_range: Range<u64>) -> Self {
+             compute_pool: None,
+             compute_lists: None,
+             compute: (None, None),
++            dev: None,
+         }
+     }
+ 
+@@ -358,6 +690,9 @@ pub(crate) fn render_uma_heap(
+         dev: &AsahiDevice,
+         vm: &mmu::Vm,
+     ) -> Result<Arc<Mutex<crate::alloc::DefaultAllocator>>> {
++        if self.dev.is_none() {
++            self.dev = Some(dev.into());
++        }
+         if let Some(heap) = self.render_uma.as_ref() {
+             return Ok(heap.clone());
+         }
+@@ -380,6 +715,9 @@ pub(crate) fn render_uma_heap(
+     }
+ 
+     fn ensure(&mut self, dev: &AsahiDevice, vm: &mmu::Vm, want: &[G15VaWindowProfile]) -> Result {
++        if self.dev.is_none() {
++            self.dev = Some(dev.into());
++        }
+         for w in want {
+             let same = |p: &G15VaWindowProfile| {
+                 p.start == w.start && p.end == w.end && p.class == w.class
+@@ -433,6 +771,11 @@ impl G15QueueRenderState {
+     pub(super) fn published_pb_slot(&self) -> Option<u8> {
+         self.pb_published.then(|| self.res.pb().slot())
+     }
++
++    /// The TVB page list `(GPU VA, bytes)` the PB Info names, if any.
++    pub(super) fn tvb_page_list(&self) -> Option<(u64, usize)> {
++        self.res.tvb().page_list()
++    }
+ }
+ 
+ /// One pipe's leases, shared by `QueueJob` (to mark them published) and the
+@@ -1024,6 +1367,9 @@ fn finish(mut self) -> Option<G15JobSlot> {
+                 );
+             }
+         }
++        if *module_parameters::g15_pb_bind.value() & 1 != 0 {
++            self.snapshot_buffer.g15_set_last_id(-1);
++        }
+         if let Some(busy) = self.user_busy.take() {
+             busy.complete(gpu_start, gpu_end, if verified { 0 } else { EIO.to_errno() });
+         }
+@@ -1640,6 +1986,8 @@ pub(super) fn g15_submit_user_render(
+             let mut windows = windows_owner.lock();
+             windows.ensure(dev, vm, kp.windows())?;
+             windows.collect_garbage();
++            // Exited clients' windows, released while this job slot is held.
++            g15_reap_dead_windows(dev);
+             g15_stage(format_args!("submit: VA windows ensured, garbage collected"))?;
+             let heaps = G15RenderHeaps {
+                 dev,
+@@ -1877,6 +2225,7 @@ pub(super) fn g15_submit_user_render(
+                 &queue_res,
+                 &ta_channel,
+                 &frag_channel,
++                &self.buffer,
+             )?;
+             let t_pub = g15_now_ns();
+             let c_pub = g15_cntvct();
+@@ -2461,10 +2810,11 @@ fn g15_publish_render_state(
+         queue_res: &G15RenderQueueResources,
+         ta_channel: &Arc<Mutex<Option<super::g15_channel::G15RenderChannel::ver>>>,
+         frag_channel: &Arc<Mutex<Option<super::g15_channel::G15RenderChannel::ver>>>,
++        buffer: &crate::buffer::Buffer::ver,
+     ) -> Result {
+         #[ver(G != G15)]
+         {
+-            let _ = (state, gpu, queue_res, ta_channel, frag_channel);
++            let _ = (state, gpu, queue_res, ta_channel, frag_channel, buffer);
+             return Err(ENODEV);
+         }
+ 
+@@ -2488,9 +2838,16 @@ fn g15_publish_render_state(
+                 (&*channel.lock()).as_ref().ok_or(EIO)?.publish_uma_descriptor(gpu)?;
+             }
+             let state = state.as_mut().ok_or(EIO)?;
++            let bind = *module_parameters::g15_pb_bind.value();
++            if bind & 1 != 0 {
++                // macOS: BufferInfo +0x8 = the PB slot, then the PB record.
++                buffer.g15_set_last_id(state.res.pb().slot().into());
++            }
+             if !state.pb_published {
+                 gpu.g15_set_pb_descriptor(state.res.pb().slot(), state.res.pb().descriptor())?;
+                 state.pb_published = true;
++            } else if bind & 2 != 0 {
++                gpu.g15_rewrite_pb_descriptor_head(state.res.pb().slot(), state.res.pb().descriptor())?;
+             }
+             Ok(())
+         }
+diff --git a/drivers/gpu/drm/asahi/queue/g15_resources.rs b/drivers/gpu/drm/asahi/queue/g15_resources.rs
+index c39d91fae..35dc90995 100644
+--- a/drivers/gpu/drm/asahi/queue/g15_resources.rs
++++ b/drivers/gpu/drm/asahi/queue/g15_resources.rs
+@@ -1016,6 +1016,11 @@ fn drop(&mut self) {
+ }
+ 
+ impl G15RenderVaWindow {
++    /// The window's VA range.
++    pub(crate) fn va_range(&self) -> Range<u64> {
++        self.range.clone()
++    }
++
+     /// Create the window heap from a resolved profile window.
+     pub(crate) fn new(
+         dev: &AsahiDevice,
+@@ -1054,6 +1059,11 @@ pub(crate) fn new(
+         })
+     }
+ 
++    /// Bytes of the window heap's allocations not yet released.
++    pub(crate) fn allocated_bytes(&self) -> usize {
++        self.heap.lock().allocated_bytes()
++    }
++
+     /// Window GPUVA range.
+     pub(crate) fn range(&self) -> Range<u64> {
+         self.range.clone()
+diff --git a/drivers/gpu/drm/asahi/queue/mod.rs b/drivers/gpu/drm/asahi/queue/mod.rs
+index 4dbe17fb5..087a50435 100644
+--- a/drivers/gpu/drm/asahi/queue/mod.rs
++++ b/drivers/gpu/drm/asahi/queue/mod.rs
+@@ -4241,11 +4241,29 @@ fn drop(&mut self) {
+                     core::mem::forget(resources);
+                 }
+             } else if let Some(render) = self.inner.g15_render_queue.take() {
++                // Experiment (trace 8e): macOS unmaps the PB block list, then
++                // the page list, from the dead client's slot with the handoff
++                // user-slot protocol, after the exit ContextOp.
++                if *crate::module_parameters::g15_pb_unmap.value() != 0 && self.g15_teardown_slot.is_some() {
++                    let (bva, bsize) = self.inner.buffer.g15_block_list_range();
++                    let mut ranges = [(bva, bsize), (0, 0)];
++                    if let Some((pva, plen)) = render.tvb_page_list() {
++                        ranges[1] = (pva, plen as u64);
++                    }
++                    for (va, size) in ranges.iter().copied().filter(|r| r.1 != 0) {
++                        match self.vm.g15_pb_unmap(va, size) {
++                            Ok((slot, n)) => pr_info!("G15 PB unmap: {:#x}+{:#x} slot {} zeroed {}\n", va, size, slot as i64, n),
++                            Err(e) => pr_err!("G15 PB unmap: {:#x}+{:#x} failed: {:?}\n", va, size, e),
++                        }
++                    }
++                }
+                 // W6: zero g15_pb_desc_table[slot] before the per-queue
+                 // resources can drop. A pass still in flight holds its own
+                 // reference, so the slot lease outlives it either way.
++                let keep_records = *crate::module_parameters::g15_pb_bind.value() & 4 != 0;
+                 let cleared = match render.published_pb_slot() {
+                     None => Ok(()),
++                    Some(_) if keep_records => Ok(()),
+                     Some(slot) => (*self.dev)
+                         .gpu
+                         .clone()
+@@ -4270,6 +4288,20 @@ fn drop(&mut self) {
+             drop(self.q_vtx.take());
+             drop(self.q_frag.take());
+             drop(self.inner._g15_fw_queue_resources.take());
++            // Experiment (trace 8d): free the client's render memory now,
++            // after the firmware release, still holding the job slot.
++            if !retain_selected
++                && self.g15_teardown_slot.is_some()
++                && *crate::module_parameters::g15_teardown_release.value() != 0
++            {
++                if let Some(w) = self.inner.g15_render_windows.take() {
++                    let mode = *crate::module_parameters::g15_teardown_release.value();
++                    g15_render_job::g15_teardown_release_windows(w, &self.vm, mode);
++                }
++                // Fallback for the deferred TVB free (keep_tvb=2): exits also
++                // reap old entries, not only render submits. Job slot held.
++                g15_render_job::g15_reap_dead_windows(&self.dev);
++            }
+         }
+ 
+         // The inner state (TA payload, PM arrays, notifier, ...) is

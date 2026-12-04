@@ -582,7 +582,15 @@ versions would need tables per version, as the M1/M2 driver has.
 
 ## 7. Hangs, robustness and suspend
 
-- **GPU memory leak per client (open).** Every process that rendered on
+- **GPU memory leak per client (fixed 2026-12-04, patch 0011).** Cause: the
+  tiling engine still writes into an exited client's TVB (eGartRange-1
+  window) after its last completion and exit ContextOp; freeing it at once
+  faulted the GPU. macOS unmaps those pages 1.1-2.7 s after the exit. Patch
+  0011 frees the render UMA at teardown and the eGartRange-1 windows 1.1 s
+  later. 400 clients + 3580 piglit tests: no fault, ~0.4 MB/client left
+  (was 4.6). History below.
+
+  Every process that rendered on
   G15 leaves about 4.5 MB pinned until reboot: the render VA windows use
   keep-garbage heaps, a freed node holds the heap's inner allocator, and a
   client that exits after its last render drops the windows with garbage
