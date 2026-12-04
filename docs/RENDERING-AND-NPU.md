@@ -473,6 +473,16 @@ Two causes, each worth a factor of about 3 to 4:
    loop boundary and about 7 loop-control instructions. Loop-invariant
    load hoisting and copy coalescing in the Apple9 compiler are the fixes
    (Mesa only, testable without a reboot).
+   **Fixed 2026-12-04 (mesa-0013):** `nir_opt_licm` hoists the uniform,
+   and the register allocator lets FMA/FADD/FMUL/IADD reuse a dying
+   source's register (Apple9 otherwise frees sources only after an
+   instruction), so loop-carried values stay in place and the 9 copies are
+   gone: 15 instead of about 25 instructions per iteration. Best of 4 at
+   equal clock: 8-FMA loop 5.99 -> 2.90 ms (about 700 -> 1450 GFLOPS);
+   2048 matmul with 64 x 64 tiles 164 -> 137 ms (105 -> 125 GFLOPS); naive
+   1024 matmul 52.7 -> 34.9 ms; memory-bound variant 1 unchanged. piglit
+   glsl-1.10/1.20 unchanged. Left: loop control (about 6 instructions per
+   iteration) and memory access in the matmul kernels.
 2. **The GPU clock stays at its lowest state.** The firmware's perf state
    (`pstate_actual/tgt/cur` in debugfs `asahi/g15_accounting`, sampled
    every 20 ms) stays at state 1, 338 MHz, under full compute load and
@@ -698,7 +708,7 @@ day to day. Sizes are rough judgements, not time estimates.
 | 15 | ~~Wait for the firmware instead of 300 µs~~ (**done**, patch 0010: event-control counts, no wait); more than one job in flight | kernel | idle GPU time between renders | research, macOS capture | M-L |
 | 16 | GPU suspend | kernel | power drawn in system sleep | macOS capture | L |
 | 17 | GPU clock: the firmware stays at its lowest perf state (338 MHz) under load (section 5) | kernel | none; compute and rendering run 3 to 4 times slower | macOS powermetrics, static analysis of the AGX kext, or a trace | M |
-| 18 | Compiler loop code: loop-invariant loads, copies at loop boundaries (section 5) | Mesa | unrolled shaders | tests on the laptop | M |
+| 18 | Compiler loop code: ~~loop-invariant loads, copies at loop boundaries~~ (**done**, mesa-0013); loop control and memory access remain (section 5) | Mesa | unrolled shaders | tests on the laptop | M |
 
 GL 3.x and 4.x, which Ghostty and other apps need, follow from rows 8, 12
 and 13 plus geometry and tessellation shaders, which Asahi's Mesa runs as
