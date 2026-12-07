@@ -1,0 +1,60 @@
+From 06f16094e6272771dbcd5cbc24255a25c49297ce Mon Sep 17 00:00:00 2001
+From: Vorsokratiker <47345848+Vorsokratiker@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 19:53:53 +0100
+Subject: [PATCH] drm/asahi: G15 UT engagement off by default (0012)
+
+---
+ drivers/gpu/drm/asahi/asahi.rs    | 4 ++++
+ drivers/gpu/drm/asahi/gpu.rs      | 2 +-
+ drivers/gpu/drm/asahi/initdata.rs | 7 ++++++-
+ 3 files changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/asahi/asahi.rs b/drivers/gpu/drm/asahi/asahi.rs
+index b718a47ab..5953ebf19 100644
+--- a/drivers/gpu/drm/asahi/asahi.rs
++++ b/drivers/gpu/drm/asahi/asahi.rs
+@@ -210,6 +210,10 @@
+             default: 0,
+             description: "G15 clock experiment: q4 +0x90 performance target written when g15_perf_boost=2",
+         },
++        g15_ut_engagement: u32 {
++            default: 0,
++            description: "G15: q4 +0x7d0 UT engagement. Nonzero lets the firmware's clock-check limiter (HwDataA +0xbe0, limiter id 4) hold the GPU at the lowest performance state, about 4x slower compute. macOS writes 1 but runs at full speed; on Linux 0 is needed. Default 0",
++        },
+         g15_evctl_clean: u32 {
+             default: 0,
+             description: "G15 F2 experiment: DC CVAC each reseeded event-control stamp and control block",
+diff --git a/drivers/gpu/drm/asahi/gpu.rs b/drivers/gpu/drm/asahi/gpu.rs
+index 328dc228c..058ef45d1 100644
+--- a/drivers/gpu/drm/asahi/gpu.rs
++++ b/drivers/gpu/drm/asahi/gpu.rs
+@@ -1258,7 +1258,7 @@ fn build_validated_pre_rtkit(
+                     && raw.smart_idle_min_confidence_7c4.to_bits() == 0.7f32.to_bits()
+                     && raw.smart_idle_high_confidence_7c8.to_bits() == 0.9f32.to_bits()
+                     && raw.smart_idle_reset_iterations_7cc.0 == 6
+-                    && raw.ut_engagement_enabled_7d0.0 == 1
++                    && raw.ut_engagement_enabled_7d0.0 == *crate::module_parameters::g15_ut_engagement.value()
+                     && raw.clvr_engagement_enabled_7d4.0 == 1
+                     && raw.gpu_keepalive_perf_mode_threshold_7d8.0 == 100
+                     && raw.gpu_keepalive_off_mode_threshold_7dc.0 == 100
+diff --git a/drivers/gpu/drm/asahi/initdata.rs b/drivers/gpu/drm/asahi/initdata.rs
+index 051186715..6e5029930 100644
+--- a/drivers/gpu/drm/asahi/initdata.rs
++++ b/drivers/gpu/drm/asahi/initdata.rs
+@@ -1691,7 +1691,12 @@ pub(crate) fn build(&mut self) -> Result<KBox<GpuObject<InitData::ver>>> {
+                 // accelerator +0x1e90/+0x1e8c. configureDevice establishes
+                 // both as 100 before optional property overrides; exact J615
+                 // omits both gpu-keepalive-* threshold properties.
+-                ut_engagement_enabled_7d0: U32(1),
++                // G15 on Linux: with UT engaged the firmware's clock-check
++                // limiter keeps the GPU at its lowest performance state
++                // (measured 2026-12-05: 331 ms -> 84 ms for a 2048 matmul,
++                // idle draw unchanged at 3.4 W). g15_ut_engagement=1 is
++                // macOS's value.
++                ut_engagement_enabled_7d0: U32(*crate::module_parameters::g15_ut_engagement.value()),
+                 clvr_engagement_enabled_7d4: U32(1),
+                 gpu_keepalive_perf_mode_threshold_7d8: U32(100),
+                 gpu_keepalive_off_mode_threshold_7dc: U32(100),
+-- 
+2.56.1
+
