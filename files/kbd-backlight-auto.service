@@ -1,0 +1,11 @@
+[Unit]
+Description=Keyboard backlight from the ambient light sensor (macOS-like)
+After=systemd-backlight@leds:kbd_backlight.service
+
+[Service]
+ExecStart=/usr/local/libexec/kbd-backlight-auto
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

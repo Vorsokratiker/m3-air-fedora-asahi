@@ -1,0 +1,131 @@
+#!/usr/bin/python3 -I
+# Keyboard backlight like macOS: follows the ambient light sensor (bright in
+# the dark, off in daylight), goes off after a period without keyboard or
+# touchpad input and while the built-in screen is off. A manual change (KDE's
+# keyboard brightness slider, UPower, sysfs) sets the level used in the dark.
+#
+# Install as /usr/local/libexec/kbd-backlight-auto with kbd-backlight-auto.service.
+# Settings (optional): /etc/kbd-backlight-auto.conf, KEY=VALUE lines:
+#   LUX_FULL=3      at or below this ambient light: the full level
+#   LUX_OFF=150     at or above: off (log scale in between)
+#   IDLE_S=30       off after this many seconds without input (0 = never)
+#   DEFAULT=102     full level until one is set by hand (0-255)
+import glob, math, os, select, struct, sys, time
+
+LED = "/sys/class/leds/kbd_backlight"
+STATE = "/var/lib/kbd-backlight-auto/level"
+CONF = {"LUX_FULL": 3.0, "LUX_OFF": 150.0, "IDLE_S": 30.0, "DEFAULT": 102.0}
+try:
+    for line in open("/etc/kbd-backlight-auto.conf"):
+        k, _, v = line.partition("=")
+        if k.strip() in CONF and v.strip():
+            CONF[k.strip()] = float(v.split("#")[0])
+except FileNotFoundError:
+    pass
+
+def log(*a):
+    print(*a, flush=True)
+
+def rd(path, default=None):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+def als_path():
+    for n in glob.glob("/sys/bus/iio/devices/iio:device*/name"):
+        if rd(n) == "aop-sensors-als":
+            return os.path.join(os.path.dirname(n), "in_illuminance_input")
+    return None
+
+def screen_on():
+    for s in glob.glob("/sys/class/drm/card*-eDP-*/dpms"):
+        return rd(s) == "On"
+    return True          # no DRM connector (stock kernel): assume on
+
+def input_fds(old):
+    """Open keyboards and pointers (touchpad) for activity detection."""
+    want = set()
+    for block in (rd("/proc/bus/input/devices", "") or "").split("\n\n"):
+        h = [l for l in block.splitlines() if l.startswith("H: Handlers=")]
+        if h and ("kbd" in h[0] or "mouse" in h[0]):
+            for t in h[0].split("=", 1)[1].split():
+                if t.startswith("event"):
+                    want.add("/dev/input/" + t)
+    fds = {p: fd for p, fd in old.items() if p in want}
+    for p, fd in old.items():
+        if p not in want:
+            os.close(fd)
+    for p in want - set(fds):
+        try:
+            fds[p] = os.open(p, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError:
+            pass
+    return fds
+
+def level_for(lux, full):
+    lo, hi = math.log(max(CONF["LUX_FULL"], 0.1)), math.log(max(CONF["LUX_OFF"], 0.2))
+    x = (math.log(max(lux, 0.1)) - lo) / (hi - lo)
+    return round(full * min(1.0, max(0.0, 1.0 - x)))
+
+def main():
+    if not os.path.isdir(LED):
+        log("no", LED, "- nothing to do")
+        return 0
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    maxb = int(rd(LED + "/max_brightness", "255"))
+    full = int(float(rd(STATE, CONF["DEFAULT"])))
+    als = als_path()
+    log(f"start: full level {full}/{maxb}, ALS {'yes' if als else 'no'}, conf {CONF}")
+    fds, rescan = {}, 0.0
+    lux_s = None
+    last_input = time.monotonic()
+    written = int(rd(LED + "/brightness", "0"))     # what we last wrote
+    while True:
+        now = time.monotonic()
+        if now >= rescan:
+            fds = input_fds(fds)
+            rescan = now + 30
+        r, _, _ = select.select(list(fds.values()), [], [], 0.25)
+        for fd in r:
+            try:
+                while os.read(fd, 24 * 64):
+                    pass
+            except BlockingIOError:
+                pass
+            except OSError:
+                rescan = 0
+            last_input = time.monotonic()
+        # A manual change since our last write sets the full (dark) level.
+        cur = int(rd(LED + "/brightness", str(written)))
+        if cur != written:
+            frac = written / full if full else 0
+            full = min(maxb, round(cur / frac)) if frac > 0.2 else cur
+            full = max(full, 1) if cur else 0
+            with open(STATE, "w") as f:
+                f.write(str(full))
+            log(f"manual change to {cur}: full level now {full}")
+            written = cur
+            last_input = time.monotonic()
+            continue
+        lux = float(rd(als, "0") or 0) if als else 0.0
+        lux_s = lux if lux_s is None else lux_s + 0.2 * (lux - lux_s)
+        target = level_for(lux_s, full)
+        idle = CONF["IDLE_S"] > 0 and time.monotonic() - last_input > CONF["IDLE_S"]
+        if idle or not screen_on():
+            target = 0
+        # Hysteresis on the light-sensor part, then step smoothly.
+        if target != 0 and abs(target - written) < max(3, full // 20):
+            target = written
+        if written != target:
+            step = max(1, abs(target - written) // 4)
+            written += step if target > written else -step
+            try:
+                with open(LED + "/brightness", "w") as f:
+                    f.write(str(written))
+            except OSError as e:
+                log("write failed:", e)
+
+if __name__ == "__main__":
+    sys.exit(main())
