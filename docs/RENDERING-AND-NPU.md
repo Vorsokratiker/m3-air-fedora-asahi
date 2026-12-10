@@ -43,7 +43,9 @@ unless they name Gravity Mesa or m1n1; function and parameter names are in
 - **The largest structural cost left is one GPU job at a time.** The
   300 µs wait after each render is gone since patch 0010 (2026-12-04): the
   driver now sets each event-control state's count as macOS does, and
-  since patch 0013 a render no longer clears 7 MiB inside the job slot
+  since patch 0013 a render no longer clears 7 MiB inside the job slot.
+  Since patch 0015 compute jobs of one client run up to 3 at a time
+  (a small compute job ~200 → ~80 µs); renders still run one at a time
   ([section 1](#1-one-job-at-a-time-and-the-wait-after-each-render)).
 - **The ANE cannot take over rendering.** Once the G15 driver has compute,
   the GPU joins the ANE as an accelerator for machine learning; until then
@@ -188,7 +190,7 @@ once per queue. Overlap needs per-render copies of that state. What
 remains after 0013 is the firmware's ~160 µs pickup and ~70 µs completion
 path, which only overlap would hide.
 
-**Two compute commands on one ring** (tried 2026-12-10, not adopted).
+**Two compute commands on one ring** (first try 2026-12-10, hung).
 Ordinary GL compute has no per-queue state of that kind, so it can test the
 firmware alone. Branch `row15-overlap` lets ordinary compute jobs of one VM
 share the slot (debugfs `asahi/g15_inflight`, runtime limit). With
@@ -201,6 +203,40 @@ good (watchdog fail-stop). Something macOS sets for a command queued behind
 a running one is still missing, so a capture of macOS with two commands on
 one ring comes first. The same boot showed what the per-job compute log
 lines cost; patch 0014 removed them: a small compute job ~240 → ~200 µs.
+
+**Fixed the same day (patch 0015): compute jobs of one client up to 3 in
+flight.** Run N on the Pi made macOS queue commands under the hypervisor
+by giving each job ~200 ms of GPU time, longer than a traced kick takes
+(~35 ms). macOS then had up to two compute commands waiting behind a
+running one, with 1 µs gaps between jobs. A queued command looks exactly
+like a lone one: one kick per command, no Barrier, its own event-control
+state (count 1), the stamp +0x100 per command, and the work item and
+microsequence identical apart from addresses, counters and job ids
+(measured; analyses in `traces/pi/trace-20261210-*-queue-extra`). So the
+hang came from the Linux side. The one value Linux writes for a new compute
+command that the running one shares is the compute UMA pool's coherency
+epoch: Linux wrote mirror + 1, and the firmware copies a command's value
+into the mirror only when it completes, so a queued command repeated the
+running one's value. With another reference held it is now
+max(mirror, current) + 1, which a render pass's two commands already used.
+Boot test with the desktop on the CPU, one boot, runtime limit:
+
+| Jobs of one client in flight | 1 | 2 | 3 |
+|---|---|---|---|
+| `stream 2000 8` (small compute job) | 197-265 µs | 92-96 µs | 77-80 µs |
+| `mix 500` | 0.40 s | 0.40 s | 0.32 s |
+| errors | 0 | 0 in 28k queued | 0 |
+
+A stress run at limit 3 (two compute clients, four `mix` runs and glmark2
+at once) did 277,000 jobs, 117,000 of them queued behind a running one, with
+no error. Only ordinary compute joins the slot; renders, other clients and
+one-long-job workloads (`alu2`, glmark2) are unchanged. `g15_inflight`
+(default 3) sets the limit, debugfs `asahi/g15_inflight` changes it at run
+time, and `asahi.g15_inflight=1` restores one job device-wide. On the GPU
+desktop with 0015 loaded at boot: `stream` 72-77 µs (20,000 jobs 74 µs),
+`mix 500` 0.24-0.40 s, `alu2` 84.6 ms, glmark2-es2-gbm 1121-1319 at limit 3
+and at limit 1 alike, 0 errors. Renders still
+run one at a time: they need per-render copies of the queue state above.
 
 The earlier, superseded analysis: lowering `g15_reseed_min_age_us` was no
 fix while the count was wrong: retirement was seen to take up to 187 µs,
@@ -764,7 +800,7 @@ day to day. Sizes are rough judgements, not time estimates.
 | 12 | MSAA | kernel, Mesa | `ASAHI_G15_FAKE_MSAA` | macOS capture | L |
 | 13 | Timestamps | kernel, Mesa | no timer queries | macOS capture | M |
 | 14 | Robust buffer access and reset status | Mesa, kernel | `ASAHI_G15_FAKE_ROBUSTNESS` | new work, after row 9 | M |
-| 15 | ~~Wait for the firmware instead of 300 µs~~ (**done**, patch 0010: event-control counts, no wait); ~~the per-render fixed-section clear~~ (**done**, patch 0013, glmark2 +63 %); more than one job in flight (needs per-render queue state, section 1) | kernel | idle GPU time between renders | research, macOS capture | M-L |
+| 15 | ~~Wait for the firmware instead of 300 µs~~ (**done**, patch 0010: event-control counts, no wait); ~~the per-render fixed-section clear~~ (**done**, patch 0013, glmark2 +63 %); ~~more than one compute job in flight~~ (**done**, patch 0015, small compute job 2.5x faster); more than one render in flight (needs per-render queue state, section 1) | kernel | idle GPU time between renders | research, macOS capture | M-L |
 | 16 | GPU suspend | kernel | power drawn in system sleep | macOS capture | L |
 | 17 | GPU clock: the firmware stays at its lowest perf state (338 MHz) under load (section 5) | kernel | none; compute and rendering run 3 to 4 times slower | macOS powermetrics, static analysis of the AGX kext, or a trace | M |
 | 18 | Compiler loop code: ~~loop-invariant loads, copies at loop boundaries~~ (**done**, mesa-0013); loop control and memory access remain (section 5) | Mesa | unrolled shaders | tests on the laptop | M |
