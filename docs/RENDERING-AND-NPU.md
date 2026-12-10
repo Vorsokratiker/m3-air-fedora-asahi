@@ -188,6 +188,20 @@ once per queue. Overlap needs per-render copies of that state. What
 remains after 0013 is the firmware's ~160 µs pickup and ~70 µs completion
 path, which only overlap would hide.
 
+**Two compute commands on one ring** (tried 2026-12-10, not adopted).
+Ordinary GL compute has no per-queue state of that kind, so it can test the
+firmware alone. Branch `row15-overlap` lets ordinary compute jobs of one VM
+share the slot (debugfs `asahi/g15_inflight`, runtime limit). With
+`g15-compute stream 2000 8` (independent dispatches, one submission each),
+1,838 publications found the ring still holding an unfinished command, so
+the firmware does take a second command. After about 0.5 s it raised a GPU
+timeout with two events pending on the queue's event slot; the halt/resume
+recovery let the run finish with 2 failed jobs, and the next run hung for
+good (watchdog fail-stop). Something macOS sets for a command queued behind
+a running one is still missing, so a capture of macOS with two commands on
+one ring comes first. The same boot showed what the per-job compute log
+lines cost; patch 0014 removed them: a small compute job ~240 → ~200 µs.
+
 The earlier, superseded analysis: lowering `g15_reseed_min_age_us` was no
 fix while the count was wrong: retirement was seen to take up to 187 µs,
 and a hang needs a reboot. The research ideas were:
