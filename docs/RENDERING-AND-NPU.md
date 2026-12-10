@@ -42,7 +42,8 @@ unless they name Gravity Mesa or m1n1; function and parameter names are in
   repository's Mesa patch.
 - **The largest structural cost left is one GPU job at a time.** The
   300 µs wait after each render is gone since patch 0010 (2026-12-04): the
-  driver now sets each event-control state's count as macOS does
+  driver now sets each event-control state's count as macOS does, and
+  since patch 0013 a render no longer clears 7 MiB inside the job slot
   ([section 1](#1-one-job-at-a-time-and-the-wait-after-each-render)).
 - **The ANE cannot take over rendering.** Once the G15 driver has compute,
   the GPU joins the ANE as an accelerator for machine learning; until then
@@ -142,6 +143,50 @@ On the GPU desktop, glmark2-es2-wayland (800 x 600) then scored 1141 over
 458,694 submissions without a wait or an error. The old behaviour stays one
 line away: `g15_evctl_count=0 g15_reseed_min_age_us=300
 g15_compute_reseed_min_age_us=300` in `/etc/g15-load.options`.
+
+**Where a small render's time goes (2026-12-10).** With the wait gone, a
+small render still took about 650 µs from one submit to the next.
+`g15_job_timing=1` stamps each render job (38,601 jobs from `mix`, glmark2
+and a 5000-round `mix`):
+
+| Step | Median |
+|---|---|
+| Waiting for the device job slot (previous job still running) | ~140 µs |
+| Kernel work after taking the slot, before the kick | ~250 µs |
+| Kick until the GPU stamps TA done (firmware pickup, TA) | ~160 µs |
+| 3D on the GPU | ~16 µs |
+| GPU done until the CPU sees the completion | ~70 µs |
+
+Mesa is not the limit: under glmark2 it enters the next submit before the
+previous job finishes. `g15_job_timing=3` (per-stage breadcrumbs) put
+~235 µs of the kernel's share in one step: `g15_persist_fixed=2` zeroed the
+~7 MiB of R9 fixed sections with stores before every render, inside the
+slot, as containment for the F2 hangs that patch 0010 later traced to the
+event-control counts. Renders leave these sections zero (macOS never
+rewrites them either). Patch 0013 clears them once per VM
+(`g15_persist_fixed=1`). Boot tests with the desktop on the CPU, same
+programs:
+
+| | Every render (before) | Once per VM (0013) |
+|---|---|---|
+| glmark2-es2-gbm score | 687 | 1120 |
+| glmark2 `desktop` | 157 FPS | 268 FPS |
+| `mix 5000` | 3.87 s | 3.10 s |
+| `alu2` (one long compute job) | 84 ms | 84 ms |
+| errors, dirty fixed sections | 0 | 0 in 70,458 jobs, `g15_persist_audit` clean |
+
+`g15_persist_fixed=2` restores the old behaviour.
+
+**More than one job in flight** (tried 2026-12-07, not adopted). Holding q4
++0x074 at 1 while a client lives (macOS's value: active clients, not
+pending jobs) worked but gained nothing, so the per-job cost is not
+firmware idling. Letting a second job of the same VM into the slot
+(`g15_inflight=2`, branch `row15-q4hold`) did not crash, but no job
+overlapped: a render cannot start while its queue's previous render is in
+flight, because the TVB windows, user status and UMA coherency epoch exist
+once per queue. Overlap needs per-render copies of that state. What
+remains after 0013 is the firmware's ~160 µs pickup and ~70 µs completion
+path, which only overlap would hide.
 
 The earlier, superseded analysis: lowering `g15_reseed_min_age_us` was no
 fix while the count was wrong: retirement was seen to take up to 187 µs,
@@ -705,7 +750,7 @@ day to day. Sizes are rough judgements, not time estimates.
 | 12 | MSAA | kernel, Mesa | `ASAHI_G15_FAKE_MSAA` | macOS capture | L |
 | 13 | Timestamps | kernel, Mesa | no timer queries | macOS capture | M |
 | 14 | Robust buffer access and reset status | Mesa, kernel | `ASAHI_G15_FAKE_ROBUSTNESS` | new work, after row 9 | M |
-| 15 | ~~Wait for the firmware instead of 300 µs~~ (**done**, patch 0010: event-control counts, no wait); more than one job in flight | kernel | idle GPU time between renders | research, macOS capture | M-L |
+| 15 | ~~Wait for the firmware instead of 300 µs~~ (**done**, patch 0010: event-control counts, no wait); ~~the per-render fixed-section clear~~ (**done**, patch 0013, glmark2 +63 %); more than one job in flight (needs per-render queue state, section 1) | kernel | idle GPU time between renders | research, macOS capture | M-L |
 | 16 | GPU suspend | kernel | power drawn in system sleep | macOS capture | L |
 | 17 | GPU clock: the firmware stays at its lowest perf state (338 MHz) under load (section 5) | kernel | none; compute and rendering run 3 to 4 times slower | macOS powermetrics, static analysis of the AGX kext, or a trace | M |
 | 18 | Compiler loop code: ~~loop-invariant loads, copies at loop boundaries~~ (**done**, mesa-0013); loop control and memory access remain (section 5) | Mesa | unrolled shaders | tests on the laptop | M |

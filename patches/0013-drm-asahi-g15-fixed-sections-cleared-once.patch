@@ -1,0 +1,35 @@
+From b465a8547a59e069479a60a9401b221da23a5a1d Mon Sep 17 00:00:00 2001
+From: Vorsokratiker <47345848+Vorsokratiker@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 19:00:27 +0100
+Subject: [PATCH] drm/asahi: G15 fixed sections cleared once per VM, not every
+ render (0013)
+
+g15_persist_fixed now defaults to 1. Mode 2 zeroed the ~7 MiB of R9 fixed
+sections with stores before every render while holding the device job slot,
+~235 us of the ~650 us a small render took. It was containment for the F2
+hangs, which patch 0010 traced to the event-control counts. Renders leave
+the sections zero (g15_persist_audit found none dirty), as on macOS.
+glmark2-es2-gbm 687 -> 1120, mix 5000 3.87 -> 3.10 s, 70k jobs, 0 errors.
+g15_persist_fixed=2 restores the old behaviour.
+---
+ drivers/gpu/drm/asahi/asahi.rs | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/asahi/asahi.rs b/drivers/gpu/drm/asahi/asahi.rs
+index 5953ebf19..7c03c1cd9 100644
+--- a/drivers/gpu/drm/asahi/asahi.rs
++++ b/drivers/gpu/drm/asahi/asahi.rs
+@@ -239,8 +239,8 @@
+             description: "G15 F2 experiment: with g15_persist_fixed=2, the sections (bit = index) cleared every render",
+         },
+         g15_persist_fixed: u32 {
+-            default: 2,
+-            description: "G15 F2: keep the R9 built-in fixed sections per VM instead of reserving them every render; 2 (default): clear every render under the device slot; 1: clear once (unsafe, experiment); 0: reserve every render",
++            default: 1,
++            description: "G15: keep the R9 built-in fixed sections per VM instead of reserving them every render; 1 (default): clear them once per VM (renders leave them zero, as on macOS); 2: also clear them before every render under the device slot (~235 us per render, the F2 containment before 0010); 0: reserve every render",
+         },
+         g15_zero_mode: u32 {
+             default: 2,
+-- 
+2.56.1
+
