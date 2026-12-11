@@ -128,8 +128,9 @@ First tested 2026-11-29, last updated 2026-12-11, on a MacBook Air M3 13",
   (lsp-plugins-0001), so video in Chrome no longer lags its sound.
 - **Known problems:** the G15 Mesa silently skips drawing it doesn't support,
   so some KWin effects may come out blank. A GPU hang the firmware does not
-  report stops the GPU after 30 s and needs a reboot. The GPU stays powered
-  during sleep: an overnight sleep on battery used about 1.9 W. Shutting
+  report stops the GPU after 30 s and needs a reboot. Sleep (s2idle) draws
+  about 1.5 W from the battery, about 3 % per hour; the GPU, which
+  stays powered, adds nothing measurable to that. Shutting
   down has hung once, after the system log had already stopped.
 
 Of upstream's [known limits](https://github.com/vartia-ai/m3_gpu/blob/main/docs/g15-spec/70-known-limits.md),

@@ -794,10 +794,17 @@ versions would need tables per version, as the M1/M2 driver has.
 - **GPU suspend**: the driver keeps the GPU's power domain on through system
   sleep (`g15_dt_overlay.c` marks the GPU as a wakeup device, so the `gfx`
   domain stays on), because it cannot stop and restart the firmware.
-  Suspend and resume themselves work (s2idle). Measured 2026-12-10/11: an
-  overnight sleep on battery used about 1.9 W (52 % to 27 % in 6.4 h),
-  half the awake idle draw; how much of it is the GPU is not measured yet
-  (next: the same sleep after a boot without the GPU module). Piece: the
+  Suspend and resume themselves work (s2idle). Measured 2026-12-11 on
+  battery (battery energy before and after each sleep): 1.42 W over
+  1 h 49 min with the GPU driver loaded and the `gfx` domain on, 1.58 W
+  over 3 h 45 min after a boot without the GPU driver, with `gfx` off. So
+  the powered GPU costs nothing measurable in sleep; its firmware powers the
+  cores down itself. The ~1.5 W are the platform's s2idle (macOS sleeps at a
+  small fraction of that). During that sleep all cores also left their
+  deepest idle state about 3.6 times per second, as often as the AOP
+  mailbox interrupted (the light sensor is set to report every 200 ms and
+  has no suspend handling, but unbinding it did not stop the messages).
+  Piece, low priority after this measurement: the
   firmware's power-off and resume sequence from a macOS capture.
 
 ## 8. The pieces in order
@@ -824,7 +831,7 @@ day to day. Sizes are rough judgements, not time estimates.
 | 13 | Timestamps: GL timer queries (**done**, mesa-0016, from CPU timestamps); firmware timestamps | kernel, Mesa | no timer queries | macOS capture | M |
 | 14 | Robust buffer access and reset status | Mesa, kernel | `ASAHI_G15_FAKE_ROBUSTNESS` | new work, after row 9 | M |
 | 15 | ~~Wait for the firmware instead of 300 µs~~ (**done**, patch 0010: event-control counts, no wait); ~~the per-render fixed-section clear~~ (**done**, patch 0013, glmark2 +63 %); ~~more than one compute job in flight~~ (**done**, patch 0015, small compute job 2.5x faster); ~~more than one render in flight~~ (**done**, patch 0016, glmark2 about 2x); ~~dependent compute dispatches one job each~~ (**done**, mesa-0015, 9x); the firmware's ~160 µs pickup and ~70 µs completion remain | kernel | idle GPU time between renders | research, macOS capture | M-L |
-| 16 | GPU suspend (sleep drain about 1.9 W, GPU share not measured, section 7) | kernel | power drawn in system sleep | macOS capture | L |
+| 16 | GPU suspend (measured: the powered GPU adds nothing to the ~1.5 W sleep drain, section 7; low priority) | kernel | power drawn in system sleep | macOS capture | L |
 | 17 | GPU clock: ~~the firmware stays at its lowest perf state~~ (**done**, 0012, about 4x); the hardware cycle skip (0.74x of nominal) remains (section 5) | kernel | none; a quarter of the GPU's speed | macOS traces, PMP firmware analysis | M |
 | 18 | Compiler loop code: ~~loop-invariant loads, copies at loop boundaries~~ (**done**, mesa-0013); loop control and memory access remain (section 5) | Mesa | unrolled shaders | tests on the laptop | M |
 
