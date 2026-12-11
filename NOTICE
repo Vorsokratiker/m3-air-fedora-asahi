@@ -1,14 +1,16 @@
-patches/0002-isp-j613-camera-firmware-14.7.patch changes the Linux kernel
+Kernel fix 0002 (branch g15-j613 of
+https://github.com/Vorsokratiker/linux) changes the Linux kernel
 (drivers/media/platform/apple/isp/isp-drv.c) and is licensed GPL-2.0-only,
 like that file. Its fixes follow omacom/linux-aurora pull requests #134,
 #199 and #203 (https://github.com/omacom/linux-aurora).
 
-patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch changes
+Kernel fix 0003 changes
 drivers/gpu/drm/apple/dptxep.c and is licensed GPL-2.0-only OR MIT, like
-that file. patches/0004-drm-apple-no-10bit-formats-option.patch changes
+that file. Kernel fix 0004 changes
 drivers/gpu/drm/apple/apple_drv.c under the same terms.
 
-patches/mesa-0001-g15-browser-emulation.patch changes Mesa
+Mesa fix mesa-0001 (branch g15-j613 of
+https://github.com/Vorsokratiker/mesa) changes Mesa
 (src/gallium/drivers/asahi, src/asahi/lib) and is MIT licensed, like Mesa.
 
 patches/libva-v4l2-request-0001-apple-avd-chrome.patch changes Ondrej

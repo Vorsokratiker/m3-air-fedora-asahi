@@ -18,54 +18,61 @@ patch lets **Firefox and Chrome render on the G15 GPU**.
 
 What it adds on top of upstream:
 
+The kernel and Mesa fixes are commits on branch `g15-j613` of
+[Vorsokratiker/linux](https://github.com/Vorsokratiker/linux/commits/g15-j613) and [Vorsokratiker/mesa](https://github.com/Vorsokratiker/mesa/commits/g15-j613), one per fix, with
+its number in the subject ("… (0006)", "… (mesa-0004)"); README steps 4 and 5
+fetch them. The other changes are files in this repository.
+
 | Change | Why |
 |---|---|
-| [patches/0001-g15-overlay-16gb-uat-regions.patch](patches/0001-g15-overlay-16gb-uat-regions.patch) | The GPU's four reserved memory regions sit at the top of RAM. Upstream hard-codes the 24 GB addresses (`0x105_fff7_0000…`); on 16 GB they are 8 GB lower (`0x103_fff7_0000…`). With the upstream values, loading the driver reset the laptop. |
+| Kernel 0001 | The GPU's four reserved memory regions sit at the top of RAM. Upstream hard-codes the 24 GB addresses (`0x105_fff7_0000…`); on 16 GB they are 8 GB lower (`0x103_fff7_0000…`). With the upstream values, loading the driver reset the laptop. |
 | [patches/kernel-config-fedora-selinux.patch](patches/kernel-config-fedora-selinux.patch) | Fedora needs SELinux in the kernel. |
 | [container/Containerfile](container/Containerfile) | A Fedora 45 build container with the exact Rust 1.98.1 the kernel needs. |
 | [scripts/fix-mesa-runpath.sh](scripts/fix-mesa-runpath.sh) | KWin has the `cap_sys_nice` capability, so it ignores `LD_LIBRARY_PATH` and never found the G15 Mesa. This bakes the library path into the Mesa files. It also moves aside an old bundled `libexpat` that broke Python programs. |
 | [scripts/install-kernel.sh](scripts/install-kernel.sh) | Installs the kernel, a dracut initramfs and a separate GRUB entry, *"Fedora Asahi – M3 GPU-Test"*. |
 | [scripts/install-plasma-session.sh](scripts/install-plasma-session.sh) | Loads the driver at boot and runs your Plasma session on the GPU, plasmashell (panel, pop-ups, on-screen displays) included, while the login screen stays on the CPU. Removes the plasmashell CPU drop-in of earlier versions. |
 | [scripts/g15-test-16gb.sh](scripts/g15-test-16gb.sh) | An optional step-by-step driver load on the text console, for the first test. |
-| [patches/0002-isp-j613-camera-firmware-14.7.patch](patches/0002-isp-j613-camera-firmware-14.7.patch) | The camera was found but never delivered a picture ([AsahiLinux/linux#630](https://github.com/AsahiLinux/linux/issues/630)), on Fedora's kernel too. Two fixes from [omacom/linux-aurora](https://github.com/omacom/linux-aurora/pull/203): the M3's PMU address had an extra zero, and the device tree's temporal filter 1 yields no frames with firmware 14.7. |
+| Kernel 0002 | The camera was found but never delivered a picture ([AsahiLinux/linux#630](https://github.com/AsahiLinux/linux/issues/630)), on Fedora's kernel too. Two fixes from [omacom/linux-aurora](https://github.com/omacom/linux-aurora/pull/203): the M3's PMU address had an extra zero, and the device tree's temporal filter 1 yields no frames with firmware 14.7. |
 | [patches/kernel-config-usb4.patch](patches/kernel-config-usb4.patch) | Builds the USB4/Thunderbolt and CIO reset drivers as modules, as Fedora's kernel does. Without them the USB-C port controllers wait forever for their `cio` supplier, so a monitor is never detected. |
-| [patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch](patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch) | The M3's USB-C PHY only has a known HBR2 DisplayPort setup, but the display driver offered HBR3. With an HBR3-capable hub the link failed ("only HBR2 link setup is known (asked 3)"). |
-| [patches/0004-drm-apple-no-10bit-formats-option.patch](patches/0004-drm-apple-no-10bit-formats-option.patch) | Adds `appledrm.no_10bit_formats`, which keeps the Apple display driver from offering 10-bit formats. No longer used: with mesa-0004 the G15 Mesa renders into the 10-bit buffers KWin picks, and `install-display.sh` no longer sets the option. Kept for a G15 Mesa without mesa-0004 (`KWIN_DRM_PREFER_COLOR_DEPTH` alone doesn't help: the driver has no "max bpc" property). |
-| [patches/0005-brcmfmac-report-port-authorized-4way-offload.patch](patches/0005-brcmfmac-report-port-authorized-4way-offload.patch) | Backport of upstream's "wifi: brcmfmac: cfg80211: Report port_authorized for 4-way HS offload" (Janne Grunau). Fedora's wpa_supplicant 2.12 dropped the revert that kept Apple's Broadcom Wi-Fi working, so without it every WPA2 connection times out after associating. The stock Asahi kernel 7.3.4 already has it. |
-| [patches/0006-drm-asahi-g15-small-depth-stencil-targets.patch](patches/0006-drm-asahi-g15-small-depth-stencil-targets.patch) | Lets the G15 driver take depth and stencil targets under one 16 KiB page per side (it refused depth under 64 px and stored stencil only from 128x128), together with mesa-0005. Qt Quick gives small windows such targets: plasmashell's 417x60 volume OSD stayed empty. Also accepts a 1x1 render with a depth buffer. |
-| [patches/0007-drm-asahi-g15-uat-regions-from-boot-loader.patch](patches/0007-drm-asahi-g15-uat-regions-from-boot-loader.patch) | The overlay module takes the GPU's memory regions from the boot loader (m1n1-0001) instead of the hard-coded ones, so one kernel fits every RAM size. Without them it keeps patch 0001's 16 GB values; `dmesg` says which it used. |
-| [patches/0008-drm-asahi-g15-compute-heaps.patch](patches/0008-drm-asahi-g15-compute-heaps.patch) | Puts compute's kernel objects (per-job buffers, the compute UMA pool and its page list) into heaps of their own, clear of the render path's fixed sections. Without it a render after a compute in the same process failed (EBUSY/ENOSPC). Needed by mesa-0008. |
-| [patches/0009-drm-asahi-g15-compute-retire-window.patch](patches/0009-drm-asahi-g15-compute-retire-window.patch) | Compute waits out the firmware's retire window (300 us after the previous job) before reusing an event-control state, as renders already did. Without it back-to-back compute hung the GPU after 25 to 216 jobs. Needed by mesa-0008. |
-| [patches/0010-drm-asahi-g15-event-control-counts.patch](patches/0010-drm-asahi-g15-event-control-counts.patch) | Sets each event-control state's count to its number of commands, as macOS does (1 for compute, 2 for a render's shared TA/3D state), and gives every count its own cache line. With that, renders and compute run back to back with no wait; the 300 us waits (`g15_reseed_min_age_us`, `g15_compute_reseed_min_age_us`) default to 0. glmark2 scores 1141 in a window on the GPU desktop. |
-| [patches/0011-drm-asahi-g15-free-exited-clients-render-memory.patch](patches/0011-drm-asahi-g15-free-exited-clients-render-memory.patch) | Frees an exited render client's memory instead of leaking ~4.6 MB per process; its TVB windows only after 1.1 s, as macOS does (the tiling engine still writes there right after exit) |
-| [patches/0012-drm-asahi-g15-ut-engagement-off.patch](patches/0012-drm-asahi-g15-ut-engagement-off.patch) | Turns off the firmware's UT engagement (q4 +0x7d0, macOS writes 1). With it on, the firmware's clock-check limiter kept the GPU at its lowest performance state on Linux; off, a 2048 matmul runs in 84 ms instead of 331 ms (about 4x), idle draw unchanged at 3.4 W. `asahi.g15_ut_engagement=1` restores the old behaviour. The GPU still runs at 0.74x its nominal clock (a hardware cycle skip, under investigation). |
-| [patches/0013-drm-asahi-g15-fixed-sections-cleared-once.patch](patches/0013-drm-asahi-g15-fixed-sections-cleared-once.patch) | Clears a client's R9 fixed sections once instead of before every render (`g15_persist_fixed` 2 -> 1). The per-render clear zeroed ~7 MiB inside the device job slot, ~235 µs of a small render's ~650 µs. glmark2-es2-gbm 687 -> 1120; 0 errors in 70,458 jobs. `asahi.g15_persist_fixed=2` restores the old behaviour. |
-| [patches/0014-drm-asahi-g15-compute-quiet-logs.patch](patches/0014-drm-asahi-g15-compute-quiet-logs.patch) | Ordinary compute jobs no longer print ~21 kernel log lines each (renders printed none). A small compute job takes ~190-210 µs instead of ~240 µs (12 log lines in 6,000 jobs instead of ~126,000), and the kernel log keeps real errors instead of only the last ~100 jobs. mix 500 0.39 s, glmark2-es2-gbm 1167, 0 errors in 69k jobs. `asahi.g15_render_trace=1` prints them again. |
-| [patches/0015-drm-asahi-g15-compute-jobs-in-flight.patch](patches/0015-drm-asahi-g15-compute-jobs-in-flight.patch) | Lets up to 3 ordinary compute jobs of one client wait on the firmware ring behind the running one, as macOS does, instead of one GPU job at a time; fixes the UMA coherency epoch for a queued command (it repeated the running one's value and the firmware timed out). A small compute job takes ~80 µs instead of ~200 µs, `mix 500` 0.40 → 0.32 s; 277,000 jobs with four clients at once, 0 errors. Renders still run one at a time. `asahi.g15_inflight=1` restores the old behaviour; debugfs `asahi/g15_inflight` changes it at run time. |
-| [patches/0016-drm-asahi-g15-renders-in-flight.patch](patches/0016-drm-asahi-g15-renders-in-flight.patch) | Lets the next render of a queue start while the previous one still runs (up to 2 in flight), as macOS does on one TA/3D queue pair, with per-render copies of the queue state that was shared. Also keeps an exited client's render page pool for about a second: after overlapped renders the GPU writes the pool's last returned pages back only when the next client renders, and freeing it at exit killed the firmware. glmark2-es2-gbm ~1150 → 2508 with the desktop on the CPU, 2184 beside the GPU desktop (0015: 1121-1319); 25 overlapped program exits, 735,000 jobs, 0 errors. `asahi.g15_render_inflight=1` restores the old behaviour; debugfs `asahi/g15_render_inflight` changes it at run time. |
-| [patches/0017-drm-asahi-get-time-counter-frequency.patch](patches/0017-drm-asahi-get-time-counter-frequency.patch) | The GPU clock ioctl (`DRM_IOCTL_ASAHI_GET_TIME`) converted the CPU counter with the GPU's 24 MHz base clock, but the M3's counter runs at 1 GHz (`CNTFRQ_EL0`), so every timestamp was 41.67 times too large (94,643 s instead of 2,271 s). It now uses the counter's own frequency. The G15 timer queries of mesa-0016 don't need it. |
+| Kernel 0003 | The M3's USB-C PHY only has a known HBR2 DisplayPort setup, but the display driver offered HBR3. With an HBR3-capable hub the link failed ("only HBR2 link setup is known (asked 3)"). |
+| Kernel 0004 | Adds `appledrm.no_10bit_formats`, which keeps the Apple display driver from offering 10-bit formats. No longer used: with mesa-0004 the G15 Mesa renders into the 10-bit buffers KWin picks, and `install-display.sh` no longer sets the option. Kept for a G15 Mesa without mesa-0004 (`KWIN_DRM_PREFER_COLOR_DEPTH` alone doesn't help: the driver has no "max bpc" property). |
+| Kernel 0005 | Backport of upstream's "wifi: brcmfmac: cfg80211: Report port_authorized for 4-way HS offload" (Janne Grunau). Fedora's wpa_supplicant 2.12 dropped the revert that kept Apple's Broadcom Wi-Fi working, so without it every WPA2 connection times out after associating. The stock Asahi kernel 7.3.4 already has it. |
+| Kernel 0006 | Lets the G15 driver take depth and stencil targets under one 16 KiB page per side (it refused depth under 64 px and stored stencil only from 128x128), together with mesa-0005. Qt Quick gives small windows such targets: plasmashell's 417x60 volume OSD stayed empty. Also accepts a 1x1 render with a depth buffer. |
+| Kernel 0007 | The overlay module takes the GPU's memory regions from the boot loader (m1n1-0001) instead of the hard-coded ones, so one kernel fits every RAM size. Without them it keeps patch 0001's 16 GB values; `dmesg` says which it used. |
+| Kernel 0008 | Puts compute's kernel objects (per-job buffers, the compute UMA pool and its page list) into heaps of their own, clear of the render path's fixed sections. Without it a render after a compute in the same process failed (EBUSY/ENOSPC). Needed by mesa-0008. |
+| Kernel 0009 | Compute waits out the firmware's retire window (300 us after the previous job) before reusing an event-control state, as renders already did. Without it back-to-back compute hung the GPU after 25 to 216 jobs. Needed by mesa-0008. |
+| Kernel 0010 | Sets each event-control state's count to its number of commands, as macOS does (1 for compute, 2 for a render's shared TA/3D state), and gives every count its own cache line. With that, renders and compute run back to back with no wait; the 300 us waits (`g15_reseed_min_age_us`, `g15_compute_reseed_min_age_us`) default to 0. glmark2 scores 1141 in a window on the GPU desktop. |
+| Kernel 0011 | Frees an exited render client's memory instead of leaking ~4.6 MB per process; its TVB windows only after 1.1 s, as macOS does (the tiling engine still writes there right after exit) |
+| Kernel 0012 | Turns off the firmware's UT engagement (q4 +0x7d0, macOS writes 1). With it on, the firmware's clock-check limiter kept the GPU at its lowest performance state on Linux; off, a 2048 matmul runs in 84 ms instead of 331 ms (about 4x), idle draw unchanged at 3.4 W. `asahi.g15_ut_engagement=1` restores the old behaviour. The GPU still runs at 0.74x its nominal clock (a hardware cycle skip, under investigation). |
+| Kernel 0013 | Clears a client's R9 fixed sections once instead of before every render (`g15_persist_fixed` 2 -> 1). The per-render clear zeroed ~7 MiB inside the device job slot, ~235 µs of a small render's ~650 µs. glmark2-es2-gbm 687 -> 1120; 0 errors in 70,458 jobs. `asahi.g15_persist_fixed=2` restores the old behaviour. |
+| Kernel 0014 | Ordinary compute jobs no longer print ~21 kernel log lines each (renders printed none). A small compute job takes ~190-210 µs instead of ~240 µs (12 log lines in 6,000 jobs instead of ~126,000), and the kernel log keeps real errors instead of only the last ~100 jobs. mix 500 0.39 s, glmark2-es2-gbm 1167, 0 errors in 69k jobs. `asahi.g15_render_trace=1` prints them again. |
+| Kernel 0015 | Lets up to 3 ordinary compute jobs of one client wait on the firmware ring behind the running one, as macOS does, instead of one GPU job at a time; fixes the UMA coherency epoch for a queued command (it repeated the running one's value and the firmware timed out). A small compute job takes ~80 µs instead of ~200 µs, `mix 500` 0.40 → 0.32 s; 277,000 jobs with four clients at once, 0 errors. Renders still run one at a time. `asahi.g15_inflight=1` restores the old behaviour; debugfs `asahi/g15_inflight` changes it at run time. |
+| Kernel 0016 | Lets the next render of a queue start while the previous one still runs (up to 2 in flight), as macOS does on one TA/3D queue pair, with per-render copies of the queue state that was shared. Also keeps an exited client's render page pool for about a second: after overlapped renders the GPU writes the pool's last returned pages back only when the next client renders, and freeing it at exit killed the firmware. glmark2-es2-gbm ~1150 → 2508 with the desktop on the CPU, 2184 beside the GPU desktop (0015: 1121-1319); 25 overlapped program exits, 735,000 jobs, 0 errors. `asahi.g15_render_inflight=1` restores the old behaviour; debugfs `asahi/g15_render_inflight` changes it at run time. |
+| Kernel 0017 | The GPU clock ioctl (`DRM_IOCTL_ASAHI_GET_TIME`) converted the CPU counter with the GPU's 24 MHz base clock, but the M3's counter runs at 1 GHz (`CNTFRQ_EL0`), so every timestamp was 41.67 times too large (94,643 s instead of 2,271 s). It now uses the counter's own frequency. The G15 timer queries of mesa-0016 don't need it. |
 | [patches/m1n1-0001-t8122-gpu-regions.patch](patches/m1n1-0001-t8122-gpu-regions.patch) | m1n1 skipped the GPU on the M3 ("unsupported chip"). It now copies the GPU memory regions from Apple's device tree into `/chosen` (`asahi,gpu-uat-*`) for patch 0007. `build-m1n1-display.sh` includes it. |
-| [patches/mesa-0002-g15-offer-renderable-modifiers.patch](patches/mesa-0002-g15-offer-renderable-modifiers.patch) | On G15, Mesa offers only the buffer layouts it renders to (linear and uncompressed GPU-tiled, not compressed), so KWin can use modifiers on the Apple display driver. Without it, set `touch ~/.config/g15-plasma-no-modifiers`. |
-| [patches/mesa-0003-g15-pad-thin-tiled-targets.patch](patches/mesa-0003-g15-pad-thin-tiled-targets.patch) | Pads narrow GPU-tiled textures to the size the G15 kernel checks; rendering into a texture up to 16 px wide and taller than 128 px (Firefox draws such a 3x766 target) failed with EINVAL and aborted the program. |
-| [patches/mesa-0004-g15-more-render-target-formats.patch](patches/mesa-0004-g15-more-render-target-formats.patch) | Lets G15 render into R8, RG8, A8 and RGB10A2 textures (it rendered only RGBA8/BGRA8); they keep RGBA8's tile layout, so only Mesa's format checks change. Replaces `ASAHI_G15_PROMOTE`. |
-| [patches/mesa-0005-g15-small-depth-stencil-targets.patch](patches/mesa-0005-g15-small-depth-stencil-targets.patch) | Pads G15 depth and stencil buffers to whole 16 KiB pages and admits targets under one page per side; needs kernel patch 0006. |
-| [patches/mesa-0006-g15-stencil-only-targets.patch](patches/mesa-0006-g15-stencil-only-targets.patch) | Admits stencil-only depth/stencil attachments (a bare S8 buffer) on G15. Chrome's accelerated canvas clips with them; without it everything drawn inside `clip()` went missing. |
-| [patches/mesa-0007-g15-transform-feedback.patch](patches/mesa-0007-g15-transform-feedback.patch) | Admits Mesa's transform-feedback capture shader on G15. Without it the capture draws were dropped and transform feedback returned stale data. |
-| [patches/mesa-0008-g15-compute-in-gl-contexts.patch](patches/mesa-0008-g15-compute-in-gl-contexts.patch) | Compute shaders in ordinary GL contexts (opt-in with `ASAHI_G15_GL_COMPUTE=1` until mesa-0014 made it the default); each dispatch is its own submission. Also fixes the separate compute mode, which failed at context creation. |
-| [patches/mesa-0009-g15-wider-compute.patch](patches/mesa-0009-g15-wider-compute.patch) | Widens G15 compute: many workgroups, workgroups up to 1024 invocations, several buffers and uniforms, threadgroup memory up to 1 KiB with barriers, atomics. Tested with a tiled 1024x1024 matrix multiply. `ASAHI_G15_COMPUTE_ALLOW=none` returns to the minimal gate. |
-| [patches/mesa-0010-g15-compute-spills.patch](patches/mesa-0010-g15-compute-spills.patch) | Admits compute shaders with register spills and private arrays, only with an explicit `scratch` in `ASAHI_G15_COMPUTE_ALLOW` (not in the defaults, not in `all`). |
-| [patches/mesa-0011-g15-spills-default.patch](patches/mesa-0011-g15-spills-default.patch) | Spills on by default (up to 32 KiB per thread), retested on kernel patch 0009; a compute shader the compiler refuses no longer crashes the dispatch. |
-| [patches/mesa-0012-g15-threadgroup-memory-32k.patch](patches/mesa-0012-g15-threadgroup-memory-32k.patch) | Threadgroup memory up to 32 KiB per workgroup (was 1 KiB); the launch record's size field continues into a third byte. Checked with a cross-invocation pattern test and a deliberately undersized negative control. |
-| [patches/mesa-0013-g15-compiler-loops.patch](patches/mesa-0013-g15-compiler-loops.patch) | Faster compute loops: loop-invariant uniforms and constants are hoisted out of loops, and loop-carried values keep their register (FMA/FADD/FMUL/IADD may reuse a dying source), so the loop end needs no copies. An 8-FMA loop runs about twice as fast; piglit unchanged. Off with `AGX_APPLE9_NO_LICM=1` / `AGX_APPLE9_NO_EARLY_KILL=1`. |
-| [patches/mesa-0014-g15-gl-compute-default.patch](patches/mesa-0014-g15-gl-compute-default.patch) | Compute in GL contexts is on by default (`ASAHI_G15_GL_COMPUTE=0` turns it off). Mesa copies textures and buffers with small compute shaders; without compute each copy printed "Experimental G15 mode rejects shader stage MESA_SHADER_COMPUTE" and fell back to the CPU (glmark2's terrain scene: five times in `glGenerateMipmap`). Advertised GL versions unchanged; 16 piglit copy and mipmap tests give the same results on and off. |
-| [patches/mesa-0015-g15-compute-chains.patch](patches/mesa-0015-g15-compute-chains.patch) | Dependent compute dispatches share one job: `glMemoryBarrier` no longer sends a compute job off on G15 (each dispatch record already ends in a full GPU barrier; `ASAHI_G15_COMPUTE_BARRIER_FLUSH=1` restores it), and a job is split at the kernel's 64 KiB stream limit instead of failing with EINVAL after 1489 dispatches. 2000 dependent dispatches: 2000 jobs at 75 µs each before, now 2 jobs at 8 µs. |
-| [patches/mesa-0016-g15-timer-queries.patch](patches/mesa-0016-g15-timer-queries.patch) | Timer queries on G15 (`GL_EXT_disjoint_timer_query`, `GL_ARB_timer_query`), timed from the submission to the moment the job's fence signals, on `CLOCK_MONOTONIC`; G15 jobs carry no firmware timestamps. Without them KWin timed compositing on the CPU, a few CPU hiccups pushed its estimate to 9-15 ms, and it composited up to a frame before vblank: windows and video reached the panel about one refresh late (31 ms from commit to scanout), so video in Chrome looked behind its audio. Piglit's five timer-query tests pass (were skipped), other tests unchanged. KWin uses it after the next login. |
-| [patches/mesa-0001-g15-browser-emulation.patch](patches/mesa-0001-g15-browser-emulation.patch) | Mesa emulation so browsers render on G15. On by default, qualified with piglit: the draw-parameters table and flat varyings. Opt-in through environment variables: 1- and 2-channel 8-bit textures stored as RGBA8, a minimum render size, and fake robustness and multisampling for Chrome's ANGLE. |
+| Mesa mesa-0002 | On G15, Mesa offers only the buffer layouts it renders to (linear and uncompressed GPU-tiled, not compressed), so KWin can use modifiers on the Apple display driver. Without it, set `touch ~/.config/g15-plasma-no-modifiers`. |
+| Mesa mesa-0003 | Pads narrow GPU-tiled textures to the size the G15 kernel checks; rendering into a texture up to 16 px wide and taller than 128 px (Firefox draws such a 3x766 target) failed with EINVAL and aborted the program. |
+| Mesa mesa-0004 | Lets G15 render into R8, RG8, A8 and RGB10A2 textures (it rendered only RGBA8/BGRA8); they keep RGBA8's tile layout, so only Mesa's format checks change. Replaces `ASAHI_G15_PROMOTE`. |
+| Mesa mesa-0005 | Pads G15 depth and stencil buffers to whole 16 KiB pages and admits targets under one page per side; needs kernel patch 0006. |
+| Mesa mesa-0006 | Admits stencil-only depth/stencil attachments (a bare S8 buffer) on G15. Chrome's accelerated canvas clips with them; without it everything drawn inside `clip()` went missing. |
+| Mesa mesa-0007 | Admits Mesa's transform-feedback capture shader on G15. Without it the capture draws were dropped and transform feedback returned stale data. |
+| Mesa mesa-0008 | Compute shaders in ordinary GL contexts (opt-in with `ASAHI_G15_GL_COMPUTE=1` until mesa-0014 made it the default); each dispatch is its own submission. Also fixes the separate compute mode, which failed at context creation. |
+| Mesa mesa-0009 | Widens G15 compute: many workgroups, workgroups up to 1024 invocations, several buffers and uniforms, threadgroup memory up to 1 KiB with barriers, atomics. Tested with a tiled 1024x1024 matrix multiply. `ASAHI_G15_COMPUTE_ALLOW=none` returns to the minimal gate. |
+| Mesa mesa-0010 | Admits compute shaders with register spills and private arrays, only with an explicit `scratch` in `ASAHI_G15_COMPUTE_ALLOW` (not in the defaults, not in `all`). |
+| Mesa mesa-0011 | Spills on by default (up to 32 KiB per thread), retested on kernel patch 0009; a compute shader the compiler refuses no longer crashes the dispatch. |
+| Mesa mesa-0012 | Threadgroup memory up to 32 KiB per workgroup (was 1 KiB); the launch record's size field continues into a third byte. Checked with a cross-invocation pattern test and a deliberately undersized negative control. |
+| Mesa mesa-0013 | Faster compute loops: loop-invariant uniforms and constants are hoisted out of loops, and loop-carried values keep their register (FMA/FADD/FMUL/IADD may reuse a dying source), so the loop end needs no copies. An 8-FMA loop runs about twice as fast; piglit unchanged. Off with `AGX_APPLE9_NO_LICM=1` / `AGX_APPLE9_NO_EARLY_KILL=1`. |
+| Mesa mesa-0014 | Compute in GL contexts is on by default (`ASAHI_G15_GL_COMPUTE=0` turns it off). Mesa copies textures and buffers with small compute shaders; without compute each copy printed "Experimental G15 mode rejects shader stage MESA_SHADER_COMPUTE" and fell back to the CPU (glmark2's terrain scene: five times in `glGenerateMipmap`). Advertised GL versions unchanged; 16 piglit copy and mipmap tests give the same results on and off. |
+| Mesa mesa-0015 | Dependent compute dispatches share one job: `glMemoryBarrier` no longer sends a compute job off on G15 (each dispatch record already ends in a full GPU barrier; `ASAHI_G15_COMPUTE_BARRIER_FLUSH=1` restores it), and a job is split at the kernel's 64 KiB stream limit instead of failing with EINVAL after 1489 dispatches. 2000 dependent dispatches: 2000 jobs at 75 µs each before, now 2 jobs at 8 µs. |
+| Mesa mesa-0016 | Timer queries on G15 (`GL_EXT_disjoint_timer_query`, `GL_ARB_timer_query`), timed from the submission to the moment the job's fence signals, on `CLOCK_MONOTONIC`; G15 jobs carry no firmware timestamps. Without them KWin timed compositing on the CPU, a few CPU hiccups pushed its estimate to 9-15 ms, and it composited up to a frame before vblank: windows and video reached the panel about one refresh late (31 ms from commit to scanout), so video in Chrome looked behind its audio. Piglit's five timer-query tests pass (were skipped), other tests unchanged. KWin uses it after the next login. |
+| Mesa mesa-0001 | Mesa emulation so browsers render on G15. On by default, qualified with piglit: the draw-parameters table and flat varyings. Opt-in through environment variables: 1- and 2-channel 8-bit textures stored as RGBA8, a minimum render size, and fake robustness and multisampling for Chrome's ANGLE. |
 | [scripts/install-browser-launchers.sh](scripts/install-browser-launchers.sh), [files/g15-browser.in](files/g15-browser.in) | Makes the normal Firefox and Google Chrome (menu entries and commands, normal profiles) start with the right variables and switches; on another kernel they start as usual. |
 | [files/kbd-backlight-auto](files/kbd-backlight-auto), [files/kbd-backlight-auto.service](files/kbd-backlight-auto.service) | Keyboard backlight as on macOS. Linux kept it at brightness 0 (the M3 Air has no keyboard-light keys). The service follows the ambient light sensor (full level at 3 lux or less, off from about 150 lux), turns the light off after 30 s without input and while the screen is off; KDE's keyboard brightness slider sets the full level. Install: `install -m 755 files/kbd-backlight-auto /usr/local/libexec/`, `install -m 644 files/kbd-backlight-auto.service /etc/systemd/system/`, `systemctl enable --now kbd-backlight-auto`. Settings: `/etc/kbd-backlight-auto.conf` (`LUX_FULL`, `LUX_OFF`, `IDLE_S`, `DEFAULT`). |
 | [patches/lsp-plugins-0001-loud-comp-latency.patch](patches/lsp-plugins-0001-loud-comp-latency.patch) | Audio ahead of the picture in Chrome on the speakers. asahi-audio's speaker filter uses LSP's loudness compensation, which after every start reported 7680 samples of latency instead of 1024: the speaker sink claimed 165 ms where the real delay is 26 ms, and Chrome, which subtracts it, showed video about 130 ms behind its audio, each time playback started after the speakers had gone idle (seeking re-synced it). With the patch the sink reports 1264 samples after every start; the sound itself is unchanged. Build: `dnf download --source lsp-plugins`, unpack, `git apply` the patch in `lsp-plugins/`, then in the build container (with `dnf builddep lsp-plugins.spec`) `make config FEATURES=lv2 PREFIX=/usr LIBDIR=/usr/lib64 && make`. Install for WirePlumber only, Fedora's files untouched: make `~/.local/lib/lv2-lsp-fix` with links to every bundle in `/usr/lib64/lv2` except `lsp-plugins.lv2`, and a `lsp-plugins.lv2` there with links to its files except `lsp-plugins-lv2.so`, plus the built `.build/target/lsp-plugin-fw/lsp-plugins-lv2.so`; add `~/.config/systemd/user/wireplumber.service.d/lv2-lsp-fix.conf` with `[Service]` and `Environment=LV2_PATH=/home/<you>/.local/lib/lv2-lsp-fix`; `systemctl --user daemon-reload && systemctl --user restart wireplumber`. Rebuild after a Fedora lsp-plugins update, or delete the drop-in. |
 | [patches/libva-v4l2-request-0001-apple-avd-chrome.patch](patches/libva-v4l2-request-0001-apple-avd-chrome.patch), [scripts/build-libva-v4l2-request.sh](scripts/build-libva-v4l2-request.sh) | Fixes megi's VA-API driver for V4L2 stateless decoders so Chrome decodes video on the M3's AVD: frames Chrome imports before decoding stayed empty (green), AV1 buffers in Chrome's order were dropped, a teardown race crashed ffmpeg. Fedora's packaged version is from 2019 and doesn't work. |
 | [scripts/install-module-fixes.sh](scripts/install-module-fixes.sh) | Puts the rebuilt camera, display and USB4 modules into a G15 kernel you already installed. |
+| [scripts/check-after-upgrade.sh](scripts/check-after-upgrade.sh) | Run after `dnf upgrade`, before rebooting: checks that the G15 Mesa and the VA-API driver still find their Fedora libraries (an LLVM update removes `libLLVM.so.N`), that `boot.bin` still has the J613 m1n1, that the G15 boot entry and modules survived, and whether the patched speaker plugin or the browser entries are stale. Reads only; says what to rebuild. |
+| [scripts/install-upgrade-hook.sh](scripts/install-upgrade-hook.sh) | Makes dnf run the check above after every transaction (dnf5 actions plugin, `libdnf5-plugin-actions`). The hook only reads and never fails a transaction. |
 | [scripts/build-m1n1-display.sh](scripts/build-m1n1-display.sh) | Builds Fedora's own m1n1 plus upstream's display patch and m1n1-0001 (GPU memory regions) in a throwaway container, with Fedora's spec and flags. |
 | [scripts/backup-boot.sh](scripts/backup-boot.sh), [docs/RECOVERY.md](docs/RECOVERY.md) | Backs up the boot loader, including a copy that macOS or Recovery can restore without Linux, and the steps to do that. |
 | [scripts/install-display.sh](scripts/install-display.sh) | The Fedora version of upstream's display installer (which targets Arch's mkinitcpio): the m1n1 and device trees via Fedora's `update-m1n1`, the startup service, and per-entry kernel options. |
@@ -169,36 +176,27 @@ podman run -d --name g15-compiler -v "$HOME/g15:$HOME/g15:z" g15-builder
 podman exec g15-compiler bash -c "PATH=/root/.rustup/toolchains/1.98.1-aarch64-unknown-linux-gnu/bin:\$PATH $HOME/g15/m3_gpu/kernel/build.sh $HOME/g15/kernel"
 ```
 
-### 4. Apply the 16 GB, camera and display fixes and rebuild the modules
+### 4. Switch to the J613 kernel branch and rebuild the modules
 
 Upstream's `build.sh` checks that the source matches what was tested, so the
-patches go in after the first build. Only `g15_dt_overlay.ko`, the camera
-module `apple-isp.ko` and the display module `appledrm.ko` change. The device
-trees are built too; the external display (step 12) needs them.
+J613 changes go in after the first build. They live as one commit per fix on
+branch `g15-j613` of [Vorsokratiker/linux](https://github.com/Vorsokratiker/linux/tree/g15-j613),
+on top of the same upstream base and `g15.patch` that `build.sh` sets up; the
+fetch downloads only those commits. Only some modules change (the GPU
+driver and its overlay, camera, display, Wi-Fi); the device trees are built
+too, and the external display (step 12) needs them.
 
 ```sh
-git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0001-g15-overlay-16gb-uat-regions.patch
-git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0002-isp-j613-camera-firmware-14.7.patch
-git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch
-git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0004-drm-apple-no-10bit-formats-option.patch
-git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0005-brcmfmac-report-port-authorized-4way-offload.patch
-git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0006-drm-asahi-g15-small-depth-stencil-targets.patch
-git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0007-drm-asahi-g15-uat-regions-from-boot-loader.patch
-git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0008-drm-asahi-g15-compute-heaps.patch
-git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0009-drm-asahi-g15-compute-retire-window.patch
-git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0010-drm-asahi-g15-event-control-counts.patch
-git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0011-drm-asahi-g15-free-exited-clients-render-memory.patch
-git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0012-drm-asahi-g15-ut-engagement-off.patch
-git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0013-drm-asahi-g15-fixed-sections-cleared-once.patch
-git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0014-drm-asahi-g15-compute-quiet-logs.patch
-git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0015-drm-asahi-g15-compute-jobs-in-flight.patch
-git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0016-drm-asahi-g15-renders-in-flight.patch
-git -C ~/g15/kernel/linux apply ~/g15/m3-air-fedora-asahi/patches/0017-drm-asahi-get-time-counter-frequency.patch
+git -C ~/g15/kernel/linux fetch https://github.com/Vorsokratiker/linux.git g15-j613
+git -C ~/g15/kernel/linux checkout -B g15-j613 FETCH_HEAD
 podman exec g15-compiler bash -c "PATH=/root/.rustup/toolchains/1.98.1-aarch64-unknown-linux-gnu/bin:\$PATH make -C $HOME/g15/kernel/linux \
     O=$HOME/g15/kernel/build LOCALVERSION= -j\$(nproc) modules dtbs"
 podman exec g15-compiler bash -c "make -C $HOME/g15/kernel/linux O=$HOME/g15/kernel/build \
     LOCALVERSION= INSTALL_MOD_PATH=$HOME/g15/module-stage modules_install"
 ```
+
+Each fix is one commit with its number in the subject (`git -C
+~/g15/kernel/linux log --oneline` lists them, "(0001)" to "(0017)").
 
 To check that the new addresses are in the module (it should print a line
 containing `0103fff7`):
@@ -215,33 +213,24 @@ sudo dnf install patchelf
 ~/g15/m3-air-fedora-asahi/scripts/fix-mesa-runpath.sh ~/g15/mesa
 ```
 
-Then add this repository's Mesa patches and rebuild: mesa-0002 lets KWin
-use buffer modifiers on the Apple display driver (step 12), mesa-0003 lets
-programs render into narrow textures, mesa-0001 lets browsers render on the
-GPU (step 13). `build.sh` must not run again
-afterwards: it re-applies its own patch and stops if the tree has other
-changes, so rebuild with `ninja`:
+Then switch to the J613 Mesa branch and rebuild: branch `g15-j613` of
+[Vorsokratiker/mesa](https://github.com/Vorsokratiker/mesa/tree/g15-j613) is
+the same upstream Mesa with upstream's `g15-render.patch` as one commit and
+then one commit per fix (mesa-0002 lets KWin use buffer modifiers on the
+Apple display driver, step 12; mesa-0003 lets programs render into narrow
+textures; mesa-0001 lets browsers render on the GPU, step 13; and so on).
+`build.sh` must not run again afterwards: it re-applies its own patch and
+stops if the tree has other changes, so rebuild with `ninja`:
 
 ```sh
-git -C ~/g15/mesa-src apply ~/g15/m3-air-fedora-asahi/patches/mesa-0002-g15-offer-renderable-modifiers.patch
-git -C ~/g15/mesa-src apply ~/g15/m3-air-fedora-asahi/patches/mesa-0003-g15-pad-thin-tiled-targets.patch
-git -C ~/g15/mesa-src apply ~/g15/m3-air-fedora-asahi/patches/mesa-0001-g15-browser-emulation.patch
-git -C ~/g15/mesa-src apply ~/g15/m3-air-fedora-asahi/patches/mesa-0004-g15-more-render-target-formats.patch
-git -C ~/g15/mesa-src apply ~/g15/m3-air-fedora-asahi/patches/mesa-0005-g15-small-depth-stencil-targets.patch
-git -C ~/g15/mesa-src apply ~/g15/m3-air-fedora-asahi/patches/mesa-0006-g15-stencil-only-targets.patch
-git -C ~/g15/mesa-src apply ~/g15/m3-air-fedora-asahi/patches/mesa-0007-g15-transform-feedback.patch
-git -C ~/g15/mesa-src apply ~/g15/m3-air-fedora-asahi/patches/mesa-0008-g15-compute-in-gl-contexts.patch
-git -C ~/g15/mesa-src apply ~/g15/m3-air-fedora-asahi/patches/mesa-0009-g15-wider-compute.patch
-git -C ~/g15/mesa-src apply ~/g15/m3-air-fedora-asahi/patches/mesa-0010-g15-compute-spills.patch
-git -C ~/g15/mesa-src apply ~/g15/m3-air-fedora-asahi/patches/mesa-0011-g15-spills-default.patch
-git -C ~/g15/mesa-src apply ~/g15/m3-air-fedora-asahi/patches/mesa-0012-g15-threadgroup-memory-32k.patch
-git -C ~/g15/mesa-src apply ~/g15/m3-air-fedora-asahi/patches/mesa-0013-g15-compiler-loops.patch
-git -C ~/g15/mesa-src apply ~/g15/m3-air-fedora-asahi/patches/mesa-0014-g15-gl-compute-default.patch
-git -C ~/g15/mesa-src apply ~/g15/m3-air-fedora-asahi/patches/mesa-0015-g15-compute-chains.patch
-git -C ~/g15/mesa-src apply ~/g15/m3-air-fedora-asahi/patches/mesa-0016-g15-timer-queries.patch
+git -C ~/g15/mesa-src fetch https://github.com/Vorsokratiker/mesa.git g15-j613
+git -C ~/g15/mesa-src checkout -f -B g15-j613 FETCH_HEAD   # -f: drops build.sh's uncommitted copy of g15-render.patch, which the branch contains
 podman exec g15-compiler ninja -C $HOME/g15/mesa-src/build install
 ~/g15/m3-air-fedora-asahi/scripts/fix-mesa-runpath.sh ~/g15/mesa
 ```
+
+Each fix is one commit with its number in the subject, "(mesa-0001)" to
+"(mesa-0016)".
 
 mesa-0002 and mesa-0003 apply to every program. Of mesa-0001, the
 draw-parameter tables and flat varyings are on by default (qualified with
@@ -505,24 +494,65 @@ what G15 skipped, start the launcher from a terminal with
 
 ## Updating an existing install
 
-If your G15 kernel was installed before the camera, display, USB4 or Wi-Fi fixes,
-add them to the existing build and install only the changed modules:
+### After `dnf upgrade`
+
+Fedora updates leave the G15 kernel alone, and `update-m1n1` keeps the J613
+m1n1, but the G15 Mesa and the VA-API driver link Fedora libraries (LLVM's
+`libLLVM.so.N` disappears with every LLVM major version), and an lsp-plugins
+update makes the patched speaker plugin stale. Before rebooting, run:
 
 ```sh
-cd ~/g15/kernel/linux
-git apply ~/g15/m3-air-fedora-asahi/patches/0002-isp-j613-camera-firmware-14.7.patch
-git apply ~/g15/m3-air-fedora-asahi/patches/0003-drm-apple-dptx-hbr2-max-link-rate-t8122.patch
-git apply ~/g15/m3-air-fedora-asahi/patches/0004-drm-apple-no-10bit-formats-option.patch
-git apply ~/g15/m3-air-fedora-asahi/patches/0005-brcmfmac-report-port-authorized-4way-offload.patch
-git apply ~/g15/m3-air-fedora-asahi/patches/0006-drm-asahi-g15-small-depth-stencil-targets.patch
-scripts/config --file ../build/.config -m USB4 -m USB4_APPLE_SOC -m RESET_APPLE_CIO
+~/g15/m3-air-fedora-asahi/scripts/check-after-upgrade.sh
+```
+
+It only reads, and says for each FAIL what to rebuild. To have dnf run it
+after every transaction instead (dnf5's actions plugin; dnf then ends with
+one line, or with the full report when something broke):
+
+```sh
+sudo ~/g15/m3-air-fedora-asahi/scripts/install-upgrade-hook.sh   # --undo removes it
+```
+
+When you pull a newer version of this repository, run it again so the hook
+uses the new check. Until the G15 Mesa is
+rebuilt, `touch ~/.config/g15-plasma-cpu` keeps the session on the CPU
+renderer (or boot Fedora's kernel). After a Fedora release upgrade, change
+`FROM fedora:NN` in [container/Containerfile](container/Containerfile) and
+rebuild the container before rebuilding Mesa (`podman rm -f g15-compiler`,
+step 2, then in the container `meson setup --reconfigure` and `ninja install`
+in `~/g15/mesa-src/build`, then `scripts/fix-mesa-runpath.sh`).
+
+### New fixes from this repository
+
+Fetch the branches again and rebuild (steps 4 and 5), then install only the
+changed modules:
+
+```sh
+git -C ~/g15/kernel/linux fetch https://github.com/Vorsokratiker/linux.git g15-j613
+git -C ~/g15/kernel/linux checkout -B g15-j613 FETCH_HEAD
+git -C ~/g15/mesa-src fetch https://github.com/Vorsokratiker/mesa.git g15-j613
+git -C ~/g15/mesa-src checkout -B g15-j613 FETCH_HEAD
 podman start g15-compiler
-podman exec g15-compiler bash -c "PATH=/root/.rustup/toolchains/1.98.1-aarch64-unknown-linux-gnu/bin:\$PATH make -C $HOME/g15/kernel/linux \
-    O=$HOME/g15/kernel/build LOCALVERSION= olddefconfig"
 podman exec g15-compiler bash -c "PATH=/root/.rustup/toolchains/1.98.1-aarch64-unknown-linux-gnu/bin:\$PATH make -C $HOME/g15/kernel/linux \
     O=$HOME/g15/kernel/build LOCALVERSION= -j\$(nproc) modules dtbs"
 sudo ~/g15/m3-air-fedora-asahi/scripts/install-module-fixes.sh ~/g15/kernel
+podman exec g15-compiler ninja -C $HOME/g15/mesa-src/build install
+~/g15/m3-air-fedora-asahi/scripts/fix-mesa-runpath.sh ~/g15/mesa
 ```
+
+An install from before the branches (patches applied with `git apply`) has
+the same files as the branch, uncommitted: `checkout -f` replaces them. If
+the kernel predates the USB4 fix, also run `scripts/config --file
+../build/.config -m USB4 -m USB4_APPLE_SOC -m RESET_APPLE_CIO` in
+`~/g15/kernel/linux` and `make ... olddefconfig` before `modules dtbs`.
+
+### Moving to a newer upstream
+
+The branches make this a rebase: fetch the new upstream base, rebuild the
+upstream part as `build.sh` does, then `git rebase --onto NEW_DISPLAY_COMMIT
+OLD_DISPLAY_COMMIT g15-j613` (kernel; the display commit is "J613 external
+display") or `--onto NEW_RENDER_COMMIT` (Mesa, "G15 render support"); git
+shows conflicts in place.
 
 Always build with the rustc 1.98.1 toolchain on `PATH`, as above (the
 container's `$RUST_1981` is not set in every `podman exec` session, so the

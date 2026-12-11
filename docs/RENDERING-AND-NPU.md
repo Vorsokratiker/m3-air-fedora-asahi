@@ -378,7 +378,7 @@ built-in profile (same file, section 4).
   `agx_g15_render_target_supported` refuses compressed targets. Offering
   only the layouts G15 renders should make `KWIN_DRM_USE_MODIFIERS=0`
   unnecessary. **Done 2026-12-01** in this repository's
-  [mesa-0002 patch](../patches/mesa-0002-g15-offer-renderable-modifiers.patch):
+  [mesa-0002](https://github.com/Vorsokratiker/mesa/commits/g15-j613):
   on a trial boot without the variable, KWin on the Apple display driver
   chose linear AR24 scanout buffers (`modifier=0x0` in DRM debugfs), Mesa
   refused no targets, and the GPU reported `crashed=0`; the variable is no
@@ -387,7 +387,7 @@ built-in profile (same file, section 4).
 - **Flat varyings and draw-parameter tables.** The M4 path has both. At
   `232d2d8` upstream's G15 path refuses shaders with flat varyings and admits
   no sysval tables; this repository's
-  [mesa-0001 patch](../patches/mesa-0001-g15-browser-emulation.patch) adds
+  [mesa-0001](https://github.com/Vorsokratiker/mesa/commits/g15-j613) adds
   both as opt-ins (`ASAHI_G15_ALLOW_SYSVAL_TABLES`, `flat` in
   `ASAHI_G15_ALLOW`). **Done 2026-12-01: both on by default.** Piglit
   on a 16 GB J613 (glsl-1.10, glsl-1.20, GLES 3.0, base vertex,

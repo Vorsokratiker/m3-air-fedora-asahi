@@ -23,7 +23,7 @@
 #     framebuffer as before (the G15 device trees enable the display
 #     controller, which Fedora's kernel was never tested with).
 #     appledrm.no_10bit_formats=1 (patch 0004) is no longer added, and is
-#     removed from earlier installs: with patches/mesa-0004 the G15 Mesa
+#     removed from earlier installs: with mesa-0004 the G15 Mesa
 #     renders into the 10-bit (AR30) buffers KWin picks.
 set -euo pipefail
 G15=7.2.2-display-driver-g15

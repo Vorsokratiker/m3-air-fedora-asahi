@@ -5,7 +5,7 @@
 #   scripts/install-browser-launchers.sh --undo
 #
 # MESA_PREFIX: a G15 Mesa install built with
-# patches/mesa-0001-g15-browser-emulation.patch (e.g. ~/g15/mesa).
+# mesa-0001 (e.g. ~/g15/mesa).
 # VA_DRIVER_DIR (optional): folder with v4l2_request_drv_video.so from
 # scripts/build-libva-v4l2-request.sh; Chrome then decodes video on the AVD.
 # No root needed. Installs files/g15-browser.in as ~/.local/bin/firefox and
