@@ -566,8 +566,11 @@ step). Limits that remain:
   0009); larger private arrays are refused and the dispatch is skipped.
 - Textures and images in compute, indirect dispatch and the
   descriptor-table ABI are still refused.
-- GL compute stays opt-in (`ASAHI_G15_GL_COMPUTE=1`, and ES 3.1 contexts
-  need `MESA_GLES_VERSION_OVERRIDE=3.1`).
+- GL compute is on by default since mesa-0014 (2026-12-11;
+  `ASAHI_G15_GL_COMPUTE=0` turns it off). Mesa's own texture and buffer
+  copies are compute shaders; while compute was opt-in, each copy fell back
+  to the CPU with an "Experimental G15 mode rejects shader stage" message.
+  ES 3.1 contexts still need `MESA_GLES_VERSION_OVERRIDE=3.1`.
 
 **Fixed 2026-12-02 (kernel patch 0009): compute hung after 25 to 216
 jobs.** Back-to-back compute submissions, even without any render, hung
@@ -835,7 +838,7 @@ day to day. Sizes are rough judgements, not time estimates.
 | 5 | Small (**done**, patch 0006, mesa-0005) and stencil-only (**done**, mesa-0006) depth/stencil targets | kernel, Mesa | skipped draws into small or stencil-only targets (plasmashell's 417x60 OSD, section 3; Chrome's canvas clips) | tests or a macOS capture | M |
 | 6 | GPU memory regions from Apple's device tree (**done**, m1n1-0001, patch 0007); power tables **blocked** on the T8122 fuse addresses and constants (section 6) | m1n1, device tree, overlay | patch 0001's addresses (kept as fallback) | tests; for the power tables, static analysis of macOS's AGX kext | M |
 | 7 | Tile-buffer state from the command: RGBA16F, several targets | kernel, Mesa | Chrome's colour-profile switch | macOS capture | M |
-| 8 | Compute in GL contexts (**done**, patch 0008, mesa-0008, opt-in), the M4 compute ABI, spill memory, compute registers | Mesa, kernel | no GPU compute, glmark2's terrain scene refused | tests, port | L |
+| 8 | Compute in GL contexts (**done**, patch 0008, mesa-0008, on by default since mesa-0014), the M4 compute ABI, spill memory, compute registers | Mesa, kernel | no GPU compute, glmark2's terrain scene refused | tests, port | L |
 | 9 | Recovery from hangs the firmware does not report | kernel | the reboot after a hang | macOS capture | L |
 | 10 | OpenCL (rusticl) | Mesa | no OpenCL | tests | M |
 | 11 | Vulkan (Honeykrisp on Apple9) | Mesa | no Vulkan, so no llama.cpp on the GPU | port | L |
