@@ -280,6 +280,30 @@ faster than 2, so the default is 2. `asahi.g15_render_inflight=1` restores
 one render at a time; debugfs `asahi/g15_render_inflight` changes it at run
 time.
 
+**Dependent compute dispatches in one job (mesa-0015, 2026-12-11).** Mesa
+already wrote compute dispatches into one CDM stream per job, each record
+ending in the full CDM barrier (0x600fffff), and the kernel passes the
+stream through. But `glMemoryBarrier` sent the job off, so a correct program
+with a barrier between dependent dispatches paid a whole job (75-115 µs)
+per dispatch, and no job had ever carried more than one dispatch. A boot
+test with the desktop on the CPU (`compute-test` mode `chain N G B`,
+v = v * 3 + 1 per dispatch, exact results checked) showed that the firmware
+runs up to 1489 dependent dispatches in one job, about 6.5 µs each. 1489 is
+where the stream reaches the kernel's 64 KiB limit (`G15_ORDINARY_MAX_CDM`):
+the 1490th dispatch got EINVAL and Mesa aborted. mesa-0015 keeps compute
+batches open across `glMemoryBarrier` on G15 (renders and the CPU still wait
+for them through the writer tracking; `ASAHI_G15_COMPUTE_BARRIER_FLUSH=1`
+restores the flush) and starts a new job when the stream reaches 64 KiB:
+
+| 2000 dependent dispatches, barrier between | jobs | per dispatch |
+|---|---|---|
+| before | 2000 | 75 µs |
+| mesa-0015 | 2 | 8 µs |
+
+glmark2 does not change: its terrain scene spends its frame on per-level
+mipmap renders, and a compute mipmap path would also need textures in G15
+compute, which are still refused.
+
 The earlier, superseded analysis: lowering `g15_reseed_min_age_us` was no
 fix while the count was wrong: retirement was seen to take up to 187 µs,
 and a hang needs a reboot. The research ideas were:
@@ -845,7 +869,7 @@ day to day. Sizes are rough judgements, not time estimates.
 | 12 | MSAA | kernel, Mesa | `ASAHI_G15_FAKE_MSAA` | macOS capture | L |
 | 13 | Timestamps | kernel, Mesa | no timer queries | macOS capture | M |
 | 14 | Robust buffer access and reset status | Mesa, kernel | `ASAHI_G15_FAKE_ROBUSTNESS` | new work, after row 9 | M |
-| 15 | ~~Wait for the firmware instead of 300 µs~~ (**done**, patch 0010: event-control counts, no wait); ~~the per-render fixed-section clear~~ (**done**, patch 0013, glmark2 +63 %); ~~more than one compute job in flight~~ (**done**, patch 0015, small compute job 2.5x faster); ~~more than one render in flight~~ (**done**, patch 0016, glmark2 about 2x); the firmware's ~160 µs pickup and ~70 µs completion remain | kernel | idle GPU time between renders | research, macOS capture | M-L |
+| 15 | ~~Wait for the firmware instead of 300 µs~~ (**done**, patch 0010: event-control counts, no wait); ~~the per-render fixed-section clear~~ (**done**, patch 0013, glmark2 +63 %); ~~more than one compute job in flight~~ (**done**, patch 0015, small compute job 2.5x faster); ~~more than one render in flight~~ (**done**, patch 0016, glmark2 about 2x); ~~dependent compute dispatches one job each~~ (**done**, mesa-0015, 9x); the firmware's ~160 µs pickup and ~70 µs completion remain | kernel | idle GPU time between renders | research, macOS capture | M-L |
 | 16 | GPU suspend | kernel | power drawn in system sleep | macOS capture | L |
 | 17 | GPU clock: the firmware stays at its lowest perf state (338 MHz) under load (section 5) | kernel | none; compute and rendering run 3 to 4 times slower | macOS powermetrics, static analysis of the AGX kext, or a trace | M |
 | 18 | Compiler loop code: ~~loop-invariant loads, copies at loop boundaries~~ (**done**, mesa-0013); loop control and memory access remain (section 5) | Mesa | unrolled shaders | tests on the laptop | M |

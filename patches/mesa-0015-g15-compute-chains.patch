@@ -1,0 +1,100 @@
+From: Vorsokratiker <47345848+Vorsokratiker@users.noreply.github.com>
+Subject: [PATCH] asahi/g15: dependent compute dispatches in one job
+
+Applies on top of m3_gpu's mesa/g15-render.patch and mesa-0001 to mesa-0014.
+
+Mesa already writes Apple9 compute dispatches into one CDM stream per
+batch, each record ending in the full CDM barrier (0x600fffff), and the
+kernel passes the stream to the firmware. Two things kept every dispatch
+in a job of its own, or broke long streams:
+
+1. glMemoryBarrier flushed the compute batch (the Apple9 path marks every
+   write incoherent), so a correct GL program with a barrier between
+   dependent dispatches paid one job, about 75-115 us, per dispatch. On
+   G15 the barrier now leaves compute-only batches open: the record's own
+   barrier already orders dependent dispatches, and renders and the CPU
+   still wait for the batch through the writer tracking.
+   ASAHI_G15_COMPUTE_BARRIER_FLUSH=1 restores the flush.
+
+2. The kernel takes a compute stream of at most 64 KiB, terminator
+   included (G15_ORDINARY_MAX_CDM): 1489 dispatches. The encoder is
+   512 KiB, so the 1490th dispatch without a flush got EINVAL and Mesa
+   aborted. The stream now starts a new job at 64 KiB.
+
+Tested on kernel 0016 (compute-test chain mode, v = v * 3 + 1 per
+dispatch, exact results): 2000 dependent dispatches with barriers took
+2000 jobs and 75 us each, now 2 jobs and 8 us each; 5000 x 1024 groups
+4 jobs; 1490 dispatches without barrier 2 jobs (was EINVAL). stream, mix,
+matmul, reduce, atomic, io pass; piglit copy and mipmap tests and glmark2
+unchanged; 0 GPU errors.
+
+diff --git a/src/gallium/drivers/asahi/agx_state.h b/src/gallium/drivers/asahi/agx_state.h
+--- a/src/gallium/drivers/asahi/agx_state.h
++++ b/src/gallium/drivers/asahi/agx_state.h
+@@ -1269,6 +1269,21 @@
+    return batch->key.width == AGX_COMPUTE_BATCH_WIDTH;
+ }
+ 
++/* G15: the kernel takes a compute stream of at most 64 KiB, terminator
++ * included (G15_ORDINARY_MAX_CDM), about 1489 dispatches; the encoder is
++ * 512 KiB. A longer stream was refused with EINVAL and Mesa aborted. */
++#define AGX_G15_MAX_CDM_STREAM 0x10000
++
++static inline uint8_t *
++agx_g15_cdm_limit(const struct agx_device *dev, struct agx_batch *batch)
++{
++   if (!dev->g15_graphics && !dev->g15_compute)
++      return batch->cdm.end;
++   uint8_t *g15_end =
++      (uint8_t *)agx_bo_map(batch->cdm.bo) + AGX_G15_MAX_CDM_STREAM;
++   return MIN2(batch->cdm.end, g15_end);
++}
++
+ struct agx_batch *agx_get_batch(struct agx_context *ctx);
+ struct agx_batch *agx_get_compute_batch(struct agx_context *ctx);
+ void agx_batch_reset(struct agx_context *ctx, struct agx_batch *batch);
+diff --git a/src/gallium/drivers/asahi/agx_state.c b/src/gallium/drivers/asahi/agx_state.c
+--- a/src/gallium/drivers/asahi/agx_state.c
++++ b/src/gallium/drivers/asahi/agx_state.c
+@@ -7769,7 +7769,8 @@
+ 
+    struct agx_batch *batch = agx_get_compute_batch(ctx);
+    if (cs->apple9_tiny &&
+-       batch->cdm.current + AGX_APPLE9_COMPUTE_CDM_RECORD_SIZE + 4 > batch->cdm.end) {
++       batch->cdm.current + AGX_APPLE9_COMPUTE_CDM_RECORD_SIZE + 4 >
++          agx_g15_cdm_limit(dev, batch)) {
+       agx_flush_batch_for_reason(ctx, batch, "Apple9 compute stream full");
+       batch = agx_get_compute_batch(ctx);
+    }
+diff --git a/src/gallium/drivers/asahi/agx_batch.c b/src/gallium/drivers/asahi/agx_batch.c
+--- a/src/gallium/drivers/asahi/agx_batch.c
++++ b/src/gallium/drivers/asahi/agx_batch.c
+@@ -1240,11 +1240,28 @@
+ agx_memory_barrier(struct pipe_context *pctx, unsigned flags)
+ {
+    struct agx_context *ctx = agx_context(pctx);
++   struct agx_device *dev = agx_device(pctx->screen);
++
++   /* G15: every dispatch record of a compute stream ends in the full CDM
++    * barrier (0x600fffff), so dependent dispatches of one compute batch are
++    * already ordered and see each other's writes. Readers outside the batch
++    * (renders, the CPU) still wait for it through the writer tracking. Keep
++    * the batch open: one job instead of one per dispatch.
++    * ASAHI_G15_COMPUTE_BARRIER_FLUSH=1 restores the flush. */
++   static int g15_keep = -1;
++   if (g15_keep < 0) {
++      const char *e = getenv("ASAHI_G15_COMPUTE_BARRIER_FLUSH");
++      g15_keep = !(e && !strcmp(e, "1"));
++   }
++   bool g15 = (dev->g15_graphics || dev->g15_compute) && g15_keep;
+ 
+    unsigned i;
+    foreach_active(ctx, i) {
+       struct agx_batch *batch = &ctx->batches.slots[i];
+ 
++      if (g15 && agx_batch_is_compute(batch))
++         continue;
++
+       if (batch->incoherent_writes)
+          agx_flush_batch_for_reason(ctx, batch, "Memory barrier");
+    }
