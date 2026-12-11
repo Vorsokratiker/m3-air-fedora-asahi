@@ -6,6 +6,8 @@
 > kernel as the default boot entry (the scripts never change it), and don't
 > use this on a machine you can't afford to reinstall.
 
+An independent hobby project, not affiliated with or endorsed by Apple Inc.
+
 This repository adds what it takes to run the
 [vartia-ai/m3_gpu](https://github.com/vartia-ai/m3_gpu) G15 GPU driver on a
 **16 GB** MacBook Air 13" M3 (J613) under **Fedora Asahi Remix** with the
@@ -630,9 +632,16 @@ The G15 kernel driver, the Mesa patch, `files/g15-load` and
 (`m1n1.patch`, `start`, `check-reservations.py`, `j613-display.service`) from
 your m3_gpu checkout. The camera patch is based on work in
 [omacom/linux-aurora](https://github.com/omacom/linux-aurora) (#134, #199,
-#203) and, like the kernel file it changes, is GPL-2.0. Patches 0003 and
-0004 are GPL-2.0 OR MIT, like `dptxep.c` and `apple_drv.c`; the Mesa patch is
-MIT, like Mesa. The libva-v4l2_request patch is GPL-3.0-or-later, like that
+#203) and, like the kernel file it changes, is GPL-2.0. Kernel fixes 0003
+and 0004 are GPL-2.0 OR MIT, like `dptxep.c` and `apple_drv.c`; the Mesa fixes
+are MIT, like Mesa. The libva-v4l2_request patch is GPL-3.0-or-later, like that
 driver. The lsp-plugins patch is LGPL-3.0-or-later, like
 lsp-plugins. Everything else here is MIT licensed, see
 [LICENSE](LICENSE).
+
+This project is not affiliated with, authorized or endorsed by Apple Inc.
+Apple, Mac, MacBook Air, macOS and Apple Silicon are trademarks of Apple
+Inc., registered in the U.S. and other countries; they are used here only to
+name the hardware this software runs on. This repository contains no Apple
+software or firmware: the firmware the drivers use is loaded from your own
+macOS installation.
