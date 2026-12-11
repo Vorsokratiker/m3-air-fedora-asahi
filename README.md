@@ -75,6 +75,7 @@ fetch them. The other changes are files in this repository.
 | Mesa mesa-0022 | Compute shaders issue threadgroup loads well before their results are used, so the load latency is hidden behind arithmetic. The compiler now keeps that schedule when it costs some registers, and picks between candidate programs by estimated cycles (instructions + stalls + 4 per register). Tiled matrix multiply 689 → 802 GFLOPS (N=2048), conflict-free layout 515 → 542; other kernels unchanged; all tests exact. `ASAHI_G15_SCHED_PRESSURE=0` turns it off. Also adds Apple's wait instruction, opt-in (`ASAHI_G15_WAIT_OP=1/2`): correct, but no faster than the copies it replaces. |
 | Mesa mesa-0023 | Threadgroup loads write their result to registers r64-r95 too (same 7-bit field as device loads); before, each result landed in r0-r63 and was copied. Matrix multiply with 8x8 outputs per thread 888 → 925 GFLOPS (N=2048), 57 fewer instructions per K step; other kernels unchanged; all tests exact. Measured on the way: a compute thread cannot use registers above r95 (r96+ times out in firmware). |
 | Mesa mesa-0024 | Shared-memory and buffer addresses use word indices directly: a threadgroup address like `row*512 + col*4` becomes `(row*128 + col) << 2`, and threadgroup stores index like loads; buffer loads drop a 32-bit wrap mask that only matters out of bounds. Matrix multiply 8x8 per thread 926 → 964 GFLOPS (N=2048), 64x64 tiles 814 → 833, smaller tiles +9 to +32 %; one layout variant 930 → 912; all tests exact. `ASAHI_G15_SHARED_WORDS=0` and `ASAHI_G15_DEVICE_INDEX=0` turn the parts off. |
+| Mesa mesa-0028 | Address strength reduction: in unrolled loops each memory address becomes a shared base plus a constant times a value, and loads with the same base step from the previous one (one add each instead of about 12 instructions of shifts, masks and multiplies). Matrix multiply 991 → 1027 GFLOPS, 1030 with 8 contiguous outputs per thread (2048 x 2048), faster than the hand-simplified shader (1002); other tiled variants +1.5 to +3.5 %. `ASAHI_G15_ADDRESS_SR=0` turns it off. |
 | Mesa mesa-0027 | Accumulators stay in their registers through a loop: one shared zero no longer ties all 64 together, and each multiply-add result takes the register of the accumulator it consumes. The loop end of the fastest matrix multiply shrinks from 25 instructions to 4, and threadgroup loads now use their full 13-bit offset field (found with a load probe like the store one). Matrix multiply 963 → 991 GFLOPS; with hand-simplified tile-fill addressing 1002 GFLOPS (2048 x 2048). `ASAHI_G15_PHI_WEB=0`, `ASAHI_G15_ACC_CHAIN=0`, `ASAHI_G15_LOAD_OFFSET_MAX=1023` turn the parts off. |
 | Mesa mesa-0026 | Fewer copies in loops at the 96-register limit: constants are set in each block that uses them instead of staying live through the loop, and a value moved aside to free registers stays where its uses can read it (a threadgroup-load index went above r63 and was copied back on every step). Matrix multiply variants +1 to +23 % (2048 x 2048, 8x8 per thread with a wider tile: 915 → 966 GFLOPS); the fastest variant (968) loses 0.5 %. `ASAHI_G15_BLOCK_CONST=0`, `ASAHI_G15_EVICT_RANGE=0` turn them off. |
 | Mesa mesa-0025 | Threadgroup stores carry a constant word offset: a 13-bit field at bit 77, two bits below the loads' field (found with a probe that reports where each store lands; 0-8191 words, all of 32 KiB). Constant parts of store addresses go there instead of an add. Matrix multiply 965 → 968 GFLOPS (N=2048), other variants +0.3 to +1.7 %; all tests exact. `ASAHI_G15_STORE_OFFSET=0` turns it off. |
@@ -106,9 +107,9 @@ First tested 2026-11-29, last updated 2026-12-11, on a MacBook Air M3 13",
   the GPU reaches its top clock state under load (0012), though at about
   0.74x of its nominal clock.
 - **GPU compute** works in ordinary GL contexts and is on by default
-  (mesa-0008 to mesa-0027); a 2048 x 2048 matrix multiply takes about
-  20 ms (862 GFLOPS), or 17.3 ms (991 GFLOPS) with 8x8 outputs per
-  thread, 1 TFLOPS with hand-simplified addressing. No OpenCL or Vulkan yet.
+  (mesa-0008 to mesa-0028); a 2048 x 2048 matrix multiply takes about
+  19.6 ms (876 GFLOPS), or 16.7 ms (1030 GFLOPS) with 8x8 outputs per
+  thread. No OpenCL or Vulkan yet.
 - **Camera:** works in Kamoso with the camera patch. The kernel log says
   `using temporal filter 0 on J613/J615 firmware 14.7`.
 - **Video decoding:** the hardware decoder works once the `avd-fw` package is
@@ -258,7 +259,7 @@ podman exec g15-compiler ninja -C $HOME/g15/mesa-src/build install
 ```
 
 Each fix is one commit with its number in the subject, "(mesa-0001)" to
-"(mesa-0027)".
+"(mesa-0028)".
 
 mesa-0002 and mesa-0003 apply to every program. Of mesa-0001, the
 draw-parameter tables and flat varyings are on by default (qualified with
