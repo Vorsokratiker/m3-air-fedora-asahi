@@ -16,7 +16,7 @@ case "$(uname -r)" in *-display-driver-g15) ;; *) exit 0 ;; esac
 G15_MESA=@G15_MESA@
 
 cpu() {
-    echo MESA_LOADER_DRIVER_OVERRIDE=kms_swrast
+    echo GBM_ALWAYS_SOFTWARE=1
     echo LIBGL_ALWAYS_SOFTWARE=1
     echo KWIN_FORCE_SW_CURSOR=1
     exit 0
