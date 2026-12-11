@@ -248,7 +248,7 @@ podman exec g15-compiler ninja -C $HOME/g15/mesa-src/build install
 ```
 
 Each fix is one commit with its number in the subject, "(mesa-0001)" to
-"(mesa-0016)".
+"(mesa-0018)".
 
 mesa-0002 and mesa-0003 apply to every program. Of mesa-0001, the
 draw-parameter tables and flat varyings are on by default (qualified with
