@@ -45,7 +45,8 @@ unless they name Gravity Mesa or m1n1; function and parameter names are in
   driver now sets each event-control state's count as macOS does, and
   since patch 0013 a render no longer clears 7 MiB inside the job slot.
   Since patch 0015 compute jobs of one client run up to 3 at a time
-  (a small compute job ~200 → ~80 µs); renders still run one at a time
+  (a small compute job ~200 → ~80 µs), and since patch 0016 renders of one
+  queue up to 2 (glmark2 about 2x)
   ([section 1](#1-one-job-at-a-time-and-the-wait-after-each-render)).
 - **The ANE cannot take over rendering.** Once the G15 driver has compute,
   the GPU joins the ANE as an accelerator for machine learning; until then
@@ -237,6 +238,47 @@ desktop with 0015 loaded at boot: `stream` 72-77 µs (20,000 jobs 74 µs),
 `mix 500` 0.24-0.40 s, `alu2` 84.6 ms, glmark2-es2-gbm 1121-1319 at limit 3
 and at limit 1 alike, 0 errors. Renders still
 run one at a time: they need per-render copies of the queue state above.
+
+**Renders in flight (patch 0016, 2026-12-11).** Pi runs O and P showed how
+macOS overlaps renders: on one TA/3D queue pair it kicks the next pass's TA
+while the previous 3D still runs, with a new event-control state, PM record,
+SKU stream and UMA epoch per pass and the timing records rotating over 3-4.
+0016 lets a render join the renders of its own queue that are in flight, up
+to `g15_render_inflight` (default 2). Only Mesa renders with their own target
+and the VM's persistent fixed sections join, never relinked or serial ones,
+and nothing joins while a job of another client or kind waits. What was
+per queue became per pass: the user status counts its holders, 5 timing
+records rotate, each render pipe has 4 SKU slots (1 made every joined render
+fail with ENOSPC), and the UMA coherency epoch is not rolled back while jobs
+overlap (a rollback under a newer pass preceded every one of 4 firmware
+timeouts). A joined render collects its own VM's garbage but leaves the
+release of exited clients' memory to a render that runs alone.
+
+The first working version killed the firmware whenever a program exited
+after overlapped renders: the next program's first render faulted (MMU unit
+0xd9, write) inside the exited client's render UMA page list. Logging the
+UMA descriptor table showed the address 96 entries behind that pool's
+return cursor at its teardown. After overlapped renders the GPU writes a
+pool's last returned pages back into the page list only when the next pool
+runs, about 85 ms later, and Linux had freed the list at teardown (its
+descriptor was cleared correctly). Programs that dropped to one render at a
+time for their last 2 s exited cleanly, 4 of 4. A retired render UMA pool
+now goes to the dead-client reap and is freed `g15_reap_min_age_ms`
+(1.1 s) later; macOS also frees a dead client's memory 1-3 s late.
+
+| Desktop on the CPU, one boot | limit 1 | limit 2 | limit 3 |
+|---|---|---|---|
+| glmark2-es2-gbm score | ~1150 | 2508 | 2572 |
+| build scene | 2096 FPS | 3734-4997 | 4080-4881 |
+| `rstream 2000 8` (render pass) | 230-350 µs | 168 µs | |
+
+That boot ran 25 program exits with overlapped renders, 735,000 jobs and
+718,000 joined renders with 0 errors and no firmware timeout. With 0016
+loaded at boot on the GPU desktop (KWin joins renders too): glmark2-es2-gbm
+2184 beside the desktop (0015: 1121-1319), 0 errors. Limit 3 is barely
+faster than 2, so the default is 2. `asahi.g15_render_inflight=1` restores
+one render at a time; debugfs `asahi/g15_render_inflight` changes it at run
+time.
 
 The earlier, superseded analysis: lowering `g15_reseed_min_age_us` was no
 fix while the count was wrong: retirement was seen to take up to 187 µs,
@@ -800,7 +842,7 @@ day to day. Sizes are rough judgements, not time estimates.
 | 12 | MSAA | kernel, Mesa | `ASAHI_G15_FAKE_MSAA` | macOS capture | L |
 | 13 | Timestamps | kernel, Mesa | no timer queries | macOS capture | M |
 | 14 | Robust buffer access and reset status | Mesa, kernel | `ASAHI_G15_FAKE_ROBUSTNESS` | new work, after row 9 | M |
-| 15 | ~~Wait for the firmware instead of 300 µs~~ (**done**, patch 0010: event-control counts, no wait); ~~the per-render fixed-section clear~~ (**done**, patch 0013, glmark2 +63 %); ~~more than one compute job in flight~~ (**done**, patch 0015, small compute job 2.5x faster); more than one render in flight (needs per-render queue state, section 1) | kernel | idle GPU time between renders | research, macOS capture | M-L |
+| 15 | ~~Wait for the firmware instead of 300 µs~~ (**done**, patch 0010: event-control counts, no wait); ~~the per-render fixed-section clear~~ (**done**, patch 0013, glmark2 +63 %); ~~more than one compute job in flight~~ (**done**, patch 0015, small compute job 2.5x faster); ~~more than one render in flight~~ (**done**, patch 0016, glmark2 about 2x); the firmware's ~160 µs pickup and ~70 µs completion remain | kernel | idle GPU time between renders | research, macOS capture | M-L |
 | 16 | GPU suspend | kernel | power drawn in system sleep | macOS capture | L |
 | 17 | GPU clock: the firmware stays at its lowest perf state (338 MHz) under load (section 5) | kernel | none; compute and rendering run 3 to 4 times slower | macOS powermetrics, static analysis of the AGX kext, or a trace | M |
 | 18 | Compiler loop code: ~~loop-invariant loads, copies at loop boundaries~~ (**done**, mesa-0013); loop control and memory access remain (section 5) | Mesa | unrolled shaders | tests on the laptop | M |
