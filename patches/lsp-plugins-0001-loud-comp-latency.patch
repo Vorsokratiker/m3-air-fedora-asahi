@@ -1,0 +1,33 @@
+From: Vorsokratiker <47345848+Vorsokratiker@users.noreply.github.com>
+Subject: [PATCH] loud_comp: report the latency of the FFT size in use
+
+Applies to lsp-plugins 1.2.37 (Fedora's lsp-plugins-src-1.2.37.tar.gz).
+
+update_settings() read sProc.latency() (1 << rank) before calling
+sProc.set_rank(rank), so it reported a stale latency: after every
+activation loud_comp_mono with fft=2 (1024) reported 7680 samples instead
+of 1024 until some setting changed. asahi-audio's j613 speaker graph uses it, so
+PipeWire's filter graph reported 7920 samples (165 ms) where the real
+delay is 1264, every time playback started after the speakers had gone
+idle. Chrome subtracts the reported latency and showed video about 130 ms
+behind its audio. Measured with the patch: 1264 reported after every
+re-activation, sound delayed as before (tweeters 1027, woofers 1504
+samples, same levels).
+
+--- a/modules/lsp-plugins-loud-comp/src/main/plug/loud_comp.cpp
++++ b/modules/lsp-plugins-loud-comp/src/main/plug/loud_comp.cpp
+@@ -507,10 +507,13 @@
+             for (size_t i=0; i<nChannels; ++i)
+             {
+                 channel_t * const c     = vChannels[i];
++                // Set the rank first: sProc.latency() is 1 << rank, so reading it before
++                // set_rank() reported a stale latency (7680 instead of 1024 samples for
++                // fft=2 after every activation).
++                c->sProc.set_rank(rank);
+                 const size_t latency    = (nMode == meta::loud_comp_metadata::MODE_FFT) ? c->sProc.latency() : c->sEqualizer.get_latency();
+ 
+                 c->sBypass.set_bypass(bypass);
+-                c->sProc.set_rank(rank);
+ 
+                 c->sDelay.set_delay(latency);
+                 if (rst_clip)
