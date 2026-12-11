@@ -74,6 +74,7 @@ fetch them. The other changes are files in this repository.
 | Mesa mesa-0021 | Compute loops that read threadgroup memory and have a known trip count are unrolled (within a size budget), so their addresses become constant load offsets and the loop control goes. Tiled matrix multiply 534 → 680 GFLOPS (N=2048), conflict-free layout 376 → 516; all tests exact. `ASAHI_G15_UNROLL_SHARED=0` turns it off. |
 | Mesa mesa-0022 | Compute shaders issue threadgroup loads well before their results are used, so the load latency is hidden behind arithmetic. The compiler now keeps that schedule when it costs some registers, and picks between candidate programs by estimated cycles (instructions + stalls + 4 per register). Tiled matrix multiply 689 → 802 GFLOPS (N=2048), conflict-free layout 515 → 542; other kernels unchanged; all tests exact. `ASAHI_G15_SCHED_PRESSURE=0` turns it off. Also adds Apple's wait instruction, opt-in (`ASAHI_G15_WAIT_OP=1/2`): correct, but no faster than the copies it replaces. |
 | Mesa mesa-0023 | Threadgroup loads write their result to registers r64-r95 too (same 7-bit field as device loads); before, each result landed in r0-r63 and was copied. Matrix multiply with 8x8 outputs per thread 888 → 925 GFLOPS (N=2048), 57 fewer instructions per K step; other kernels unchanged; all tests exact. Measured on the way: a compute thread cannot use registers above r95 (r96+ times out in firmware). |
+| Mesa mesa-0024 | Shared-memory and buffer addresses use word indices directly: a threadgroup address like `row*512 + col*4` becomes `(row*128 + col) << 2`, and threadgroup stores index like loads; buffer loads drop a 32-bit wrap mask that only matters out of bounds. Matrix multiply 8x8 per thread 926 → 964 GFLOPS (N=2048), 64x64 tiles 814 → 833, smaller tiles +9 to +32 %; one layout variant 930 → 912; all tests exact. `ASAHI_G15_SHARED_WORDS=0` and `ASAHI_G15_DEVICE_INDEX=0` turn the parts off. |
 | Mesa mesa-0001 | Mesa emulation so browsers render on G15. On by default, qualified with piglit: the draw-parameters table and flat varyings. Opt-in through environment variables: 1- and 2-channel 8-bit textures stored as RGBA8, a minimum render size, and fake robustness and multisampling for Chrome's ANGLE. |
 | [scripts/install-browser-launchers.sh](scripts/install-browser-launchers.sh), [files/g15-browser.in](files/g15-browser.in) | Makes the normal Firefox and Google Chrome (menu entries and commands, normal profiles) start with the right variables and switches; on another kernel they start as usual. |
 | [files/kbd-backlight-auto](files/kbd-backlight-auto), [files/kbd-backlight-auto.service](files/kbd-backlight-auto.service) | Keyboard backlight as on macOS. Linux kept it at brightness 0 (the M3 Air has no keyboard-light keys). The service follows the ambient light sensor (full level at 3 lux or less, off from about 150 lux), turns the light off after 30 s without input and while the screen is off; KDE's keyboard brightness slider sets the full level. Install: `install -m 755 files/kbd-backlight-auto /usr/local/libexec/`, `install -m 644 files/kbd-backlight-auto.service /etc/systemd/system/`, `systemctl enable --now kbd-backlight-auto`. Settings: `/etc/kbd-backlight-auto.conf` (`LUX_FULL`, `LUX_OFF`, `IDLE_S`, `DEFAULT`). |
@@ -102,8 +103,8 @@ First tested 2026-11-29, last updated 2026-12-11, on a MacBook Air M3 13",
   the GPU reaches its top clock state under load (0012), though at about
   0.74x of its nominal clock.
 - **GPU compute** works in ordinary GL contexts and is on by default
-  (mesa-0008 to mesa-0023); a 2048 x 2048 matrix multiply takes about
-  21 ms (810 GFLOPS), or 18.6 ms (925 GFLOPS) with 8x8 outputs per
+  (mesa-0008 to mesa-0024); a 2048 x 2048 matrix multiply takes about
+  21 ms (830 GFLOPS), or 17.8 ms (964 GFLOPS) with 8x8 outputs per
   thread. No OpenCL or Vulkan yet.
 - **Camera:** works in Kamoso with the camera patch. The kernel log says
   `using temporal filter 0 on J613/J615 firmware 14.7`.
@@ -254,7 +255,7 @@ podman exec g15-compiler ninja -C $HOME/g15/mesa-src/build install
 ```
 
 Each fix is one commit with its number in the subject, "(mesa-0001)" to
-"(mesa-0023)".
+"(mesa-0024)".
 
 mesa-0002 and mesa-0003 apply to every program. Of mesa-0001, the
 draw-parameter tables and flat varyings are on by default (qualified with
