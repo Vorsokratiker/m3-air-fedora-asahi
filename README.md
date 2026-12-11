@@ -69,6 +69,7 @@ fetch them. The other changes are files in this repository.
 | Mesa mesa-0016 | Timer queries on G15 (`GL_EXT_disjoint_timer_query`, `GL_ARB_timer_query`), timed from the submission to the moment the job's fence signals, on `CLOCK_MONOTONIC`; G15 jobs carry no firmware timestamps. Without them KWin timed compositing on the CPU, a few CPU hiccups pushed its estimate to 9-15 ms, and it composited up to a frame before vblank: windows and video reached the panel about one refresh late (31 ms from commit to scanout), so video in Chrome looked behind its audio. Piglit's five timer-query tests pass (were skipped), other tests unchanged. KWin uses it after the next login. |
 | Mesa mesa-0017 | Back-to-back threadgroup (shared) memory loads ran one at a time: the compiler waited for each load before reusing its address register, but the load reads that register when it issues. Tiled matrix multiply 268 → 289 GFLOPS (N=2048); matmul, reduction, 32 KiB threadgroup memory and atomics tests stay exact. `ASAHI_G15_LOAD_WAR=0` restores the old behaviour. |
 | Mesa mesa-0018 | Threadgroup loads were tied to one of the six completion slots, so each one still waited for the one before. Their slot bits follow the device-load layout shifted by two bits; now up to six are in flight. Tiled matrix multiply 289 → 371 GFLOPS (N=2048), all tests exact. `ASAHI_G15_SHARED_SLOTS=0` restores the single slot. |
+| Mesa mesa-0019 | Adjacent threadgroup loads are merged into one vec2/vec4 load (width bits found by a probe that reads back marked words). Tiled matrix multiply 371 → 532 GFLOPS (N=2048), smaller tiles 138 → 168; all tests exact. `ASAHI_G15_SHARED_VEC=1` keeps single loads. |
 | Mesa mesa-0001 | Mesa emulation so browsers render on G15. On by default, qualified with piglit: the draw-parameters table and flat varyings. Opt-in through environment variables: 1- and 2-channel 8-bit textures stored as RGBA8, a minimum render size, and fake robustness and multisampling for Chrome's ANGLE. |
 | [scripts/install-browser-launchers.sh](scripts/install-browser-launchers.sh), [files/g15-browser.in](files/g15-browser.in) | Makes the normal Firefox and Google Chrome (menu entries and commands, normal profiles) start with the right variables and switches; on another kernel they start as usual. |
 | [files/kbd-backlight-auto](files/kbd-backlight-auto), [files/kbd-backlight-auto.service](files/kbd-backlight-auto.service) | Keyboard backlight as on macOS. Linux kept it at brightness 0 (the M3 Air has no keyboard-light keys). The service follows the ambient light sensor (full level at 3 lux or less, off from about 150 lux), turns the light off after 30 s without input and while the screen is off; KDE's keyboard brightness slider sets the full level. Install: `install -m 755 files/kbd-backlight-auto /usr/local/libexec/`, `install -m 644 files/kbd-backlight-auto.service /etc/systemd/system/`, `systemctl enable --now kbd-backlight-auto`. Settings: `/etc/kbd-backlight-auto.conf` (`LUX_FULL`, `LUX_OFF`, `IDLE_S`, `DEFAULT`). |
@@ -97,8 +98,8 @@ First tested 2026-11-29, last updated 2026-12-11, on a MacBook Air M3 13",
   the GPU reaches its top clock state under load (0012), though at about
   0.74x of its nominal clock.
 - **GPU compute** works in ordinary GL contexts and is on by default
-  (mesa-0008 to mesa-0018); a 2048 x 2048 matrix multiply takes about
-  46 ms (371 GFLOPS). No OpenCL or Vulkan yet.
+  (mesa-0008 to mesa-0019); a 2048 x 2048 matrix multiply takes about
+  32 ms (532 GFLOPS). No OpenCL or Vulkan yet.
 - **Camera:** works in Kamoso with the camera patch. The kernel log says
   `using temporal filter 0 on J613/J615 firmware 14.7`.
 - **Video decoding:** the hardware decoder works once the `avd-fw` package is
@@ -248,7 +249,7 @@ podman exec g15-compiler ninja -C $HOME/g15/mesa-src/build install
 ```
 
 Each fix is one commit with its number in the subject, "(mesa-0001)" to
-"(mesa-0018)".
+"(mesa-0019)".
 
 mesa-0002 and mesa-0003 apply to every program. Of mesa-0001, the
 draw-parameter tables and flat varyings are on by default (qualified with
