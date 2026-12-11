@@ -10,11 +10,13 @@
 #   LUX_OFF=150     at or above: off (log scale in between)
 #   IDLE_S=30       off after this many seconds without input (0 = never)
 #   DEFAULT=102     full level until one is set by hand (0-255)
+#   GRACE_S=10      after a resume or the screen coming on, outside writes
+#                   (KDE restoring its saved value) are not taken as a choice
 import glob, math, os, select, struct, sys, time
 
 LED = "/sys/class/leds/kbd_backlight"
 STATE = "/var/lib/kbd-backlight-auto/level"
-CONF = {"LUX_FULL": 3.0, "LUX_OFF": 150.0, "IDLE_S": 30.0, "DEFAULT": 102.0}
+CONF = {"LUX_FULL": 3.0, "LUX_OFF": 150.0, "IDLE_S": 30.0, "DEFAULT": 102.0, "GRACE_S": 10.0}
 try:
     for line in open("/etc/kbd-backlight-auto.conf"):
         k, _, v = line.partition("=")
@@ -64,6 +66,10 @@ def input_fds(old):
             pass
     return fds
 
+def suspended_s():
+    """Seconds spent suspended since boot (BOOTTIME counts them, MONOTONIC not)."""
+    return time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic()
+
 def level_for(lux, full):
     lo, hi = math.log(max(CONF["LUX_FULL"], 0.1)), math.log(max(CONF["LUX_OFF"], 0.2))
     x = (math.log(max(lux, 0.1)) - lo) / (hi - lo)
@@ -82,8 +88,16 @@ def main():
     lux_s = None
     last_input = time.monotonic()
     written = int(rd(LED + "/brightness", "0"))     # what we last wrote
+    slept, was_on, grace_until = suspended_s(), screen_on(), 0.0
     while True:
         now = time.monotonic()
+        # Resume or screen wake: KDE then writes back the level it saved
+        # (often the dim one we had set), which is not a choice by the user.
+        s, on = suspended_s(), screen_on()
+        if s - slept > 1.0 or (on and not was_on):
+            grace_until = now + CONF["GRACE_S"]
+            last_input = now
+        slept, was_on = s, on
         if now >= rescan:
             fds = input_fds(fds)
             rescan = now + 30
@@ -99,6 +113,10 @@ def main():
             last_input = time.monotonic()
         # A manual change since our last write sets the full (dark) level.
         cur = int(rd(LED + "/brightness", str(written)))
+        if cur != written and now < grace_until:
+            log(f"outside change to {cur} after resume/screen-on: ignored (full level stays {full})")
+            written = cur
+            continue
         if cur != written:
             frac = written / full if full else 0
             full = min(maxb, round(cur / frac)) if frac > 0.2 else cur
