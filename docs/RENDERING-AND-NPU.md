@@ -6,11 +6,15 @@ pieces the G15 driver needs so that the workarounds in this repository can
 go. The rule is to fix a gap in the driver rather than work around it,
 wherever a fix is possible. The last section covers the Neural Engine (ANE).
 
-It comes from reading upstream's kernel patch, Mesa patch and spec, and the
-[Gravity Mesa](https://github.com/GravityLinux/mesa) tree at `87ac51d` that
-upstream's Mesa patch applies to, on 2026-12-01; nothing was run on the
-laptop for it. Measured numbers come from those sources and from this
-repository's [README](../README.md); estimates and inferences say so.
+It started on 2026-12-01 as a reading of upstream's kernel patch, Mesa
+patch and spec, and of the [Gravity Mesa](https://github.com/GravityLinux/mesa)
+tree at `87ac51d` that upstream's Mesa patch applies to. Since then each
+section records what was measured and fixed on the laptop, with dates;
+**Done** and **Fixed** mark the pieces that landed. Fix numbers (0006,
+mesa-0004) are the commits on branch `g15-j613` of
+[Vorsokratiker/linux](https://github.com/Vorsokratiker/linux/commits/g15-j613)
+and [Vorsokratiker/mesa](https://github.com/Vorsokratiker/mesa/commits/g15-j613).
+Estimates and inferences say so. Last updated 2026-12-11.
 
 Paths in `code` are files in
 [m3_gpu at 232d2d8](https://github.com/vartia-ai/m3_gpu/tree/232d2d8eb645ee19ac0d25ec381c015440151def)
@@ -19,44 +23,41 @@ unless they name Gravity Mesa or m1n1; function and parameter names are in
 
 ## Summary
 
-- **Every rendering workaround here traces back to a piece the G15 driver
-  lacks, and most of these pieces already exist for the M4.** Gravity Mesa's
-  Apple9 path runs the M4 (T8132) under a native Linux driver with MSAA,
-  several render targets, formats of up to 128 bytes per pixel,
-  depth/stencil operations and compute. The M3's G15 uses the same Apple9
-  compiler. What G15 lacks is its submission side for these features and
-  their test on the hardware, so most fixes are porting and testing, not new
-  reverse engineering.
-- **A compute path can be added.** The G15 kernel already runs compute jobs
-  that Mesa builds; Mesa limits them to one 1x1x1 dispatch with one buffer,
-  and GL contexts refuse compute. The M4's compute ABI is in the same Mesa
-  tree. Two G15 pieces need reverse engineering: recovery from compute jobs
-  that the firmware never times out, and the memory for spills. OpenCL then
-  needs rusticl on the Gallium driver; Vulkan needs a port of Honeykrisp to
-  Apple9, the largest piece ([section 5](#5-compute)).
-- **Several fixes are small and need no reverse engineering:** Mesa offers
-  KWin a compressed buffer layout that G15 cannot render to; m1n1 can fill
-  in the GPU's memory regions from Apple's device tree for any RAM size once
-  it supports the T8122, which replaces patch 0001; flat varyings and
-  draw-parameter tables are qualified and on by default in this
-  repository's Mesa patch.
-- **The largest structural cost left is one GPU job at a time.** The
-  300 µs wait after each render is gone since patch 0010 (2026-12-04): the
-  driver now sets each event-control state's count as macOS does, and
-  since patch 0013 a render no longer clears 7 MiB inside the job slot.
-  Since patch 0015 compute jobs of one client run up to 3 at a time
-  (a small compute job ~200 → ~80 µs), and since patch 0016 renders of one
-  queue up to 2 (glmark2 about 2x)
-  ([section 1](#1-one-job-at-a-time-and-the-wait-after-each-render)).
-- **The ANE cannot take over rendering.** Once the G15 driver has compute,
-  the GPU joins the ANE as an accelerator for machine learning; until then
-  such work runs on the CPU ([section 10](#10-the-neural-engine)).
+State on 2026-12-11:
+
+- **Most rendering workarounds are gone.** KWin uses buffer modifiers
+  (mesa-0002), thin, small and stencil-only targets and R8/RG8/A8/RGB10A2
+  render (mesa-0003 to mesa-0006, kernel 0006), transform feedback works
+  (mesa-0007), and the GPU's memory regions come from Apple's device tree
+  (m1n1-0001, kernel 0007). What remains needs pieces the G15 driver still
+  lacks, most of which exist for the M4 in Gravity Mesa: RGBA16F and several
+  render targets, MSAA, robustness ([section 8](#8-the-pieces-in-order)).
+- **GPU compute works in GL contexts** (kernel 0008/0009, mesa-0008 to
+  mesa-0015): many workgroups, up to 1024 invocations, 32 KiB threadgroup
+  memory, spills, atomics, dependent dispatches in one job. OpenCL (rusticl)
+  and Vulkan (Honeykrisp on Apple9) are the next large pieces
+  ([section 5](#5-compute)).
+- **Submission is no longer the bottleneck it was.** The 300 µs wait after
+  each render is gone (0010), a render no longer clears 7 MiB (0013),
+  compute jobs of one client run up to 3 in flight (0015) and renders of one
+  queue up to 2 (0016): glmark2 went from about 690 to about 2500 with the
+  desktop on the CPU ([section 1](#1-job-submission-the-wait-and-jobs-in-flight)).
+- **The GPU clock reaches its top state** since the firmware's clock check is
+  off (0012, about 4x for compute), but the hardware skips about a quarter
+  of the cycles (0.74x of nominal); the cause is a clock-generator state the
+  power-management firmware owns ([section 5](#5-compute)).
+- **Robustness:** the per-client memory leak is fixed (0011); hangs the
+  firmware does not report still need a reboot, and the GPU stays powered
+  in system sleep ([section 7](#7-hangs-robustness-and-suspend)).
+- **The ANE cannot take over rendering.** With compute, the GPU joins the
+  ANE as an accelerator for machine learning
+  ([section 10](#10-the-neural-engine)).
 
 ## Workarounds and the fixes that replace them
 
 | Workaround here | Cause | Fix | Section |
 |---|---|---|---|
-| patch 0001 (16 GB addresses) | The overlay hard-codes the GPU memory regions of a 24 GB J613 | m1n1 fills them in from Apple's device tree, as it does for M1 and M2 | 6 |
+| kernel 0001 (16 GB addresses) | The overlay hard-codes the GPU memory regions of a 24 GB J613 | **Done** (m1n1-0001, kernel 0007): m1n1 fills them in from Apple's device tree; 0001 stays as the fallback | 6 |
 | `fix-mesa-runpath.sh` | KWin ignores `LD_LIBRARY_PATH` | Install the G15 Mesa as the system Mesa (a package); no driver change | - |
 | Chrome's `--force-color-profile=srgb` | No RGBA16F render target | Tile-buffer state from the command | 2 |
 | `ASAHI_G15_FAKE_MSAA` | No MSAA | MSAA | 4 |
@@ -66,9 +67,16 @@ unless they name Gravity Mesa or m1n1; function and parameter names are in
 | No GPU machine learning | No compute path | Compute, then OpenCL or Vulkan | 5 |
 | CPU renderer by default on the Apple display driver | A black GPU desktop there cannot be left | Pieces 1 and 4 of [section 8](#8-the-pieces-in-order), then the GPU by default | 9 |
 
-## 1. One job at a time, and the wait after each render
+## 1. Job submission: the wait, and jobs in flight
 
-**What happens.** The G15 firmware runs one job for the whole device.
+**Status 2026-12-11.** Fixed: the 300 µs wait after each render (0010), the
+per-render clear of the fixed sections (0013), one job at a time (0015 for
+compute, 0016 for renders), one job per dependent compute dispatch
+(mesa-0015). Left: the firmware's ~160 µs pickup and ~70 µs completion per
+job, which overlap now partly hides. The rest of this section is the history
+in order.
+
+**What happened at `232d2d8`.** The G15 firmware runs one job for the whole device.
 Overlapping the jobs of two clients crashed it, so the driver queues every
 submission behind one device-wide slot. After a render completes, the
 firmware still writes that job's event-control words for 26 to 187 µs, and
@@ -303,21 +311,6 @@ restores the flush) and starts a new job when the stream reaches 64 KiB:
 glmark2 does not change: its terrain scene spends its frame on per-level
 mipmap renders, and a compute mipmap path would also need textures in G15
 compute, which are still refused.
-
-The earlier, superseded analysis: lowering `g15_reseed_min_age_us` was no
-fix while the count was wrong: retirement was seen to take up to 187 µs,
-and a hang needs a reboot. The research ideas were:
-
-- Find a firmware word that marks the end of retirement and wait for it
-  instead of a fixed time. The diagnostics `g15_retire_trace` and
-  `g15_evctl_trace` log the candidate words.
-- The driver waits so that nothing the previous render used is reused inside
-  the window (comment on `g15_wait_retire_age`). If reuse alone causes the
-  hang, the next render could start at once on resources that the previous
-  render did not use; the same traces can test this hypothesis.
-- Find out whether the firmware takes more than one job in flight (q4
-  +0x074 above 1). The macOS captures so far show one job at a time, so this
-  needs a capture of macOS with two GPU clients.
 
 ## 2. Render targets
 
@@ -668,25 +661,34 @@ Two causes, each worth a factor of about 3 to 4:
    utilisation (counters not set up, a power model that believes it is at
    its limit, or a runtime message macOS sends and Linux does not).
 
-   Ways to find the cause:
-   - macOS, `sudo powermetrics --samplers gpu_power -i 100` during a GPU
-     load: how fast and how high macOS raises the clock (the target
-     behaviour, not the mechanism);
-   - static analysis of macOS's AGX kext: the code that drives the
-     firmware's performance controller and what it writes at runtime;
-   - a trace of what macOS writes to shared firmware memory under load
-     (most direct).
+   **Fixed 2026-12-05 (kernel 0012): the GPU reaches its top state.** The
+   firmware's clock check (gated by q4 +0x7d0, "UT engagement") measures
+   the GPU clock and only raises its cap while the measured clock reaches
+   the table value. On Linux the measured clock is a constant 0.74x of
+   nominal, so the cap froze at the state active when the load began.
+   0012 turns the check off (macOS leaves it on): pstate 8 under load, a
+   2048 matmul 331 -> 84 ms, idle draw unchanged at 3.4 W.
+   `asahi.g15_ut_engagement=1` restores the old behaviour.
+
+   **Left: the hardware skips about a quarter of the cycles.** The clock
+   generator's pass mask stays at 0xeee (9 of 12 cycles); macOS measures
+   the full clock with the same iBoot and firmware. Hypervisor traces show
+   macOS passing through the same state for milliseconds after each GPU
+   power-on, and Linux stuck in it at OPP 1. The word that would release
+   it (0x290e1c800) belongs to the power-management (PMP) firmware, and
+   CPU writes to it froze the laptop; the PMP's own GPU vote did not
+   release it either. Open.
 
 **Pieces to add.**
 
 | Piece | Where | Needs |
 |---|---|---|
-| Compute and graphics in one device mode; compute in GL contexts as separate submissions ordered by sync objects (the kernel refuses compute and render in one submission until the G15 Barrier command is understood) | Mesa | tests on the laptop |
-| The compute gate widened step by step to the M4 ABI: grid and workgroup sizes, more buffers, threadgroup memory, atomics, spills, indirect dispatch, textures and samplers, each step checked against the CPU | Mesa | tests on the laptop |
-| Memory for spills and atomics: G15 refuses helper programs (`helper.*` is ENODEV), while the M4 launch declares spill and atomic sizes in its launch record; find out which form G15 takes | kernel, Mesa | tests, maybe a macOS capture |
+| (**done**, 0008, mesa-0008, mesa-0014) Compute and graphics in one device mode; compute in GL contexts as separate submissions ordered by sync objects (the kernel refuses compute and render in one submission until the G15 Barrier command is understood) | Mesa | tests on the laptop |
+| (**partly done**, mesa-0009, mesa-0012: grids, workgroups up to 1024, buffers, 32 KiB threadgroup memory, atomics; textures and samplers left) The compute gate widened step by step to the M4 ABI: grid and workgroup sizes, more buffers, threadgroup memory, atomics, spills, indirect dispatch, textures and samplers, each step checked against the CPU | Mesa | tests on the laptop |
+| (**done**, mesa-0010, mesa-0011: spills up to 32 KiB per thread, on by default) Memory for spills and atomics: G15 refuses helper programs (`helper.*` is ENODEV), while the M4 launch declares spill and atomic sizes in its launch record; find out which form G15 takes | kernel, Mesa | tests, maybe a macOS capture |
 | The fixed compute register set, for example `0x12091 = 0x1c` ("likely a resource/uniform limit"), checked against macOS jobs with more resources and threadgroup memory | kernel | macOS capture |
 | Recovery from compute jobs that the firmware never times out; today an endless compute shader needs a reboot | kernel | macOS capture of a long-running compute job and of what macOS does when its watchdog fires |
-| Timestamps (`ts.*` is ENODEV), for GL timer queries and Vulkan timestamps | kernel, Mesa | macOS capture |
+| (**partly done**, mesa-0016: GL timer queries from CPU timestamps; firmware timestamps not yet) Timestamps (`ts.*` is ENODEV), for GL timer queries and Vulkan timestamps | kernel, Mesa | macOS capture |
 | OpenCL: rusticl on the Gallium driver | Mesa | tests on the laptop |
 | Vulkan: Honeykrisp ported to Apple9, shared with the M4 | Mesa | port |
 
@@ -764,72 +766,19 @@ versions would need tables per version, as the M1/M2 driver has.
 
 ## 7. Hangs, robustness and suspend
 
-- **GPU memory leak per client (fixed 2026-12-04, patch 0011).** Cause: the
-  tiling engine still writes into an exited client's TVB (eGartRange-1
-  window) after its last completion and exit ContextOp; freeing it at once
-  faulted the GPU. macOS unmaps those pages 1.1-2.7 s after the exit. Patch
-  0011 frees the render UMA at teardown and the eGartRange-1 windows 1.1 s
-  later. 400 clients + 3580 piglit tests: no fault, ~0.4 MB/client left
-  (was 4.6). History below.
-
-  Every process that rendered on
-  G15 leaves about 4.5 MB pinned until reboot: the render VA windows use
-  keep-garbage heaps, a freed node holds the heap's inner allocator, and a
-  client that exits after its last render drops the windows with garbage
-  pending (a reference cycle). The 3,550 GL processes of a piglit run pinned
-  about 14 GB on a 16 GB J613 and froze it. Until it is fixed, reboot
-  between long test runs (one piglit configuration fits).
-
-  Two fixes stopped the leak and both fail-stopped the GPU under load with
-  `MMU: G15 q22 drain timed out after 150 ms`, then `G15 fail-stop`; the
-  leaking driver ran the same tests without a drain timeout:
-
-  1. Releasing the garbage when the heap is dropped: fail-stop after about
-     1,000 processes, beside a live Plasma session.
-  2. Handing a dropped VM's windows (window heaps, render UMA heap,
-     persistent fixed sections) to a device-wide list that the next submit
-     releases with the job slot held: 2,000 runs of 100 simple shader tests
-     passed (Shmem flat, no timeout), but a piglit run fail-stopped after
-     about 1,660 tests, with 22 q22 records unconsumed (`read=204
-     write=226`). Diff kept outside the repository (`reap-final.diff`).
-
-  A q22 trace of attempt 2 (counters per phase, every drain timed) ruled
-  out an overload: the reap sent no unmap and 184 map records over about
-  1,170 released clients; nearly all q22 traffic (22,000 map and 22,000
-  unmap records) came from ordinary client start and exit, which the
-  leaking driver sends too. The slowest drain before the hang took 317 µs
-  and at most 24 records ever waited; the timeout came in ordinary traffic
-  with 2 records pending. The firmware stopped abruptly, at the same place
-  in both runs (piglit test 1,662 and 1,664, ordinary 0.06 s
-  `fs-temp-array-mat2-index-*` tests that pass on the leaking driver),
-  while 2,000 runs of 100 simple shader tests never hung. So the release
-  probably leaves a lasting state that an earlier, different client in the
-  sequence sets up and a later mapping trips over, for example a released
-  range that gets reused while the firmware still holds a stale view of
-  it. Two follow-up builds narrowed it down (2026-12-01, each one piglit
-  run):
-
-  - Keeping each dead client's `mmu::Vm` alive (no slot GPTBAT
-    invalidation, 0 counted): still hung at the same place, with the same 8
-    stuck q22 records as before. Slot reuse is not the cause.
-  - Also keeping each dead client's render UMA heap: ran out of memory
-    after 228 tests (Shmem 14.9 GB), because each holds about 100 MB. The
-    leaking driver already frees these heaps on every exit without trouble
-    (it leaks only 4.5 MB per client), so the render UMA pool is not the
-    cause either.
-
-  What remains are the render window heaps themselves: the native TVB, TPC
-  and context-switch region. The firmware evidently still refers to a dead
-  client's windows, so freeing their memory, even with the job slot held,
-  lets the firmware write into reused pages until its q22 processing hangs.
-  A real fix needs the firmware-side release of these regions, which this
-  driver does not know yet. Next: trace on macOS (m1n1 hypervisor, as
-  upstream did) what Apple sends to the firmware when a GPU client with
-  render work exits, then do the same before freeing the windows. The
-  trace builds and their diffs (`reap-final`, `q22-trace`, `q22-trace2`,
-  `keepvm`, `keepuma`) are kept outside the repository. Until then the
-  leak stays; reboot between long test runs.
-
+- **GPU memory leak per client (fixed 2026-12-04, kernel 0011).** Every
+  process that rendered on G15 left about 4.5 MB pinned until reboot; the
+  3,550 GL processes of a piglit run pinned about 14 GB and froze a 16 GB
+  laptop. Cause: the tiling engine still writes into an exited client's TVB
+  (eGartRange-1 window) after its last completion and exit ContextOp, so
+  freeing it at once faulted the GPU; macOS unmaps those pages 1.1-2.7 s
+  after the exit. 0011 frees the render UMA at teardown and the
+  eGartRange-1 windows 1.1 s later (`g15_reap_min_age_ms`); since 0016 an
+  exited client's render page pool waits the same time. 400 clients and
+  3,580 piglit tests: no fault, about 0.4 MB per client left. Two earlier
+  attempts that freed the windows at once fail-stopped the GPU after about
+  1,000 and 1,660 processes (`MMU: G15 q22 drain timed out`); their diffs
+  are kept outside the repository.
 - **Hangs the firmware does not report** (endless shaders, some render
   hangs): the watchdog stops the GPU after 30 s (`g15_job_timeout_ms`,
   set by `files/g15-load`; 5 s until 2026-12-04), and the laptop needs a
@@ -843,8 +792,13 @@ versions would need tables per version, as the M1/M2 driver has.
   M4 only as a "bring-up stub" (`agx_pipe.c`), so this is new work for both
   chips; Mesa's common `nir_lower_robust_access` pass is the starting point.
 - **GPU suspend**: the driver keeps the GPU's power domain on through system
-  sleep (`g15_dt_overlay.c`). Piece: the firmware's power-off and resume
-  sequence from a macOS capture.
+  sleep (`g15_dt_overlay.c` marks the GPU as a wakeup device, so the `gfx`
+  domain stays on), because it cannot stop and restart the firmware.
+  Suspend and resume themselves work (s2idle). Measured 2026-12-10/11: an
+  overnight sleep on battery used about 1.9 W (52 % to 27 % in 6.4 h),
+  half the awake idle draw; how much of it is the GPU is not measured yet
+  (next: the same sleep after a boot without the GPU module). Piece: the
+  firmware's power-off and resume sequence from a macOS capture.
 
 ## 8. The pieces in order
 
@@ -860,18 +814,18 @@ day to day. Sizes are rough judgements, not time estimates.
 | 3 | The EINVAL for thin targets (**done**, mesa-0003) | Mesa | `ASAHI_G15_MIN_DIM` | tests | S |
 | 4 | R8, RG8, A8 and RGB10A2 render targets (**done**, mesa-0004, 10-bit desktop included) | Mesa | `ASAHI_G15_PROMOTE`, patch 0004, the 8-bit settings | tests | M |
 | 5 | Small (**done**, patch 0006, mesa-0005) and stencil-only (**done**, mesa-0006) depth/stencil targets | kernel, Mesa | skipped draws into small or stencil-only targets (plasmashell's 417x60 OSD, section 3; Chrome's canvas clips) | tests or a macOS capture | M |
-| 6 | GPU memory regions from Apple's device tree (**done**, m1n1-0001, patch 0007); power tables **blocked** on the T8122 fuse addresses and constants (section 6) | m1n1, device tree, overlay | patch 0001's addresses (kept as fallback) | tests; for the power tables, static analysis of macOS's AGX kext | M |
+| 6 | GPU memory regions from Apple's device tree (**done**, m1n1-0001, patch 0007); power tables **blocked** on the T8122 fuse addresses and constants (section 6) | m1n1, device tree, overlay | kernel 0001's addresses (kept as fallback) | tests; for the power tables, static analysis of macOS's AGX kext | M |
 | 7 | Tile-buffer state from the command: RGBA16F, several targets | kernel, Mesa | Chrome's colour-profile switch | macOS capture | M |
-| 8 | Compute in GL contexts (**done**, patch 0008, mesa-0008, on by default since mesa-0014), the M4 compute ABI, spill memory, compute registers | Mesa, kernel | no GPU compute, glmark2's terrain scene refused | tests, port | L |
+| 8 | Compute in GL contexts (**done**, 0008, mesa-0008, on by default since mesa-0014), spill memory (**done**, mesa-0010/0011), most of the M4 compute ABI (**done**, mesa-0009/0012); textures in compute, compute registers | Mesa, kernel | no GPU compute, glmark2's terrain scene refused | tests, port | L |
 | 9 | Recovery from hangs the firmware does not report | kernel | the reboot after a hang | macOS capture | L |
 | 10 | OpenCL (rusticl) | Mesa | no OpenCL | tests | M |
 | 11 | Vulkan (Honeykrisp on Apple9) | Mesa | no Vulkan, so no llama.cpp on the GPU | port | L |
 | 12 | MSAA | kernel, Mesa | `ASAHI_G15_FAKE_MSAA` | macOS capture | L |
-| 13 | Timestamps | kernel, Mesa | no timer queries | macOS capture | M |
+| 13 | Timestamps: GL timer queries (**done**, mesa-0016, from CPU timestamps); firmware timestamps | kernel, Mesa | no timer queries | macOS capture | M |
 | 14 | Robust buffer access and reset status | Mesa, kernel | `ASAHI_G15_FAKE_ROBUSTNESS` | new work, after row 9 | M |
 | 15 | ~~Wait for the firmware instead of 300 µs~~ (**done**, patch 0010: event-control counts, no wait); ~~the per-render fixed-section clear~~ (**done**, patch 0013, glmark2 +63 %); ~~more than one compute job in flight~~ (**done**, patch 0015, small compute job 2.5x faster); ~~more than one render in flight~~ (**done**, patch 0016, glmark2 about 2x); ~~dependent compute dispatches one job each~~ (**done**, mesa-0015, 9x); the firmware's ~160 µs pickup and ~70 µs completion remain | kernel | idle GPU time between renders | research, macOS capture | M-L |
-| 16 | GPU suspend | kernel | power drawn in system sleep | macOS capture | L |
-| 17 | GPU clock: the firmware stays at its lowest perf state (338 MHz) under load (section 5) | kernel | none; compute and rendering run 3 to 4 times slower | macOS powermetrics, static analysis of the AGX kext, or a trace | M |
+| 16 | GPU suspend (sleep drain about 1.9 W, GPU share not measured, section 7) | kernel | power drawn in system sleep | macOS capture | L |
+| 17 | GPU clock: ~~the firmware stays at its lowest perf state~~ (**done**, 0012, about 4x); the hardware cycle skip (0.74x of nominal) remains (section 5) | kernel | none; a quarter of the GPU's speed | macOS traces, PMP firmware analysis | M |
 | 18 | Compiler loop code: ~~loop-invariant loads, copies at loop boundaries~~ (**done**, mesa-0013); loop control and memory access remain (section 5) | Mesa | unrolled shaders | tests on the laptop | M |
 
 GL 3.x and 4.x, which Ghostty and other apps need, follow from rows 8, 12

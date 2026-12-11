@@ -81,8 +81,8 @@ fetch them. The other changes are files in this repository.
 
 ## Status
 
-Tested 2026-11-29 on a MacBook Air M3 13", 16 GB RAM, 512 GB, 10-core GPU,
-Fedora Asahi Remix 45, Plasma 6.8:
+First tested 2026-11-29, last updated 2026-12-11, on a MacBook Air M3 13",
+16 GB RAM, 512 GB, 10-core GPU, Fedora Asahi Remix 45, Plasma 6.8:
 
 - The driver loads with `crashed=0` and KWin composites on the GPU. KWin's
   support information reports `OpenGL ES 3.0 Mesa 26.3.0-devel`, renderer
@@ -90,7 +90,13 @@ Fedora Asahi Remix 45, Plasma 6.8:
 - Without the display setup (step 12), the picture goes to the panel
   through `simpledrm`, the basic boot framebuffer, and KWin copies each frame
   from the GPU to it. There is no brightness control then.
-- `es2gears_wayland` runs at about 50 FPS.
+- **Performance:** glmark2-es2 scores about 2200 beside the GPU desktop
+  (about 690 before the submission fixes 0010, 0013, 0015 and 0016), and
+  the GPU reaches its top clock state under load (0012), though at about
+  0.74x of its nominal clock.
+- **GPU compute** works in ordinary GL contexts and is on by default
+  (mesa-0008 to mesa-0015); a 2048 x 2048 matrix multiply takes about
+  84 ms. No OpenCL or Vulkan yet.
 - **Camera:** works in Kamoso with the camera patch. The kernel log says
   `using temporal filter 0 on J613/J615 firmware 14.7`.
 - **Video decoding:** the hardware decoder works once the `avd-fw` package is
@@ -107,8 +113,8 @@ Fedora Asahi Remix 45, Plasma 6.8:
   from 94 % of one core (its CPU mode) to about 26 %, Firefox from about 140 %
   to 36 %. No GPU faults in testing, but two of the admitted features had
   never run on this hardware before; a GPU hang is possible. Some drawing is
-  still skipped (tiled RGBA8 targets, very narrow depth buffers, compute), so
-  some pages may show gaps.
+  still skipped (RGBA16F targets, several render targets at once) and MSAA
+  is faked, so some pages may show gaps.
 - **Hardware video decoding in Chrome** (step 13): YouTube (VP9) is decoded
   on the AVD; Chrome's decoding process dropped from 35-39 % to 6 % of one
   core. YouTube's AV1 streams make the AVD fail ("H9 00 error"), so AV1 is
@@ -117,18 +123,25 @@ Fedora Asahi Remix 45, Plasma 6.8:
   plug after each boot (before or after booting); after unplugging it takes a
   reboot. Only one USB-C plug orientation gives a picture; in the other one
   the hub's USB devices come up but no picture.
+- **Audio and video in sync:** KWin times its compositing with GPU timer
+  queries (mesa-0016), and the speaker filter reports its real latency
+  (lsp-plugins-0001), so video in Chrome no longer lags its sound.
 - **Known problems:** the G15 Mesa silently skips drawing it doesn't support,
-  so some KWin effects may come out blank. Shutting down has hung once, after
-  the system log had already stopped.
+  so some KWin effects may come out blank. A GPU hang the firmware does not
+  report stops the GPU after 30 s and needs a reboot. The GPU stays powered
+  during sleep: an overnight sleep on battery used about 1.9 W. Shutting
+  down has hung once, after the system log had already stopped.
 
-All of upstream's [known limits](https://github.com/vartia-ai/m3_gpu/blob/main/docs/g15-spec/70-known-limits.md)
-apply too: GLES 3.0 / desktop GL 2.1, one GPU job at a time, no GPU suspend.
+Of upstream's [known limits](https://github.com/vartia-ai/m3_gpu/blob/main/docs/g15-spec/70-known-limits.md),
+these still apply: GLES 3.0 / desktop GL 2.1, no GPU suspend, no recovery
+from unreported hangs. One GPU job at a time no longer does (0015, 0016),
+except between different clients.
 
 The pieces the G15 driver needs so that the workarounds here can go,
 including a compute path, and what the Neural Engine could take over:
 [docs/RENDERING-AND-NPU.md](docs/RENDERING-AND-NPU.md). Two checks help decide
-which fixes come first, and neither changes a setting: the counter snippet
-in [section 1](docs/RENDERING-AND-NPU.md#1-one-job-at-a-time-and-the-wait-after-each-render)
+which fixes came first, and neither changes a setting: the counter snippet
+in [section 1](docs/RENDERING-AND-NPU.md#1-job-submission-the-wait-and-jobs-in-flight)
 measures how long renders wait for the previous one, and the plasmashell
 trace in [section 3](docs/RENDERING-AND-NPU.md#3-depth-and-stencil) shows
 which targets the G15 Mesa refuses.
