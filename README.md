@@ -72,6 +72,7 @@ fetch them. The other changes are files in this repository.
 | Mesa mesa-0019 | Adjacent threadgroup loads are merged into one vec2/vec4 load (width bits found by a probe that reads back marked words). Tiled matrix multiply 371 → 532 GFLOPS (N=2048), smaller tiles 138 → 168; all tests exact. `ASAHI_G15_SHARED_VEC=1` keeps single loads. |
 | Mesa mesa-0020 | Threadgroup loads carry a constant word offset (10-bit field, decoded from macOS binaries in trace run Q); constant parts of an address go there instead of into adds, and an address `x << 2` uses `x` directly as the index. Matmul N=2048: 8x8 tiles 140 → 209, 16x16 169 → 287, 32x32 158 → 260, 64x64 with K step 16 404 → 598 GFLOPS; all tests exact. `ASAHI_G15_SHARED_OFFSET=0` restores the old address code. |
 | Mesa mesa-0021 | Compute loops that read threadgroup memory and have a known trip count are unrolled (within a size budget), so their addresses become constant load offsets and the loop control goes. Tiled matrix multiply 534 → 680 GFLOPS (N=2048), conflict-free layout 376 → 516; all tests exact. `ASAHI_G15_UNROLL_SHARED=0` turns it off. |
+| Mesa mesa-0022 | Compute shaders issue threadgroup loads well before their results are used, so the load latency is hidden behind arithmetic. The compiler now keeps that schedule when it costs some registers, and picks between candidate programs by estimated cycles (instructions + stalls + 4 per register). Tiled matrix multiply 689 → 802 GFLOPS (N=2048), conflict-free layout 515 → 542; other kernels unchanged; all tests exact. `ASAHI_G15_SCHED_PRESSURE=0` turns it off. Also adds Apple's wait instruction, opt-in (`ASAHI_G15_WAIT_OP=1/2`): correct, but no faster than the copies it replaces. |
 | Mesa mesa-0001 | Mesa emulation so browsers render on G15. On by default, qualified with piglit: the draw-parameters table and flat varyings. Opt-in through environment variables: 1- and 2-channel 8-bit textures stored as RGBA8, a minimum render size, and fake robustness and multisampling for Chrome's ANGLE. |
 | [scripts/install-browser-launchers.sh](scripts/install-browser-launchers.sh), [files/g15-browser.in](files/g15-browser.in) | Makes the normal Firefox and Google Chrome (menu entries and commands, normal profiles) start with the right variables and switches; on another kernel they start as usual. |
 | [files/kbd-backlight-auto](files/kbd-backlight-auto), [files/kbd-backlight-auto.service](files/kbd-backlight-auto.service) | Keyboard backlight as on macOS. Linux kept it at brightness 0 (the M3 Air has no keyboard-light keys). The service follows the ambient light sensor (full level at 3 lux or less, off from about 150 lux), turns the light off after 30 s without input and while the screen is off; KDE's keyboard brightness slider sets the full level. Install: `install -m 755 files/kbd-backlight-auto /usr/local/libexec/`, `install -m 644 files/kbd-backlight-auto.service /etc/systemd/system/`, `systemctl enable --now kbd-backlight-auto`. Settings: `/etc/kbd-backlight-auto.conf` (`LUX_FULL`, `LUX_OFF`, `IDLE_S`, `DEFAULT`). |
@@ -100,8 +101,8 @@ First tested 2026-11-29, last updated 2026-12-11, on a MacBook Air M3 13",
   the GPU reaches its top clock state under load (0012), though at about
   0.74x of its nominal clock.
 - **GPU compute** works in ordinary GL contexts and is on by default
-  (mesa-0008 to mesa-0021); a 2048 x 2048 matrix multiply takes about
-  25 ms (680 GFLOPS). No OpenCL or Vulkan yet.
+  (mesa-0008 to mesa-0022); a 2048 x 2048 matrix multiply takes about
+  21 ms (800 GFLOPS). No OpenCL or Vulkan yet.
 - **Camera:** works in Kamoso with the camera patch. The kernel log says
   `using temporal filter 0 on J613/J615 firmware 14.7`.
 - **Video decoding:** the hardware decoder works once the `avd-fw` package is
@@ -251,7 +252,7 @@ podman exec g15-compiler ninja -C $HOME/g15/mesa-src/build install
 ```
 
 Each fix is one commit with its number in the subject, "(mesa-0001)" to
-"(mesa-0021)".
+"(mesa-0022)".
 
 mesa-0002 and mesa-0003 apply to every program. Of mesa-0001, the
 draw-parameter tables and flat varyings are on by default (qualified with
