@@ -11,6 +11,10 @@
 //   ./gpu-matmul archive DIR    one MTLBinaryArchive per kernel in DIR
 //   ./gpu-matmul trace          each kernel once, small, 3 s apart, MARK lines
 //                               (for the hypervisor trace of the launch words)
+//   ./gpu-matmul render         one render pass per target configuration
+//                               (RGBA8, RGBA16F, 2 / 4 targets, 2x / 4x MSAA),
+//                               3 s apart, MARK lines, pixels checked
+//   ./gpu-matmul rarchive DIR   one MTLBinaryArchive per render pipeline
 //
 // Every matmul checks 256 sampled elements against the CPU.
 
@@ -112,7 +116,27 @@ static NSString *const kSource = @
 "  float4 v = t4[l / 4];\n"
 "  float2 w = ((threadgroup float2 *)t)[l / 2 + 3];\n"
 "  o[l] = s + v.x + v.y * 5.0f + v.z * 6.0f + v.w * 7.0f + w.x * 8.0f + w.y * 9.0f;\n"
-"}\n";
+"}\n"
+// Render: a full-screen triangle, or the lower-left half (a diagonal edge
+// for MSAA), and fragment shaders writing 1, 2 or 4 colour targets.
+"struct VOut { float4 pos [[position]]; };\n"
+"vertex VOut vfull(uint vid [[vertex_id]]) {\n"
+"  float2 p[3] = { float2(-1, -1), float2(3, -1), float2(-1, 3) };\n"
+"  VOut o; o.pos = float4(p[vid % 3], 0, 1); return o;\n"
+"}\n"
+"vertex VOut vhalf(uint vid [[vertex_id]]) {\n"
+"  float2 p[3] = { float2(-1, -1), float2(1, -1), float2(-1, 2) };\n"
+"  VOut o; o.pos = float4(p[vid % 3], 0, 1); return o;\n"
+"}\n"
+"constant float4 K0 = float4(0.25, 0.5, 0.75, 1.0);\n"
+"constant float4 K1 = float4(1.0, 0.0, 0.5, 1.0);\n"
+"constant float4 K2 = float4(0.0, 1.0, 0.0, 1.0);\n"
+"constant float4 K3 = float4(0.125, 0.375, 0.625, 0.875);\n"
+"fragment float4 f1(VOut in [[stage_in]]) { return K0; }\n"
+"struct F2 { float4 c0 [[color(0)]]; float4 c1 [[color(1)]]; };\n"
+"fragment F2 f2(VOut in [[stage_in]]) { F2 o; o.c0 = K0; o.c1 = K1; return o; }\n"
+"struct F4 { float4 c0 [[color(0)]]; float4 c1 [[color(1)]]; float4 c2 [[color(2)]]; float4 c3 [[color(3)]]; };\n"
+"fragment F4 f4(VOut in [[stage_in]]) { F4 o; o.c0 = K0; o.c1 = K1; o.c2 = K2; o.c3 = K3; return o; }\n";
 
 typedef struct {
    const char *name, *function, *macros;  // macros: "K=V,K=V"
@@ -404,11 +428,172 @@ static void trace(void)
    mark("end");
 }
 
+// ---- render configurations (TRACE.md run Q, phase 2) ----
+typedef struct {
+   const char *name;
+   unsigned targets, samples;
+   MTLPixelFormat fmt[4];
+} RenderSpec;
+
+#define RGBA8 MTLPixelFormatRGBA8Unorm
+#define RGBA16F MTLPixelFormatRGBA16Float
+static const RenderSpec kRenders[] = {
+   {"r_rgba8",          1, 1, {RGBA8}},
+   {"r_rgba16f",        1, 1, {RGBA16F}},
+   {"r_rgba8_x2",       2, 1, {RGBA8, RGBA8}},
+   {"r_rgba8_x4",       4, 1, {RGBA8, RGBA8, RGBA8, RGBA8}},
+   {"r_rgba8_rgba16f",  2, 1, {RGBA8, RGBA16F}},
+   {"r_rgba16f_x4",     4, 1, {RGBA16F, RGBA16F, RGBA16F, RGBA16F}},
+   {"r_rgba8_msaa2",    1, 2, {RGBA8}},
+   {"r_rgba8_msaa4",    1, 4, {RGBA8}},
+   {"r_rgba16f_msaa4",  1, 4, {RGBA16F}},
+   {"r_rgba8_x2_msaa4", 2, 4, {RGBA8, RGBA8}},
+};
+#define NRENDERS (sizeof(kRenders) / sizeof(kRenders[0]))
+static const float kColors[4][4] = {
+   {0.25f, 0.5f, 0.75f, 1.0f}, {1.0f, 0.0f, 0.5f, 1.0f},
+   {0.0f, 1.0f, 0.0f, 1.0f}, {0.125f, 0.375f, 0.625f, 0.875f},
+};
+#define RSIZE 256
+
+static id<MTLLibrary> gRenderLib;
+
+static MTLRenderPipelineDescriptor *render_desc(const RenderSpec *r)
+{
+   if (!gRenderLib) {
+      NSError *err = nil;
+      gRenderLib = [gDev newLibraryWithSource:kSource options:[MTLCompileOptions new] error:&err];
+      if (!gRenderLib) { fprintf(stderr, "render compile: %s\n", err.description.UTF8String); exit(1); }
+   }
+   MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+   d.vertexFunction = [gRenderLib newFunctionWithName:r->samples > 1 ? @"vhalf" : @"vfull"];
+   d.fragmentFunction = [gRenderLib newFunctionWithName:
+      r->targets == 1 ? @"f1" : r->targets == 2 ? @"f2" : @"f4"];
+   d.rasterSampleCount = r->samples;
+   for (unsigned t = 0; t < r->targets; t++)
+      d.colorAttachments[t].pixelFormat = r->fmt[t];
+   return d;
+}
+
+// Whole texture as floats, RGBA per pixel.
+static void read_tex(id<MTLTexture> tex, MTLPixelFormat fmt, float *rgba)
+{
+   if (fmt == RGBA8) {
+      uint8_t *px = malloc(RSIZE * RSIZE * 4);
+      [tex getBytes:px bytesPerRow:RSIZE * 4 fromRegion:MTLRegionMake2D(0, 0, RSIZE, RSIZE) mipmapLevel:0];
+      for (unsigned i = 0; i < RSIZE * RSIZE * 4; i++) rgba[i] = px[i] / 255.0f;
+      free(px);
+   } else {
+      __fp16 *px = malloc(RSIZE * RSIZE * 8);
+      [tex getBytes:px bytesPerRow:RSIZE * 8 fromRegion:MTLRegionMake2D(0, 0, RSIZE, RSIZE) mipmapLevel:0];
+      for (unsigned i = 0; i < RSIZE * RSIZE * 4; i++) rgba[i] = (float)px[i];
+      free(px);
+   }
+}
+
+static void render_one(const RenderSpec *r)
+{
+   NSError *err = nil;
+   id<MTLRenderPipelineState> pso = [gDev newRenderPipelineStateWithDescriptor:render_desc(r) error:&err];
+   if (!pso) { printf("FAIL: %s pipeline: %s\n", r->name, err.description.UTF8String); return; }
+   MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+   id<MTLTexture> out[4];
+   for (unsigned t = 0; t < r->targets; t++) {
+      MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:r->fmt[t]
+         width:RSIZE height:RSIZE mipmapped:NO];
+      td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+      td.storageMode = MTLStorageModeShared;
+      out[t] = [gDev newTextureWithDescriptor:td];
+      pass.colorAttachments[t].clearColor = MTLClearColorMake(0, 0, 0, 0);
+      pass.colorAttachments[t].loadAction = MTLLoadActionClear;
+      if (r->samples > 1) {
+         MTLTextureDescriptor *md = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:r->fmt[t]
+            width:RSIZE height:RSIZE mipmapped:NO];
+         md.textureType = MTLTextureType2DMultisample;
+         md.sampleCount = r->samples;
+         md.usage = MTLTextureUsageRenderTarget;
+         md.storageMode = MTLStorageModePrivate;
+         pass.colorAttachments[t].texture = [gDev newTextureWithDescriptor:md];
+         pass.colorAttachments[t].resolveTexture = out[t];
+         pass.colorAttachments[t].storeAction = MTLStoreActionMultisampleResolve;
+      } else {
+         pass.colorAttachments[t].texture = out[t];
+         pass.colorAttachments[t].storeAction = MTLStoreActionStore;
+      }
+   }
+   id<MTLCommandBuffer> cb = [gQueue commandBuffer];
+   id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
+   [enc setRenderPipelineState:pso];
+   [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+   [enc endEncoding];
+   [cb commit];
+   [cb waitUntilCompleted];
+   if (cb.error)
+      printf("  command buffer error: %s\n", cb.error.description.UTF8String);
+
+   // Every pixel must be the target colour times its coverage f (taken
+   // from alpha; cleared pixels are 0). Full-screen passes: every pixel full.
+   // MSAA passes draw a triangle with a slanted edge: there must be full,
+   // empty and partially covered pixels (proof of several samples).
+   unsigned bad = 0, full = 0, empty = 0, partial = 0;
+   float *rgba = malloc(RSIZE * RSIZE * 16);
+   for (unsigned t = 0; t < r->targets; t++) {
+      const float *k = kColors[r->targets == 1 ? 0 : t];
+      float tol = r->fmt[t] == RGBA8 ? 2.5f / 255 : 2e-3f;
+      read_tex(out[t], r->fmt[t], rgba);
+      for (unsigned i = 0; i < RSIZE * RSIZE; i++) {
+         const float *g = rgba + 4 * i;
+         float f = g[3] / k[3];
+         bool ok = true;
+         for (unsigned c = 0; c < 4; c++)
+            ok &= fabsf(g[c] - k[c] * f) <= tol;
+         if (!ok) { bad++; continue; }
+         if (f > 1 - tol) full++;
+         else if (f < tol) empty++;
+         else partial++;
+      }
+   }
+   free(rgba);
+   unsigned px = RSIZE * RSIZE * r->targets;
+   bool ok = !bad && (r->samples == 1 ? full == px : full && empty && partial);
+   printf("%s: render %s, %u targets, %u samples: %u full, %u empty, %u partial, %u wrong pixels\n",
+          ok ? "PASS" : "FAIL", r->name, r->targets, r->samples, full, empty, partial, bad);
+}
+
+static void render_all(void)
+{
+   sleep(3);
+   for (unsigned i = 0; i < NRENDERS; i++) {
+      mark(kRenders[i].name);
+      render_one(&kRenders[i]);
+      fflush(stdout);
+      sleep(3);
+   }
+   mark("end");
+}
+
+static void render_archive(const char *dir)
+{
+   for (unsigned i = 0; i < NRENDERS; i++) {
+      NSError *err = nil;
+      id<MTLBinaryArchive> ar = [gDev newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new] error:&err];
+      if (![ar addRenderPipelineFunctionsWithDescriptor:render_desc(&kRenders[i]) error:&err]) {
+         printf("ARCHIVE %s: add failed: %s\n", kRenders[i].name, err.description.UTF8String);
+         continue;
+      }
+      NSString *path = [NSString stringWithFormat:@"%s/%s.metallib-archive", dir, kRenders[i].name];
+      if (![ar serializeToURL:[NSURL fileURLWithPath:path] error:&err])
+         printf("ARCHIVE %s: serialize failed: %s\n", kRenders[i].name, err.description.UTF8String);
+      else
+         printf("ARCHIVE %s -> %s\n", kRenders[i].name, path.UTF8String);
+   }
+}
+
 int main(int argc, const char **argv)
 {
    @autoreleasepool {
       if (argc < 2) {
-         fprintf(stderr, "usage: %s bench | info | archive DIR | trace\n", argv[0]);
+         fprintf(stderr, "usage: %s bench | info | archive DIR | trace | render | rarchive DIR\n", argv[0]);
          return 2;
       }
       gDev = MTLCreateSystemDefaultDevice();
@@ -423,6 +608,10 @@ int main(int argc, const char **argv)
          archive(argv[2]);
       else if (!strcmp(argv[1], "trace"))
          trace();
+      else if (!strcmp(argv[1], "render"))
+         render_all();
+      else if (!strcmp(argv[1], "rarchive") && argc > 2)
+         render_archive(argv[2]);
       else
          return 2;
    }
