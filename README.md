@@ -75,6 +75,7 @@ fetch them. The other changes are files in this repository.
 | Mesa mesa-0022 | Compute shaders issue threadgroup loads well before their results are used, so the load latency is hidden behind arithmetic. The compiler now keeps that schedule when it costs some registers, and picks between candidate programs by estimated cycles (instructions + stalls + 4 per register). Tiled matrix multiply 689 → 802 GFLOPS (N=2048), conflict-free layout 515 → 542; other kernels unchanged; all tests exact. `ASAHI_G15_SCHED_PRESSURE=0` turns it off. Also adds Apple's wait instruction, opt-in (`ASAHI_G15_WAIT_OP=1/2`): correct, but no faster than the copies it replaces. |
 | Mesa mesa-0023 | Threadgroup loads write their result to registers r64-r95 too (same 7-bit field as device loads); before, each result landed in r0-r63 and was copied. Matrix multiply with 8x8 outputs per thread 888 → 925 GFLOPS (N=2048), 57 fewer instructions per K step; other kernels unchanged; all tests exact. Measured on the way: a compute thread cannot use registers above r95 (r96+ times out in firmware). |
 | Mesa mesa-0024 | Shared-memory and buffer addresses use word indices directly: a threadgroup address like `row*512 + col*4` becomes `(row*128 + col) << 2`, and threadgroup stores index like loads; buffer loads drop a 32-bit wrap mask that only matters out of bounds. Matrix multiply 8x8 per thread 926 → 964 GFLOPS (N=2048), 64x64 tiles 814 → 833, smaller tiles +9 to +32 %; one layout variant 930 → 912; all tests exact. `ASAHI_G15_SHARED_WORDS=0` and `ASAHI_G15_DEVICE_INDEX=0` turn the parts off. |
+| Mesa mesa-0026 | Fewer copies in loops at the 96-register limit: constants are set in each block that uses them instead of staying live through the loop, and a value moved aside to free registers stays where its uses can read it (a threadgroup-load index went above r63 and was copied back on every step). Matrix multiply variants +1 to +23 % (2048 x 2048, 8x8 per thread with a wider tile: 915 → 966 GFLOPS); the fastest variant (968) loses 0.5 %. `ASAHI_G15_BLOCK_CONST=0`, `ASAHI_G15_EVICT_RANGE=0` turn them off. |
 | Mesa mesa-0025 | Threadgroup stores carry a constant word offset: a 13-bit field at bit 77, two bits below the loads' field (found with a probe that reports where each store lands; 0-8191 words, all of 32 KiB). Constant parts of store addresses go there instead of an add. Matrix multiply 965 → 968 GFLOPS (N=2048), other variants +0.3 to +1.7 %; all tests exact. `ASAHI_G15_STORE_OFFSET=0` turns it off. |
 | Mesa mesa-0001 | Mesa emulation so browsers render on G15. On by default, qualified with piglit: the draw-parameters table and flat varyings. Opt-in through environment variables: 1- and 2-channel 8-bit textures stored as RGBA8, a minimum render size, and fake robustness and multisampling for Chrome's ANGLE. |
 | [scripts/install-browser-launchers.sh](scripts/install-browser-launchers.sh), [files/g15-browser.in](files/g15-browser.in) | Makes the normal Firefox and Google Chrome (menu entries and commands, normal profiles) start with the right variables and switches; on another kernel they start as usual. |
@@ -104,8 +105,8 @@ First tested 2026-11-29, last updated 2026-12-11, on a MacBook Air M3 13",
   the GPU reaches its top clock state under load (0012), though at about
   0.74x of its nominal clock.
 - **GPU compute** works in ordinary GL contexts and is on by default
-  (mesa-0008 to mesa-0025); a 2048 x 2048 matrix multiply takes about
-  21 ms (835 GFLOPS), or 17.7 ms (968 GFLOPS) with 8x8 outputs per
+  (mesa-0008 to mesa-0026); a 2048 x 2048 matrix multiply takes about
+  20 ms (863 GFLOPS), or 17.8 ms (966 GFLOPS) with 8x8 outputs per
   thread. No OpenCL or Vulkan yet.
 - **Camera:** works in Kamoso with the camera patch. The kernel log says
   `using temporal filter 0 on J613/J615 firmware 14.7`.
@@ -256,7 +257,7 @@ podman exec g15-compiler ninja -C $HOME/g15/mesa-src/build install
 ```
 
 Each fix is one commit with its number in the subject, "(mesa-0001)" to
-"(mesa-0025)".
+"(mesa-0026)".
 
 mesa-0002 and mesa-0003 apply to every program. Of mesa-0001, the
 draw-parameter tables and flat varyings are on by default (qualified with
