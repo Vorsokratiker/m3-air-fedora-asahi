@@ -113,6 +113,10 @@ def main():
                 pass
             except OSError:
                 rescan = 0
+            # Back from idle: powerdevil restores the keyboard level it saved
+            # before its idle dimming, which is not a choice by the user.
+            if time.monotonic() - last_input > CONF["IDLE_S"]:
+                grace_until = time.monotonic() + CONF["GRACE_S"]
             last_input = time.monotonic()
         # A manual change since our last write sets the full (dark) level.
         cur = int(rd(LED + "/brightness", str(written)))
@@ -129,8 +133,14 @@ def main():
             continue
         if cur != written:
             frac = written / full if full else 0
-            full = min(maxb, round(cur / frac)) if frac > 0.2 else cur
-            full = max(full, MIN_FULL)
+            if frac <= 0.2:
+                # Mid-fade or dimmed by us: the full level can't be told
+                # from this write, so follow it without storing.
+                log(f"outside change to {cur} while dim: followed (full level stays {full})")
+                written = cur
+                last_input = time.monotonic()
+                continue
+            full = max(MIN_FULL, min(maxb, round(cur / frac)))
             with open(STATE, "w") as f:
                 f.write(str(full))
             log(f"manual change to {cur}: full level now {full}")
