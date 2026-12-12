@@ -231,6 +231,27 @@ time. The cache still saves CPU and power. Raising the frame rate needs
 renders to overlap further (next pass's TA while the previous 3D runs,
 two queue pairs, as macOS does in runs O and P).
 
+**The firmware runs one queue pair's renders one after another (2026-12-12,
+`g15_job_timing=1`, 0020).** Over ~38,000 glmark2 renders (off-screen clear,
+windowed clear, off-screen build; stamps in GPU ticks, 24 per µs):
+
+| | clear off-screen | clear windowed | build off-screen |
+|---|---|---|---|
+| period, 3D done to next 3D done | 167 µs | 168 µs | 152 µs |
+| previous 3D done to next TA done | 103 µs | 106 µs | 107 µs |
+| TA done to own 3D done | 74 µs | 61 µs | 45 µs |
+| next render published before the previous 3D is done | 133 µs | 97 µs | 117 µs |
+| next TA done before the previous 3D done | 21 of 12,336 | 6 of 12,111 | 22 of 13,689 |
+
+The next render is already on the rings while the previous 3D runs
+(0016), yet its TA finishes ~105 µs *after* that 3D, practically every
+time: on one TA/3D queue pair the firmware does not start TA(N+1) until
+3D(N) is done. A clear's GPU work is a few µs, so the period is firmware
+time. macOS gets TA(N+1) beside 3D(N) by alternating two queue pairs per
+app for independent passes (run O); that is the next step of row 19, with
+the ordering rules it needs (passes that read or write the previous pass's
+targets must stay ordered).
+
 **Two compute commands on one ring** (first try 2026-12-10, hung).
 Ordinary GL compute has no per-queue state of that kind, so it can test the
 firmware alone. Branch `row15-overlap` lets ordinary compute jobs of one VM
