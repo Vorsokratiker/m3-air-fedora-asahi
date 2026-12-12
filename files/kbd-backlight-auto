@@ -17,6 +17,7 @@ import glob, math, os, select, struct, sys, time
 LED = "/sys/class/leds/kbd_backlight"
 STATE = "/var/lib/kbd-backlight-auto/level"
 CONF = {"LUX_FULL": 3.0, "LUX_OFF": 150.0, "IDLE_S": 30.0, "DEFAULT": 102.0, "GRACE_S": 10.0}
+MIN_FULL = 16          # stored full level never drops below this (~6 %)
 try:
     for line in open("/etc/kbd-backlight-auto.conf"):
         k, _, v = line.partition("=")
@@ -82,6 +83,8 @@ def main():
     os.makedirs(os.path.dirname(STATE), exist_ok=True)
     maxb = int(rd(LED + "/max_brightness", "255"))
     full = int(float(rd(STATE, CONF["DEFAULT"])))
+    if full < MIN_FULL:          # older versions could store 0 or 1
+        full = int(CONF["DEFAULT"])
     als = als_path()
     log(f"start: full level {full}/{maxb}, ALS {'yes' if als else 'no'}, conf {CONF}")
     fds, rescan = {}, 0.0
@@ -117,10 +120,17 @@ def main():
             log(f"outside change to {cur} after resume/screen-on: ignored (full level stays {full})")
             written = cur
             continue
+        if cur != written and cur == 0:
+            # Off by hand (or KDE dimming): stays off until the next input,
+            # but is never stored, or the light would stay dark for good.
+            log(f"outside change to 0: off for now (full level stays {full})")
+            written = 0
+            last_input = -1e9
+            continue
         if cur != written:
             frac = written / full if full else 0
             full = min(maxb, round(cur / frac)) if frac > 0.2 else cur
-            full = max(full, 1) if cur else 0
+            full = max(full, MIN_FULL)
             with open(STATE, "w") as f:
                 f.write(str(full))
             log(f"manual change to {cur}: full level now {full}")
