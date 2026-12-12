@@ -51,6 +51,7 @@ fetch them. The other changes are files in this repository.
 | Kernel 0015 | Lets up to 3 ordinary compute jobs of one client wait on the firmware ring behind the running one, as macOS does, instead of one GPU job at a time; fixes the UMA coherency epoch for a queued command (it repeated the running one's value and the firmware timed out). A small compute job takes ~80 µs instead of ~200 µs, `mix 500` 0.40 → 0.32 s; 277,000 jobs with four clients at once, 0 errors. Renders still run one at a time. `asahi.g15_inflight=1` restores the old behaviour; debugfs `asahi/g15_inflight` changes it at run time. |
 | Kernel 0016 | Lets the next render of a queue start while the previous one still runs (up to 2 in flight), as macOS does on one TA/3D queue pair, with per-render copies of the queue state that was shared. Also keeps an exited client's render page pool for about a second: after overlapped renders the GPU writes the pool's last returned pages back only when the next client renders, and freeing it at exit killed the firmware. glmark2-es2-gbm ~1150 → 2508 with the desktop on the CPU, 2184 beside the GPU desktop (0015: 1121-1319); 25 overlapped program exits, 735,000 jobs, 0 errors. `asahi.g15_render_inflight=1` restores the old behaviour; debugfs `asahi/g15_render_inflight` changes it at run time. |
 | Kernel 0017 | The GPU clock ioctl (`DRM_IOCTL_ASAHI_GET_TIME`) converted the CPU counter with the GPU's 24 MHz base clock, but the M3's counter runs at 1 GHz (`CNTFRQ_EL0`), so every timestamp was 41.67 times too large (94,643 s instead of 2,271 s). It now uses the counter's own frequency. The G15 timer queries of mesa-0016 don't need it. |
+| Kernel 0018 | The tile-buffer size per tile (3D register `0x10051`) was fixed at the single-target value and the command's sample size was ignored, so renders with more than 8 bytes per pixel (three or more colour targets) would overrun their tile memory. It now follows the command, as ten macOS render captures show (4, 8 or 16 blocks for 8, 16 or 32 bytes per pixel). Today's single-target renders are unchanged. With a test switch in Mesa (`ASAHI_G15_MRT`, not yet the default), 1–8 RGBA8 targets render exactly. |
 | [patches/m1n1-0001-t8122-gpu-regions.patch](patches/m1n1-0001-t8122-gpu-regions.patch) | m1n1 skipped the GPU on the M3 ("unsupported chip"). It now copies the GPU memory regions from Apple's device tree into `/chosen` (`asahi,gpu-uat-*`) for patch 0007. `build-m1n1-display.sh` includes it. |
 | Mesa mesa-0002 | On G15, Mesa offers only the buffer layouts it renders to (linear and uncompressed GPU-tiled, not compressed), so KWin can use modifiers on the Apple display driver. Without it, set `touch ~/.config/g15-plasma-no-modifiers`. |
 | Mesa mesa-0003 | Pads narrow GPU-tiled textures to the size the G15 kernel checks; rendering into a texture up to 16 px wide and taller than 128 px (Firefox draws such a 3x766 target) failed with EINVAL and aborted the program. |
@@ -228,7 +229,7 @@ podman exec g15-compiler bash -c "make -C $HOME/g15/kernel/linux O=$HOME/g15/ker
 ```
 
 Each fix is one commit with its number in the subject (`git -C
-~/g15/kernel/linux log --oneline` lists them, "(0001)" to "(0017)").
+~/g15/kernel/linux log --oneline` lists them, "(0001)" to "(0018)").
 
 To check that the new addresses are in the module (it should print a line
 containing `0103fff7`):
