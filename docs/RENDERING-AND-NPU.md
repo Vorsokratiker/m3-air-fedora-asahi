@@ -252,6 +252,26 @@ app for independent passes (run O); that is the next step of row 19, with
 the ordering rules it needs (passes that read or write the previous pass's
 targets must stay ordered).
 
+**Two queue pairs do not help; macOS is 3.5x faster on one queue
+(2026-12-12).** Kernel branch `row19-pairs` (renders of two queues of a VM
+in flight, the second queue's TVB at page IDs + 512 in VA windows 6-9) and
+Mesa branch `row19-ctx-queue` (one kernel queue per context) ran two
+threads of 64x64 render passes cleanly (73,000 jobs, all checks pass), but
+at 169-202 µs per pass, as one queue (172 µs). The same passes natively in
+macOS (`gpu-matmul rburst`, 3000 passes over 8 targets):
+
+| | macOS | Linux |
+|---|---|---|
+| one command buffer per pass, no waits | 48 µs | ~170 µs |
+| all passes in one command buffer | 56 µs | |
+| two queues in turn | 50 µs | 169-202 µs |
+| wait after each pass | 234 µs | ~235-350 µs |
+
+A lone render costs about the same on both, but macOS overlaps
+back-to-back passes on one queue and Linux does not: the floor is in what
+Linux sends, not in the hardware. Pi run R's `rburst 50` phase traces how
+macOS submits them.
+
 **Two compute commands on one ring** (first try 2026-12-10, hung).
 Ordinary GL compute has no per-queue state of that kind, so it can test the
 firmware alone. Branch `row15-overlap` lets ordinary compute jobs of one VM
