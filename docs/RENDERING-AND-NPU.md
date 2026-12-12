@@ -344,7 +344,9 @@ built-in profile (same file, section 4).
   G15 entry no longer gets `appledrm.no_10bit_formats=1` (patch 0004), and
   the session generator sets `allow_rgb10_configs=false` and
   `KWIN_DRM_PREFER_COLOR_DEPTH=24` only when the kernel still has that
-  option. The Chrome
+  option. The browser launcher set `allow_rgb10_configs=false` for Chrome
+  unconditionally until 2026-12-12; without it Chrome uses half-float
+  (AB4H) window buffers tagged for KWin, with the same colours. The Chrome
   test also found 2x2 shared targets that still failed the row-3 size check;
   mesa-0003 now pads those too. The packed 16-bit formats (565, 5551, 4444)
   should fit the same way and are not admitted yet.
