@@ -59,7 +59,7 @@ State on 2026-12-11:
 |---|---|---|---|
 | kernel 0001 (16 GB addresses) | The overlay hard-codes the GPU memory regions of a 24 GB J613 | **Done** (m1n1-0001, kernel 0007): m1n1 fills them in from Apple's device tree; 0001 stays as the fallback | 6 |
 | `fix-mesa-runpath.sh` | KWin ignores `LD_LIBRARY_PATH` | Install the G15 Mesa as the system Mesa (a package); no driver change | - |
-| Chrome's `--force-color-profile=srgb` | No RGBA16F render target | Tile-buffer state from the command | 2 |
+| Chrome's `--force-color-profile=srgb` | No RGBA16F render target | **Done** (kernel 0018, mesa-0031): switch removed from the launcher 2026-12-12 after a Chrome test (half-float WebGL targets and float16 canvases exact) | 2 |
 | `ASAHI_G15_FAKE_MSAA` | No MSAA | MSAA | 4 |
 | `ASAHI_G15_FAKE_ROBUSTNESS` | No robust buffer access, no reset status | Bounds-checked accesses; reset status once hangs recover | 7 |
 | `GSK_RENDERER=cairo` | GTK4's GL renderer draws blank windows | Trace the refusal with `AGX_G15_TRACE_TARGET=1`, then the matching piece | - |
@@ -351,8 +351,9 @@ built-in profile (same file, section 4).
 - **Tile-buffer state from the command.** RGBA16F (8 bytes per pixel) and
   several render targets change the tile-buffer size, so the kernel has to
   program the utile and sample registers from the command. A macOS capture
-  of such a render gives the values to check against. This removes Chrome's
-  `--force-color-profile=srgb`.
+  of such a render gives the values to check against. This removed Chrome's
+  `--force-color-profile=srgb` (done: kernel 0018, mesa-0031; launcher
+  without the switch since 2026-12-12).
 - **Thin targets (done 2026-12-01, mesa-0003).** The kernel rejected a
   3x766 target with EINVAL, although its dimension check accepts 1 to 8192
   pixels per side. A size series on a 16 GB J613 showed the pattern: every
@@ -830,7 +831,7 @@ day to day. Sizes are rough judgements, not time estimates.
 | 4 | R8, RG8, A8 and RGB10A2 render targets (**done**, mesa-0004, 10-bit desktop included) | Mesa | `ASAHI_G15_PROMOTE`, patch 0004, the 8-bit settings | tests | M |
 | 5 | Small (**done**, patch 0006, mesa-0005) and stencil-only (**done**, mesa-0006) depth/stencil targets | kernel, Mesa | skipped draws into small or stencil-only targets (plasmashell's 417x60 OSD, section 3; Chrome's canvas clips) | tests or a macOS capture | M |
 | 6 | GPU memory regions from Apple's device tree (**done**, m1n1-0001, patch 0007); power tables **blocked** on the T8122 fuse addresses and constants (section 6) | m1n1, device tree, overlay | kernel 0001's addresses (kept as fallback) | tests; for the power tables, static analysis of macOS's AGX kext | M |
-| 7 | Tile-buffer state from the command: RGBA16F, several targets (**done**: kernel 0018, blocks per tile from the sample size, checked against macOS trace run Q; mesa-0031, up to 8 targets / 32 bytes per pixel and RGBA16F by default, multi-target clears; Chrome without `--force-color-profile=srgb` untested) | kernel, Mesa | Chrome's colour-profile switch | macOS capture | M |
+| 7 | Tile-buffer state from the command: RGBA16F, several targets (**done**: kernel 0018, blocks per tile from the sample size, checked against macOS trace run Q; mesa-0031, up to 8 targets / 32 bytes per pixel and RGBA16F by default, multi-target clears; Chrome runs without `--force-color-profile=srgb` since 2026-12-12) | kernel, Mesa | Chrome's colour-profile switch | macOS capture | M |
 | 8 | Compute in GL contexts (**done**, 0008, mesa-0008, on by default since mesa-0014), spill memory (**done**, mesa-0010/0011), most of the M4 compute ABI (**done**, mesa-0009/0012); textures in compute, compute registers | Mesa, kernel | no GPU compute, glmark2's terrain scene refused | tests, port | L |
 | 9 | Recovery from hangs the firmware does not report | kernel | the reboot after a hang | macOS capture | L |
 | 10 | OpenCL (rusticl) | Mesa | no OpenCL | tests | M |

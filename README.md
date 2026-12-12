@@ -498,7 +498,7 @@ What the launchers set, and why:
 | `ASAHI_G15_FAKE_ROBUSTNESS=1` (Chrome) | Chrome only takes robust contexts. |
 | `ASAHI_G15_FAKE_MSAA=1` (Chrome) | ANGLE offers ES 3.0 only with `MAX_SAMPLES >= 4`; G15 has none, so multisampled buffers are created single-sampled (no anti-aliasing). |
 | Firefox: `gfx.webrender.all`, `gfx.webrender.compositor=false` | GPU renderer, one window buffer. |
-| Chrome: `--force-color-profile=srgb` | No half-float layers. G15 renders RGBA16F since mesa-0031, but Chrome has not been tested without this flag. Page content and canvases are drawn on the GPU since mesa-0006; before it, `--disable-gpu-rasterization` and `--disable-accelerated-2d-canvas` kept them on the CPU, because Skia's stencil paths and canvas clips need stencil-only targets. |
+| Chrome: `--force-color-profile=srgb` (removed 2026-12-12) | Not needed any more: G15 renders RGBA16F since mesa-0031, and Chrome without the flag draws half-float WebGL targets and float16 canvases exactly (checked against software Chrome). With HDR output forced (`--force-color-profile=scrgb-linear`) the window comes out about 4x too bright in KWin; no GPU errors, and the normal panel never uses that mode. Page content and canvases are drawn on the GPU since mesa-0006; before it, `--disable-gpu-rasterization` and `--disable-accelerated-2d-canvas` kept them on the CPU, because Skia's stencil paths and canvas clips need stencil-only targets. |
 
 **Hardware video decoding in Chrome (optional).** Build the VA-API bridge
 and pass its folder as a second argument:

@@ -94,9 +94,10 @@ chrome)
         export V4L2R_DISABLE_AV1=1
         vaapi="--enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,VaapiIgnoreDriverChecks"
     fi
-    # sRGB avoids half-float layers. Page content and canvases are drawn on
-    # the GPU since mesa-0006 (stencil-only targets, plan row 5).
-    exec "$CHROME" --ignore-gpu-blocklist --force-color-profile=srgb \
+    # No --force-color-profile=srgb: G15 renders Chrome's half-float
+    # (RGBA16F) layers since mesa-0031. Page content and canvases are drawn
+    # on the GPU since mesa-0006 (stencil-only targets, plan row 5).
+    exec "$CHROME" --ignore-gpu-blocklist \
         --ozone-platform=wayland $vaapi "$@"
     ;;
 esac
