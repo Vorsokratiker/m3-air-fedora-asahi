@@ -639,7 +639,7 @@ sample of 32 bytes or two of 16 in a 32x32 utile), and 4x MSAA's 32x16
 utiles hold half the pixels, so kernel 0022 admits four samples of 16
 bytes (0x10051 = 0x40010). mesa-0039 admits RGBA32F targets and the
 per-utile budget. 2x/4x RGBA32F are exact at 32-2048 px, with and without
-a tile reload; 244 of the multisample tests pass, plus the
+a tile reload; 243 of the 1031 multisample tests pass, plus the
 `gl_rgba32f-*` render and float fast-clear tests.
 `draw-buffers-alpha-to-one 4` now fails: its float target used to be
 refused entirely, so its test and reference draws were both dropped and
