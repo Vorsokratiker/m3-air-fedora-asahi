@@ -643,8 +643,11 @@ a tile reload; 243 of the 1031 multisample tests pass, plus the
 `gl_rgba32f-*` render and float fast-clear tests.
 `draw-buffers-alpha-to-one 4` now fails: its float target used to be
 refused entirely, so its test and reference draws were both dropped and
-matched. Now only the alpha-to-one draws are refused (a G15 blend gap,
-like the other blend refusals).
+matched. Then only the alpha-to-one draws were refused; mesa-0040 admits
+alpha-to-one (the Apple9 epilogue already forces source alpha to 1 after
+alpha-to-coverage; integer targets are left alone), and it and four more
+alpha-to-one tests pass: 249 multisample tests pass. Open: dual-source
+blending with alpha-to-one or alpha-to-coverage.
 
 ## 5. Compute
 
@@ -947,7 +950,7 @@ day to day. Sizes are rough judgements, not time estimates.
 | 9 | Recovery from hangs the firmware does not report | kernel | the reboot after a hang | macOS capture | L |
 | 10 | OpenCL (rusticl) | Mesa | no OpenCL | tests | M |
 | 11 | Vulkan (Honeykrisp on Apple9) | Mesa | no Vulkan, so no llama.cpp on the GPU | port | L |
-| 12 | MSAA (**done**: colour 0019, mesa-0032; depth/stencil 0021, mesa-0034; on by default mesa-0037; multisample disable mesa-0038; 4x RGBA32F 0022, mesa-0039) | kernel, Mesa | `ASAHI_G15_FAKE_MSAA` | macOS capture | L |
+| 12 | MSAA (**done**: colour 0019, mesa-0032; depth/stencil 0021, mesa-0034; on by default mesa-0037; multisample disable mesa-0038; 4x RGBA32F 0022, mesa-0039; alpha-to-one mesa-0040) | kernel, Mesa | `ASAHI_G15_FAKE_MSAA` | macOS capture | L |
 | 13 | Timestamps: GL timer queries (**done**, mesa-0016, from CPU timestamps); firmware timestamps | kernel, Mesa | no timer queries | macOS capture | M |
 | 14 | Robust buffer access and reset status | Mesa, kernel | `ASAHI_G15_FAKE_ROBUSTNESS` | new work, after row 9 | M |
 | 15 | ~~Wait for the firmware instead of 300 µs~~ (**done**, patch 0010: event-control counts, no wait); ~~the per-render fixed-section clear~~ (**done**, patch 0013, glmark2 +63 %); ~~more than one compute job in flight~~ (**done**, patch 0015, small compute job 2.5x faster); ~~more than one render in flight~~ (**done**, patch 0016, glmark2 about 2x); ~~dependent compute dispatches one job each~~ (**done**, mesa-0015, 9x); the firmware's ~160 µs pickup and ~70 µs completion remain | kernel | idle GPU time between renders | research, macOS capture | M-L |
