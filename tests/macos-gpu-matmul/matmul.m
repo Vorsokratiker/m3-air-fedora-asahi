@@ -15,6 +15,11 @@
 //                               (RGBA8, RGBA16F, 2 / 4 targets, 2x / 4x MSAA),
 //                               3 s apart, MARK lines, pixels checked
 //   ./gpu-matmul rarchive DIR   one MTLBinaryArchive per render pipeline
+//   ./gpu-matmul zrender        multisampled depth/stencil (run R): per
+//                               configuration a pass that clears and stores
+//                               depth, then one that loads it, 3 s apart,
+//                               MARK lines, pixels checked
+//   ./gpu-matmul zarchive DIR   one MTLBinaryArchive per zrender pipeline
 //
 // Every matmul checks 256 sampled elements against the CPU.
 
@@ -136,7 +141,18 @@ static NSString *const kSource = @
 "struct F2 { float4 c0 [[color(0)]]; float4 c1 [[color(1)]]; };\n"
 "fragment F2 f2(VOut in [[stage_in]]) { F2 o; o.c0 = K0; o.c1 = K1; return o; }\n"
 "struct F4 { float4 c0 [[color(0)]]; float4 c1 [[color(1)]]; float4 c2 [[color(2)]]; float4 c3 [[color(3)]]; };\n"
-"fragment F4 f4(VOut in [[stage_in]]) { F4 o; o.c0 = K0; o.c1 = K1; o.c2 = K2; o.c3 = K3; return o; }\n";
+"fragment F4 f4(VOut in [[stage_in]]) { F4 o; o.c0 = K0; o.c1 = K1; o.c2 = K2; o.c3 = K3; return o; }\n"
+// zrender (run R): the lower-left half at depth 0.25, a full-screen triangle
+// at depth 0.5, and a second colour.
+"vertex VOut vhalfz(uint vid [[vertex_id]]) {\n"
+"  float2 p[3] = { float2(-1, -1), float2(1, -1), float2(-1, 2) };\n"
+"  VOut o; o.pos = float4(p[vid % 3], 0.25, 1); return o;\n"
+"}\n"
+"vertex VOut vfullz(uint vid [[vertex_id]]) {\n"
+"  float2 p[3] = { float2(-1, -1), float2(3, -1), float2(-1, 3) };\n"
+"  VOut o; o.pos = float4(p[vid % 3], 0.5, 1); return o;\n"
+"}\n"
+"fragment float4 f1b(VOut in [[stage_in]]) { return K1; }\n";
 
 typedef struct {
    const char *name, *function, *macros;  // macros: "K=V,K=V"
@@ -589,11 +605,237 @@ static void render_archive(const char *dir)
    }
 }
 
+// ---- multisampled depth / stencil (TRACE.md run R) ----
+// Pass 1 clears colour (0) and depth (1.0) / stencil (0), draws the
+// lower-left half at depth 0.25 in K0 (stencil: writes 1 there) and stores
+// colour and depth/stencil (the multisampled attachments) plus the colour
+// resolve. Pass 2 loads them all and draws a full-screen triangle at depth
+// 0.5 in K1 with depth test LESS (stencil: test NOT_EQUAL 1), so K1 only
+// lands outside the first triangle if the depth/stencil samples survived.
+// The one-pass variants: depth discarded at the end (DontCare, as apps do),
+// and depth resolved (sample 0) into a single-sample texture.
+typedef enum { Z_TWO_PASS, Z_DISCARD, Z_RESOLVE } ZMode;
+typedef struct {
+   const char *name;
+   unsigned samples;
+   MTLPixelFormat zfmt;
+   bool depth, stencil; // which test pass 2 uses / which planes exist
+   ZMode mode;
+} ZSpec;
+
+#define D32F MTLPixelFormatDepth32Float
+static const ZSpec kZRenders[] = {
+   {"z_d32f",            1, D32F, true, false, Z_TWO_PASS},
+   {"z_d32f_msaa4",      4, D32F, true, false, Z_TWO_PASS},
+   {"z_d32f_msaa2",      2, D32F, true, false, Z_TWO_PASS},
+   {"z_d16_msaa4",       4, MTLPixelFormatDepth16Unorm, true, false, Z_TWO_PASS},
+   {"z_d32fs8_msaa4",    4, MTLPixelFormatDepth32Float_Stencil8, true, true, Z_TWO_PASS},
+   {"z_s8_msaa4",        4, MTLPixelFormatStencil8, false, true, Z_TWO_PASS},
+   {"z_d32f_msaa4_discard", 4, D32F, true, false, Z_DISCARD},
+   {"z_d32f_msaa4_resolve", 4, D32F, true, false, Z_RESOLVE},
+};
+#define NZRENDERS (sizeof(kZRenders) / sizeof(kZRenders[0]))
+
+static bool z_has_depth(MTLPixelFormat f) { return f != MTLPixelFormatStencil8; }
+static bool z_has_stencil(MTLPixelFormat f)
+{
+   return f == MTLPixelFormatStencil8 || f == MTLPixelFormatDepth32Float_Stencil8;
+}
+
+static MTLRenderPipelineDescriptor *z_desc(const ZSpec *z, bool second)
+{
+   if (!gRenderLib) {
+      NSError *err = nil;
+      gRenderLib = [gDev newLibraryWithSource:kSource options:[MTLCompileOptions new] error:&err];
+      if (!gRenderLib) { fprintf(stderr, "render compile: %s\n", err.description.UTF8String); exit(1); }
+   }
+   MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+   d.vertexFunction = [gRenderLib newFunctionWithName:second ? @"vfullz" : @"vhalfz"];
+   d.fragmentFunction = [gRenderLib newFunctionWithName:second ? @"f1b" : @"f1"];
+   d.rasterSampleCount = z->samples;
+   d.colorAttachments[0].pixelFormat = RGBA8;
+   if (z_has_depth(z->zfmt)) d.depthAttachmentPixelFormat = z->zfmt;
+   if (z_has_stencil(z->zfmt)) d.stencilAttachmentPixelFormat = z->zfmt;
+   return d;
+}
+
+static id<MTLDepthStencilState> z_state(const ZSpec *z, bool second)
+{
+   MTLDepthStencilDescriptor *d = [MTLDepthStencilDescriptor new];
+   if (z->depth) {
+      d.depthCompareFunction = MTLCompareFunctionLess;
+      d.depthWriteEnabled = YES;
+   }
+   if (z->stencil) {
+      MTLStencilDescriptor *s = [MTLStencilDescriptor new];
+      s.stencilCompareFunction = second ? MTLCompareFunctionNotEqual : MTLCompareFunctionAlways;
+      s.depthStencilPassOperation = second ? MTLStencilOperationKeep : MTLStencilOperationReplace;
+      s.readMask = s.writeMask = 0xff;
+      d.frontFaceStencil = d.backFaceStencil = s;
+   }
+   return [gDev newDepthStencilStateWithDescriptor:d];
+}
+
+static void z_one(const ZSpec *z)
+{
+   NSError *err = nil;
+   bool two = z->mode == Z_TWO_PASS;
+   id<MTLRenderPipelineState> pso[2];
+   for (unsigned i = 0; i < (two ? 2u : 1u); i++) {
+      pso[i] = [gDev newRenderPipelineStateWithDescriptor:z_desc(z, i) error:&err];
+      if (!pso[i]) { printf("FAIL: %s pipeline %u: %s\n", z->name, i, err.description.UTF8String); return; }
+   }
+   bool ms = z->samples > 1;
+   MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:RGBA8
+      width:RSIZE height:RSIZE mipmapped:NO];
+   td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+   td.storageMode = MTLStorageModeShared;
+   id<MTLTexture> out = [gDev newTextureWithDescriptor:td];
+   id<MTLTexture> color = out;
+   if (ms) {
+      MTLTextureDescriptor *md = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:RGBA8
+         width:RSIZE height:RSIZE mipmapped:NO];
+      md.textureType = MTLTextureType2DMultisample;
+      md.sampleCount = z->samples;
+      md.usage = MTLTextureUsageRenderTarget;
+      md.storageMode = MTLStorageModePrivate;
+      color = [gDev newTextureWithDescriptor:md];
+   }
+   MTLTextureDescriptor *zd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:z->zfmt
+      width:RSIZE height:RSIZE mipmapped:NO];
+   if (ms) {
+      zd.textureType = MTLTextureType2DMultisample;
+      zd.sampleCount = z->samples;
+   }
+   zd.usage = MTLTextureUsageRenderTarget;
+   zd.storageMode = MTLStorageModePrivate;
+   id<MTLTexture> zt = [gDev newTextureWithDescriptor:zd];
+   id<MTLTexture> zres = nil;
+   if (z->mode == Z_RESOLVE) {
+      MTLTextureDescriptor *rd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:z->zfmt
+         width:RSIZE height:RSIZE mipmapped:NO];
+      rd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+      rd.storageMode = MTLStorageModePrivate;
+      zres = [gDev newTextureWithDescriptor:rd];
+   }
+   for (unsigned i = 0; i < (two ? 2u : 1u); i++) {
+      MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+      MTLRenderPassColorAttachmentDescriptor *c = pass.colorAttachments[0];
+      c.texture = color;
+      c.clearColor = MTLClearColorMake(0, 0, 0, 0);
+      c.loadAction = i ? MTLLoadActionLoad : MTLLoadActionClear;
+      if (ms) {
+         c.resolveTexture = out;
+         c.storeAction = two && !i ? MTLStoreActionStoreAndMultisampleResolve
+                                   : MTLStoreActionMultisampleResolve;
+      } else {
+         c.storeAction = MTLStoreActionStore;
+      }
+      MTLLoadAction zload = i ? MTLLoadActionLoad : MTLLoadActionClear;
+      MTLStoreAction zstore = z->mode == Z_DISCARD ? MTLStoreActionDontCare
+                            : z->mode == Z_RESOLVE ? MTLStoreActionMultisampleResolve
+                            : MTLStoreActionStore;
+      if (z_has_depth(z->zfmt)) {
+         pass.depthAttachment.texture = zt;
+         pass.depthAttachment.clearDepth = 1.0;
+         pass.depthAttachment.loadAction = zload;
+         pass.depthAttachment.storeAction = zstore;
+         if (zres) {
+            pass.depthAttachment.resolveTexture = zres;
+            pass.depthAttachment.depthResolveFilter = MTLMultisampleDepthResolveFilterSample0;
+         }
+      }
+      if (z_has_stencil(z->zfmt)) {
+         pass.stencilAttachment.texture = zt;
+         pass.stencilAttachment.clearStencil = 0;
+         pass.stencilAttachment.loadAction = zload;
+         pass.stencilAttachment.storeAction =
+            z->mode == Z_RESOLVE ? MTLStoreActionDontCare : zstore;
+      }
+      id<MTLCommandBuffer> cb = [gQueue commandBuffer];
+      id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
+      [enc setRenderPipelineState:pso[i]];
+      [enc setDepthStencilState:z_state(z, i)];
+      if (z->stencil) [enc setStencilReferenceValue:1];
+      [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+      [enc endEncoding];
+      [cb commit];
+      [cb waitUntilCompleted];
+      if (cb.error)
+         printf("  %s pass %u: command buffer error: %s\n", z->name, i, cb.error.description.UTF8String);
+      if (two && !i) {
+         char tag[64];
+         snprintf(tag, sizeof tag, "%s_load", z->name);
+         sleep(1);
+         mark(tag);
+      }
+   }
+
+   // One pass: K0 times coverage over cleared 0, as in render_one. Two
+   // passes: K0 inside the first triangle, K1 outside, edge pixels a blend
+   // K1 + (K0 - K1) f (f from green: K0 0.5, K1 0).
+   const float *k0 = kColors[0], k1[4] = {1.0f, 0.0f, 0.5f, 1.0f};
+   unsigned bad = 0, full = 0, empty = 0, partial = 0;
+   float *rgba = malloc(RSIZE * RSIZE * 16);
+   read_tex(out, RGBA8, rgba);
+   float tol = 2.5f / 255;
+   for (unsigned i = 0; i < RSIZE * RSIZE; i++) {
+      const float *g = rgba + 4 * i;
+      float f = two ? g[1] / 0.5f : g[3] / k0[3];
+      bool ok = true;
+      for (unsigned ch = 0; ch < 4; ch++) {
+         float want = two ? k1[ch] + (k0[ch] - k1[ch]) * f : k0[ch] * f;
+         ok &= fabsf(g[ch] - want) <= tol;
+      }
+      if (!ok) { bad++; continue; }
+      if (f > 1 - tol) full++;
+      else if (f < tol) empty++;
+      else partial++;
+   }
+   free(rgba);
+   bool ok = !bad && full && empty && (!ms || partial);
+   printf("%s: zrender %s, %u samples, %s: %u inside, %u outside, %u partial, %u wrong pixels\n",
+          ok ? "PASS" : "FAIL", z->name, z->samples,
+          two ? "store + load" : z->mode == Z_DISCARD ? "depth discarded" : "depth resolved",
+          full, empty, partial, bad);
+}
+
+static void zrender_all(void)
+{
+   sleep(3);
+   for (unsigned i = 0; i < NZRENDERS; i++) {
+      mark(kZRenders[i].name);
+      z_one(&kZRenders[i]);
+      fflush(stdout);
+      sleep(3);
+   }
+   mark("end");
+}
+
+static void z_archive(const char *dir)
+{
+   for (unsigned i = 0; i < NZRENDERS; i++) {
+      for (unsigned p = 0; p < (kZRenders[i].mode == Z_TWO_PASS ? 2u : 1u); p++) {
+         NSError *err = nil;
+         id<MTLBinaryArchive> ar = [gDev newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new] error:&err];
+         if (![ar addRenderPipelineFunctionsWithDescriptor:z_desc(&kZRenders[i], p) error:&err]) {
+            printf("ARCHIVE %s pass %u: add failed: %s\n", kZRenders[i].name, p, err.description.UTF8String);
+            continue;
+         }
+         NSString *path = [NSString stringWithFormat:@"%s/%s_p%u.metallib-archive", dir, kZRenders[i].name, p];
+         if (![ar serializeToURL:[NSURL fileURLWithPath:path] error:&err])
+            printf("ARCHIVE %s pass %u: serialize failed: %s\n", kZRenders[i].name, p, err.description.UTF8String);
+         else
+            printf("ARCHIVE %s pass %u -> %s\n", kZRenders[i].name, p, path.UTF8String);
+      }
+   }
+}
+
 int main(int argc, const char **argv)
 {
    @autoreleasepool {
       if (argc < 2) {
-         fprintf(stderr, "usage: %s bench | info | archive DIR | trace | render | rarchive DIR\n", argv[0]);
+         fprintf(stderr, "usage: %s bench | info | archive DIR | trace | render | rarchive DIR | zrender | zarchive DIR\n", argv[0]);
          return 2;
       }
       gDev = MTLCreateSystemDefaultDevice();
@@ -612,6 +854,10 @@ int main(int argc, const char **argv)
          render_all();
       else if (!strcmp(argv[1], "rarchive") && argc > 2)
          render_archive(argv[2]);
+      else if (!strcmp(argv[1], "zrender"))
+         zrender_all();
+      else if (!strcmp(argv[1], "zarchive") && argc > 2)
+         z_archive(argv[2]);
       else
          return 2;
    }
