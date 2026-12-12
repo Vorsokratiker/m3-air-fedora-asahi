@@ -20,6 +20,12 @@
 //                               depth, then one that loads it, 3 s apart,
 //                               MARK lines, pixels checked
 //   ./gpu-matmul zarchive DIR   one MTLBinaryArchive per zrender pipeline
+//   ./gpu-matmul rburst [N]     native reference for Linux row 19: N tiny
+//                               render passes (64x64, clear + one draw, 8
+//                               targets in turn), us per pass for: one
+//                               command buffer each, all in one command
+//                               buffer, two queues in turn, waiting after
+//                               each (fully serial)
 //
 // Every matmul checks 256 sampled elements against the CPU.
 
@@ -831,11 +837,83 @@ static void z_archive(const char *dir)
    }
 }
 
+// ---- tiny render pass throughput (Linux row 19 reference) ----
+static double now_us(void)
+{
+   struct timespec t;
+   clock_gettime(CLOCK_MONOTONIC, &t);
+   return t.tv_sec * 1e6 + t.tv_nsec / 1e3;
+}
+
+static void rburst(unsigned n)
+{
+   NSError *err = nil;
+   if (!gRenderLib) {
+      gRenderLib = [gDev newLibraryWithSource:kSource options:[MTLCompileOptions new] error:&err];
+      if (!gRenderLib) { fprintf(stderr, "render compile: %s\n", err.description.UTF8String); exit(1); }
+   }
+   MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+   d.vertexFunction = [gRenderLib newFunctionWithName:@"vhalf"];
+   d.fragmentFunction = [gRenderLib newFunctionWithName:@"f1"];
+   d.colorAttachments[0].pixelFormat = RGBA8;
+   id<MTLRenderPipelineState> pso = [gDev newRenderPipelineStateWithDescriptor:d error:&err];
+   if (!pso) { printf("FAIL rburst pipeline: %s\n", err.description.UTF8String); return; }
+   enum { K = 8 };
+   id<MTLTexture> tex[K];
+   for (unsigned k = 0; k < K; k++) {
+      MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:RGBA8
+         width:64 height:64 mipmapped:NO];
+      td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+      td.storageMode = MTLStorageModePrivate;
+      tex[k] = [gDev newTextureWithDescriptor:td];
+   }
+   id<MTLCommandQueue> q2 = [gDev newCommandQueue];
+   void (^encode)(id<MTLCommandBuffer>, unsigned) = ^(id<MTLCommandBuffer> cb, unsigned i) {
+      MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+      pass.colorAttachments[0].texture = tex[i % K];
+      pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+      pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+      pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+      id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
+      [enc setRenderPipelineState:pso];
+      [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+      [enc endEncoding];
+   };
+   for (int mode = 0; mode < 4; mode++) {
+      for (int rep = 0; rep < 2; rep++) { // rep 0 warms up
+         double t0 = now_us();
+         id<MTLCommandBuffer> last = nil, last2 = nil;
+         if (mode == 1) {
+            last = [gQueue commandBuffer];
+            for (unsigned i = 0; i < n; i++) encode(last, i);
+            [last commit];
+         } else {
+            for (unsigned i = 0; i < n; i++) {
+               id<MTLCommandQueue> q = (mode == 2 && (i & 1)) ? q2 : gQueue;
+               id<MTLCommandBuffer> cb = [q commandBuffer];
+               encode(cb, i);
+               [cb commit];
+               if (mode == 3) [cb waitUntilCompleted];
+               if (q == q2) last2 = cb; else last = cb;
+            }
+         }
+         [last waitUntilCompleted];
+         [last2 waitUntilCompleted];
+         double us = (now_us() - t0) / n;
+         const char *names[] = {"one command buffer per pass", "all passes in one command buffer",
+                                "two queues in turn", "wait after each pass"};
+         if (rep)
+            printf("RBURST %-34s %u passes: %.1f us per pass%s\n", names[mode], n, us,
+                   last.error ? " (command buffer error)" : "");
+      }
+   }
+}
+
 int main(int argc, const char **argv)
 {
    @autoreleasepool {
       if (argc < 2) {
-         fprintf(stderr, "usage: %s bench | info | archive DIR | trace | render | rarchive DIR | zrender | zarchive DIR\n", argv[0]);
+         fprintf(stderr, "usage: %s bench | info | archive DIR | trace | render | rarchive DIR | zrender | zarchive DIR | rburst [N]\n", argv[0]);
          return 2;
       }
       gDev = MTLCreateSystemDefaultDevice();
@@ -854,6 +932,8 @@ int main(int argc, const char **argv)
          render_all();
       else if (!strcmp(argv[1], "rarchive") && argc > 2)
          render_archive(argv[2]);
+      else if (!strcmp(argv[1], "rburst"))
+         rburst(argc > 2 ? (unsigned)atoi(argv[2]) : 3000);
       else if (!strcmp(argv[1], "zrender"))
          zrender_all();
       else if (!strcmp(argv[1], "zarchive") && argc > 2)
