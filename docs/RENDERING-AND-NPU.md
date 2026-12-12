@@ -607,8 +607,17 @@ mesa-0032, opt-in `ASAHI_G15_MSAA=1`): run Q's 2x/4x captures give the
 utile configuration (3D 0x10009, TA 0x10149, 0x16068 bits 40-43), the
 sample count in 0x10051, utile-counted region/TPC/macrotile sizes and the
 3D command's sample words; 2x/4x RGBA8 and RGBA16F render and resolve
-exactly. Left: multisampled depth/stencil (ZLS with samples; no macOS
-capture yet), then MSAA by default in place of `ASAHI_G15_FAKE_MSAA`.
+exactly. Multisampled depth/stencil is **done** in Mesa (mesa-0034, same
+opt-in): Pi run R's zrender capture shows the ZLS control word (3D 0x15319)
+does not change with 1, 2 or 4 samples; between 1x and 2x/4x only the Z
+load/store bases (0x15329/0x15331) and their metadata bases move, and the
+buffer grows with the sample count (256x256 Z32F: 256 KiB, 512 KiB at 2x,
+1 MiB at 4x), the layout Mesa already allocates. `g15-compute zmsaa`
+(2x/4x, Z32F, Z16, Z24S8, Z32FS8, S8, 32-2048 px, depth/stencil stored by
+one render and reloaded by the next) is exact. The kernel's depth/stencil
+bounds check still counts one sample's pages (it under-checks a
+multisampled buffer, so these renders pass); its fix waits for a boot
+test. Left: MSAA by default in place of `ASAHI_G15_FAKE_MSAA`.
 
 ## 5. Compute
 
@@ -911,7 +920,7 @@ day to day. Sizes are rough judgements, not time estimates.
 | 9 | Recovery from hangs the firmware does not report | kernel | the reboot after a hang | macOS capture | L |
 | 10 | OpenCL (rusticl) | Mesa | no OpenCL | tests | M |
 | 11 | Vulkan (Honeykrisp on Apple9) | Mesa | no Vulkan, so no llama.cpp on the GPU | port | L |
-| 12 | MSAA (colour **done**, 0019, mesa-0032, opt-in `ASAHI_G15_MSAA=1`; multisampled depth/stencil open) | kernel, Mesa | `ASAHI_G15_FAKE_MSAA` | macOS capture | L |
+| 12 | MSAA (colour **done**, 0019, mesa-0032; depth/stencil **done**, mesa-0034; both opt-in `ASAHI_G15_MSAA=1`, default next) | kernel, Mesa | `ASAHI_G15_FAKE_MSAA` | macOS capture | L |
 | 13 | Timestamps: GL timer queries (**done**, mesa-0016, from CPU timestamps); firmware timestamps | kernel, Mesa | no timer queries | macOS capture | M |
 | 14 | Robust buffer access and reset status | Mesa, kernel | `ASAHI_G15_FAKE_ROBUSTNESS` | new work, after row 9 | M |
 | 15 | ~~Wait for the firmware instead of 300 µs~~ (**done**, patch 0010: event-control counts, no wait); ~~the per-render fixed-section clear~~ (**done**, patch 0013, glmark2 +63 %); ~~more than one compute job in flight~~ (**done**, patch 0015, small compute job 2.5x faster); ~~more than one render in flight~~ (**done**, patch 0016, glmark2 about 2x); ~~dependent compute dispatches one job each~~ (**done**, mesa-0015, 9x); the firmware's ~160 µs pickup and ~70 µs completion remain | kernel | idle GPU time between renders | research, macOS capture | M-L |
