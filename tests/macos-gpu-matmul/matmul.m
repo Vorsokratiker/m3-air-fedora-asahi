@@ -26,6 +26,10 @@
 //                               command buffer each, all in one command
 //                               buffer, two queues in turn, waiting after
 //                               each (fully serial)
+//   ./gpu-matmul rheavy [N] [MS] run S: N render passes of ~MS ms GPU time
+//                               (default 8, 200), heavy fragment or vertex
+//                               shader, MARK per mode, GPU start/end per
+//                               command buffer (do they overlap?)
 //
 // Every matmul checks 256 sampled elements against the CPU.
 
@@ -158,7 +162,20 @@ static NSString *const kSource = @
 "  float2 p[3] = { float2(-1, -1), float2(3, -1), float2(-1, 3) };\n"
 "  VOut o; o.pos = float4(p[vid % 3], 0.5, 1); return o;\n"
 "}\n"
-"fragment float4 f1b(VOut in [[stage_in]]) { return K1; }\n";
+"fragment float4 f1b(VOut in [[stage_in]]) { return K1; }\n"
+// rheavy (run S): a dependent FMA chain of `it` steps per vertex or pixel,
+// so one pass takes ~200 ms of GPU time and passes queue under the hypervisor.
+"vertex VOut vheavy(uint vid [[vertex_id]], constant uint &it [[buffer(0)]]) {\n"
+"  float2 p[3] = { float2(-1, -1), float2(3, -1), float2(-1, 3) };\n"
+"  float x = float(vid) * 1e-7f;\n"
+"  for (uint i = 0; i < it; i++) x = fma(x, 0.9999999f, 1e-7f);\n"
+"  VOut o; o.pos = float4(p[vid % 3], 0, 1.0f + x * 1e-20f); return o;\n"
+"}\n"
+"fragment float4 fheavy(VOut in [[stage_in]], constant uint &it [[buffer(0)]]) {\n"
+"  float x = in.pos.x * 1e-7f;\n"
+"  for (uint i = 0; i < it; i++) x = fma(x, 0.9999999f, 1e-7f);\n"
+"  return K0 + x * 1e-20f;\n"
+"}\n";
 
 typedef struct {
    const char *name, *function, *macros;  // macros: "K=V,K=V"
@@ -859,13 +876,13 @@ static void rburst(unsigned n)
    id<MTLRenderPipelineState> pso = [gDev newRenderPipelineStateWithDescriptor:d error:&err];
    if (!pso) { printf("FAIL rburst pipeline: %s\n", err.description.UTF8String); return; }
    enum { K = 8 };
-   id<MTLTexture> tex[K];
+   NSMutableArray<id<MTLTexture>> *tex = [NSMutableArray arrayWithCapacity:K];
    for (unsigned k = 0; k < K; k++) {
       MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:RGBA8
          width:64 height:64 mipmapped:NO];
       td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
       td.storageMode = MTLStorageModePrivate;
-      tex[k] = [gDev newTextureWithDescriptor:td];
+      [tex addObject:[gDev newTextureWithDescriptor:td]];
    }
    id<MTLCommandQueue> q2 = [gDev newCommandQueue];
    void (^encode)(id<MTLCommandBuffer>, unsigned) = ^(id<MTLCommandBuffer> cb, unsigned i) {
@@ -909,11 +926,129 @@ static void rburst(unsigned n)
    }
 }
 
+// ---- heavy render passes that queue even under the hypervisor (run S) ----
+// Each pass carries ~MS ms of GPU work in its fragment shader (or its vertex
+// shader), far longer than a traced kick (~35 ms), so macOS has the next
+// passes on the rings while one runs: the trace shows whether TA(N+1) runs
+// beside 3D(N) on one queue, and what macOS writes for a queued render.
+static id<MTLRenderPipelineState> rh_pso(NSString *vs, NSString *fs)
+{
+   NSError *err = nil;
+   MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+   d.vertexFunction = [gRenderLib newFunctionWithName:vs];
+   d.fragmentFunction = [gRenderLib newFunctionWithName:fs];
+   d.colorAttachments[0].pixelFormat = RGBA8;
+   id<MTLRenderPipelineState> pso = [gDev newRenderPipelineStateWithDescriptor:d error:&err];
+   if (!pso) { printf("FAIL rheavy pipeline %s/%s: %s\n", vs.UTF8String, fs.UTF8String, err.description.UTF8String); exit(1); }
+   return pso;
+}
+
+static void rheavy(unsigned n, unsigned target_ms)
+{
+   NSError *err = nil;
+   if (!gRenderLib) {
+      gRenderLib = [gDev newLibraryWithSource:kSource options:[MTLCompileOptions new] error:&err];
+      if (!gRenderLib) { fprintf(stderr, "render compile: %s\n", err.description.UTF8String); exit(1); }
+   }
+   id<MTLRenderPipelineState> pf = rh_pso(@"vfull", @"fheavy");  // heavy 3D
+   id<MTLRenderPipelineState> pv = rh_pso(@"vheavy", @"f1");     // heavy TA
+   enum { K = 8 };
+   NSMutableArray<id<MTLTexture>> *tex = [NSMutableArray arrayWithCapacity:K];
+   for (unsigned k = 0; k < K; k++) {
+      MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:RGBA8
+         width:64 height:64 mipmapped:NO];
+      td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+      td.storageMode = MTLStorageModePrivate;
+      [tex addObject:[gDev newTextureWithDescriptor:td]];
+   }
+   __block unsigned itf = 0, itv = 0;
+   // heavy: 0 = fragment, 1 = vertex; load: keep the previous contents
+   void (^encode)(id<MTLCommandBuffer>, unsigned, int, bool) = ^(id<MTLCommandBuffer> cb, unsigned t, int heavy, bool load) {
+      MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+      pass.colorAttachments[0].texture = tex[t % K];
+      pass.colorAttachments[0].loadAction = load ? MTLLoadActionLoad : MTLLoadActionClear;
+      pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+      pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+      id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
+      [enc setRenderPipelineState:heavy ? pv : pf];
+      unsigned it = heavy ? itv : itf;
+      if (heavy) [enc setVertexBytes:&it length:4 atIndex:0];
+      else [enc setFragmentBytes:&it length:4 atIndex:0];
+      [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+      [enc endEncoding];
+   };
+   // Calibrate each shader to target_ms of GPU time for one lone pass.
+   for (int heavy = 0; heavy < 2; heavy++) {
+      unsigned *it = heavy ? &itv : &itf;
+      double ms = 0;
+      for (*it = 4096;; ) {
+         id<MTLCommandBuffer> cb = [gQueue commandBuffer];
+         encode(cb, 0, heavy, false);
+         [cb commit];
+         [cb waitUntilCompleted];
+         ms = (cb.GPUEndTime - cb.GPUStartTime) * 1e3;
+         if (ms >= target_ms / 8.0 || *it >= (1u << 30)) break;
+         *it *= 4;
+      }
+      double scaled = *it * (target_ms / (ms > 0.001 ? ms : 0.001));
+      *it = scaled > 2e9 ? 2000000000u : (unsigned)scaled;
+      id<MTLCommandBuffer> cb = [gQueue commandBuffer];
+      encode(cb, 0, heavy, false);
+      [cb commit];
+      [cb waitUntilCompleted];
+      printf("RHEAVY calibrate %s: %u steps -> %.1f ms GPU per lone pass\n",
+             heavy ? "vertex" : "fragment", *it, (cb.GPUEndTime - cb.GPUStartTime) * 1e3);
+   }
+   struct { const char *name; int heavy; bool onecb, dep; } modes[] = {
+      { "rh_frag_cb",   0, false, false }, // heavy 3D, 8 targets, one command buffer per pass
+      { "rh_frag_onecb",0, true,  false }, // heavy 3D, 8 targets, all passes in one command buffer
+      { "rh_frag_dep",  0, false, true  }, // heavy 3D, one target, each pass loads the previous one
+      { "rh_vert_cb",   1, false, false }, // heavy TA, 8 targets, one command buffer per pass
+   };
+   sleep(3);
+   for (unsigned m = 0; m < sizeof(modes) / sizeof(modes[0]); m++) {
+      mark(modes[m].name);
+      NSMutableArray<id<MTLCommandBuffer>> *cbs = [NSMutableArray array];
+      double t0 = now_us();
+      if (modes[m].onecb) {
+         id<MTLCommandBuffer> cb = [gQueue commandBuffer];
+         for (unsigned i = 0; i < n; i++) encode(cb, i, modes[m].heavy, false);
+         [cb commit];
+         [cbs addObject:cb];
+      } else {
+         for (unsigned i = 0; i < n; i++) {
+            id<MTLCommandBuffer> cb = [gQueue commandBuffer];
+            encode(cb, modes[m].dep ? 0 : i, modes[m].heavy, modes[m].dep && i > 0);
+            [cb commit];
+            [cbs addObject:cb];
+         }
+      }
+      [cbs.lastObject waitUntilCompleted];
+      double wall = (now_us() - t0) / 1e3;
+      double s0 = cbs[0].GPUStartTime, prev_end = 0;
+      unsigned over = 0;
+      for (unsigned i = 0; i < cbs.count; i++) {
+         id<MTLCommandBuffer> cb = cbs[i];
+         double s = (cb.GPUStartTime - s0) * 1e3, e = (cb.GPUEndTime - s0) * 1e3;
+         if (i && s < prev_end) over++;
+         printf("RHEAVY %s cb %u: GPU %.2f .. %.2f ms (%.2f)%s%s\n", modes[m].name, i, s, e, e - s,
+                i && s < prev_end ? " starts before the previous cb ends" : "",
+                cb.error ? " ERROR" : "");
+         prev_end = e;
+      }
+      printf("RHEAVY %s: %u passes, %.1f ms wall, %.1f ms per pass, %u command buffers start before the previous ends\n",
+             modes[m].name, n, wall, wall / n, over);
+      fflush(stdout);
+      sleep(3);
+   }
+   mark("end");
+}
+
 int main(int argc, const char **argv)
 {
    @autoreleasepool {
       if (argc < 2) {
-         fprintf(stderr, "usage: %s bench | info | archive DIR | trace | render | rarchive DIR | zrender | zarchive DIR | rburst [N]\n", argv[0]);
+         fprintf(stderr, "usage: %s bench | info | archive DIR | trace | render | rarchive DIR | zrender | zarchive DIR | rburst [N] | rheavy [N] [MS]\n", argv[0]);
          return 2;
       }
       gDev = MTLCreateSystemDefaultDevice();
@@ -934,6 +1069,8 @@ int main(int argc, const char **argv)
          render_archive(argv[2]);
       else if (!strcmp(argv[1], "rburst"))
          rburst(argc > 2 ? (unsigned)atoi(argv[2]) : 3000);
+      else if (!strcmp(argv[1], "rheavy"))
+         rheavy(argc > 2 ? (unsigned)atoi(argv[2]) : 8, argc > 3 ? (unsigned)atoi(argv[3]) : 200);
       else if (!strcmp(argv[1], "zrender"))
          zrender_all();
       else if (!strcmp(argv[1], "zarchive") && argc > 2)
