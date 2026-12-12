@@ -614,10 +614,10 @@ load/store bases (0x15329/0x15331) and their metadata bases move, and the
 buffer grows with the sample count (256x256 Z32F: 256 KiB, 512 KiB at 2x,
 1 MiB at 4x), the layout Mesa already allocates. `g15-compute zmsaa`
 (2x/4x, Z32F, Z16, Z24S8, Z32FS8, S8, 32-2048 px, depth/stencil stored by
-one render and reloaded by the next) is exact. The kernel's depth/stencil
-bounds check still counts one sample's pages (it under-checks a
-multisampled buffer, so these renders pass); its fix waits for a boot
-test. Left: MSAA by default in place of `ASAHI_G15_FAKE_MSAA`.
+one render and reloaded by the next) is exact. Kernel 0021 bounds
+the depth/stencil buffer by its sample count (before, it counted one
+sample's pages and so under-checked multisampled buffers); 120 of 120
+cases exact on it. Left: MSAA by default in place of `ASAHI_G15_FAKE_MSAA`.
 
 ## 5. Compute
 
