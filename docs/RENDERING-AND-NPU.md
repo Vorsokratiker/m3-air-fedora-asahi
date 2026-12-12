@@ -653,9 +653,16 @@ unqualified discard. Counted now; target 0's coverage mask also reaches
 the other draw buffers (the epilogue stored them first), and alpha-to-one
 sets the dual-source colour's alpha too. 12 more tests pass, including
 dual-source blending with alpha-to-coverage or alpha-to-one.
-Found on the way: piglit `occlusion-query-discard` (a discarding shader
-inside a samples-passed query, no depth buffer) hangs the GPU and crashes
-its firmware; under investigation.
+Found on the way: piglit `occlusion-query-discard` hung the GPU and
+crashed its firmware. Not discard: any draw counted by an occlusion query
+faulted (ZLS read at address 0), because the G15 render path left 3D
+0x15311 (ISP_OCLQRY_BASE) at the built-in profile's 0; none of the macOS
+reference renders used a query. Kernel 0023 programs it from the command.
+Queries around draws that discard nothing, half or all fragments, with or
+without depth, now count exactly, and 8 of piglit's 12 occlusion tests
+pass. Open: with several queries, some return 0 (`occlusion_query`: the
+first query of a sequence counts, later ones in new renders read 0; with
+all in one render only the last counts), `occlusion_query_meta_*`.
 
 ## 5. Compute
 
