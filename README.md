@@ -52,6 +52,7 @@ fetch them. The other changes are files in this repository.
 | Kernel 0016 | Lets the next render of a queue start while the previous one still runs (up to 2 in flight), as macOS does on one TA/3D queue pair, with per-render copies of the queue state that was shared. Also keeps an exited client's render page pool for about a second: after overlapped renders the GPU writes the pool's last returned pages back only when the next client renders, and freeing it at exit killed the firmware. glmark2-es2-gbm ~1150 → 2508 with the desktop on the CPU, 2184 beside the GPU desktop (0015: 1121-1319); 25 overlapped program exits, 735,000 jobs, 0 errors. `asahi.g15_render_inflight=1` restores the old behaviour; debugfs `asahi/g15_render_inflight` changes it at run time. |
 | Kernel 0017 | The GPU clock ioctl (`DRM_IOCTL_ASAHI_GET_TIME`) converted the CPU counter with the GPU's 24 MHz base clock, but the M3's counter runs at 1 GHz (`CNTFRQ_EL0`), so every timestamp was 41.67 times too large (94,643 s instead of 2,271 s). It now uses the counter's own frequency. The G15 timer queries of mesa-0016 don't need it. |
 | Kernel 0018 | The tile-buffer size per tile (3D register `0x10051`) was fixed at the single-target value and the command's sample size was ignored, so renders with more than 8 bytes per pixel (three or more colour targets) would overrun their tile memory. It now follows the command, as ten macOS render captures show (4, 8 or 16 blocks for 8, 16 or 32 bytes per pixel). Today's single-target renders are unchanged. Mesa uses several targets by default since mesa-0031. |
+| Kernel 0019 | 2x and 4x MSAA renders. The kernel took one sample in 32x32 utiles from its built-in profile; it now follows the command's sample count and utile (32x16 at 4x) as macOS render captures show: the utile configuration, the sample count next to the tile-buffer size, region, TPC and macrotile sizes counted in utiles, and the sample words of the 3D command; the pass's tile map and TPC grow with the utile. Single-sample renders get the same values as before. More than 32 bytes per pixel over all samples is refused. |
 | [patches/m1n1-0001-t8122-gpu-regions.patch](patches/m1n1-0001-t8122-gpu-regions.patch) | m1n1 skipped the GPU on the M3 ("unsupported chip"). It now copies the GPU memory regions from Apple's device tree into `/chosen` (`asahi,gpu-uat-*`) for patch 0007. `build-m1n1-display.sh` includes it. |
 | Mesa mesa-0002 | On G15, Mesa offers only the buffer layouts it renders to (linear and uncompressed GPU-tiled, not compressed), so KWin can use modifiers on the Apple display driver. Without it, set `touch ~/.config/g15-plasma-no-modifiers`. |
 | Mesa mesa-0003 | Pads narrow GPU-tiled textures to the size the G15 kernel checks; rendering into a texture up to 16 px wide and taller than 128 px (Firefox draws such a 3x766 target) failed with EINVAL and aborted the program. |
@@ -80,6 +81,7 @@ fetch them. The other changes are files in this repository.
 | Mesa mesa-0029 | Matrix multiply-add instruction: the GPU has an instruction that multiplies two 8x8 float matrices held by the 32 threads of a subgroup and adds a third (decoded from Apple's MPS binaries and probed on the GPU). Shaders reach it through a new GLSL extension, `GL_MESA_simdgroup_matrix` (`vec2 simdgroupMatrixFmaMESA(vec2 a, vec2 b, vec2 c)`, compute shaders), and the register allocator keeps the accumulators in place. Matrix multiply 1030 → 1954 GFLOPS (2048 x 2048). |
 | Mesa mesa-0030 | Vector shared-memory stores: adjacent threadgroup stores become one vec2/vec4 store (the width field of the loads, as in Apple's MPS kernel), and threadgroup addresses keep their constant part in the offset field, so accesses differing only in constants share one index register. Matrix multiply that stages tiles in shared memory for the matrix multiply-add: 914 → about 1870 GFLOPS (2048 x 2048). |
 | Mesa mesa-0031 | Several colour targets per render (up to 8, as long as they fit the 32 bytes per pixel kernel 0018 sizes) and RGBA16F targets (8 bytes each, so up to 4 per render) are on by default. A clear of all targets at the start of a render is one background clear program; a clear of only some is a draw over the reloaded contents. RGBA8 with 1, 2, 4 and 8 targets and RGBA16F with 1–4 targets, with no clear, a clear of all and a clear of some, at 256 and 1024 px: exact, no GPU errors; glmark2-es2 3441 → 3547. `ASAHI_G15_MRT=1` restores single-target rendering, `ASAHI_G15_RT_FORMATS` without `rgba16f` refuses RGBA16F. |
+| Mesa mesa-0032 | Real 2x and 4x multisampled colour targets with `ASAHI_G15_MSAA=1` (kernel 0019), resolved with Mesa's compute resolve. 2x and 4x RGBA8/RGBA16F at 256–2048 px, in one render and across two, resolved with `glBlitFramebuffer`: exact, with the same edge coverage as llvmpipe, no GPU errors. Opt-in because multisampled depth/stencil targets are still refused (their draws would be skipped); without it, nothing changes. |
 | Mesa mesa-0027 | Accumulators stay in their registers through a loop: one shared zero no longer ties all 64 together, and each multiply-add result takes the register of the accumulator it consumes. The loop end of the fastest matrix multiply shrinks from 25 instructions to 4, and threadgroup loads now use their full 13-bit offset field (found with a load probe like the store one). Matrix multiply 963 → 991 GFLOPS; with hand-simplified tile-fill addressing 1002 GFLOPS (2048 x 2048). `ASAHI_G15_PHI_WEB=0`, `ASAHI_G15_ACC_CHAIN=0`, `ASAHI_G15_LOAD_OFFSET_MAX=1023` turn the parts off. |
 | Mesa mesa-0026 | Fewer copies in loops at the 96-register limit: constants are set in each block that uses them instead of staying live through the loop, and a value moved aside to free registers stays where its uses can read it (a threadgroup-load index went above r63 and was copied back on every step). Matrix multiply variants +1 to +23 % (2048 x 2048, 8x8 per thread with a wider tile: 915 → 966 GFLOPS); the fastest variant (968) loses 0.5 %. `ASAHI_G15_BLOCK_CONST=0`, `ASAHI_G15_EVICT_RANGE=0` turn them off. |
 | Mesa mesa-0025 | Threadgroup stores carry a constant word offset: a 13-bit field at bit 77, two bits below the loads' field (found with a probe that reports where each store lands; 0-8191 words, all of 32 KiB). Constant parts of store addresses go there instead of an add. Matrix multiply 965 → 968 GFLOPS (N=2048), other variants +0.3 to +1.7 %; all tests exact. `ASAHI_G15_STORE_OFFSET=0` turns it off. |
@@ -133,7 +135,8 @@ First tested 2026-11-29, last updated 2026-12-11, on a MacBook Air M3 13",
   never run on this hardware before; a GPU hang is possible. Some drawing is
   still skipped (more than 32 bytes of colour targets per pixel, e.g. five
   RGBA16F targets; RGBA16F and several targets work since mesa-0031) and MSAA
-  is faked, so some pages may show gaps.
+  is faked (real colour MSAA exists since mesa-0032 but is opt-in: no
+  multisampled depth yet), so some pages may show gaps.
 - **Hardware video decoding in Chrome** (step 13): YouTube (VP9) is decoded
   on the AVD; Chrome's decoding process dropped from 35-39 % to 6 % of one
   core. YouTube's AV1 streams make the AVD fail ("H9 00 error"), so AV1 is
@@ -231,7 +234,7 @@ podman exec g15-compiler bash -c "make -C $HOME/g15/kernel/linux O=$HOME/g15/ker
 ```
 
 Each fix is one commit with its number in the subject (`git -C
-~/g15/kernel/linux log --oneline` lists them, "(0001)" to "(0018)").
+~/g15/kernel/linux log --oneline` lists them, "(0001)" to "(0019)").
 
 To check that the new addresses are in the module (it should print a line
 containing `0103fff7`):
@@ -265,7 +268,7 @@ podman exec g15-compiler ninja -C $HOME/g15/mesa-src/build install
 ```
 
 Each fix is one commit with its number in the subject, "(mesa-0001)" to
-"(mesa-0031)".
+"(mesa-0032)".
 
 mesa-0002 and mesa-0003 apply to every program. Of mesa-0001, the
 draw-parameter tables and flat varyings are on by default (qualified with
