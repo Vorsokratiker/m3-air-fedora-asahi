@@ -199,6 +199,22 @@ once per queue. Overlap needs per-render copies of that state. What
 remains after 0013 is the firmware's ~160 µs pickup and ~70 µs completion
 path, which only overlap would hide.
 
+**What limits glmark2 now (2026-12-12, kernel 0019, mesa-0032).** On the
+GPU desktop, glmark2-es2-wayland scores 3477 at 800x600 and 2887 at
+1600x1200: four times the pixels cost only 17 %. Fitting the mean frame time
+(0.288 ms and 0.346 ms) as a fixed part plus a part proportional to the
+pixels gives about **0.27 ms fixed and 0.02 ms for the pixels** per frame at
+800x600. Most scenes run at 0.2-0.25 ms per frame at either size
+(`build`, `texture`, `shading`, `function`, `loop`: 1.0-1.4x slower at 4x
+the pixels); only a few are bound by GPU work (`effect2d` 5x5 kernel 1.98x,
+`terrain` 1.49x, `refract` 1.83x, `jellyfish` 1.96x). So at 800x600 about
+90 % of a frame is a per-frame floor that does not scale with GPU work. The
+clock throttle (row 17, 0.74x) only slows the GPU-work part: removing it
+would gain the GPU-bound scenes up to about 35 %, but the score at 800x600
+only a few percent. The floor matches the per-render path measured above,
+the firmware's ~160 µs pickup and ~70 µs completion, which two renders in
+flight (0016) hide only partly. Row 19 is the work on it.
+
 **Two compute commands on one ring** (first try 2026-12-10, hung).
 Ordinary GL compute has no per-queue state of that kind, so it can test the
 firmware alone. Branch `row15-overlap` lets ordinary compute jobs of one VM
@@ -843,8 +859,9 @@ day to day. Sizes are rough judgements, not time estimates.
 | 14 | Robust buffer access and reset status | Mesa, kernel | `ASAHI_G15_FAKE_ROBUSTNESS` | new work, after row 9 | M |
 | 15 | ~~Wait for the firmware instead of 300 µs~~ (**done**, patch 0010: event-control counts, no wait); ~~the per-render fixed-section clear~~ (**done**, patch 0013, glmark2 +63 %); ~~more than one compute job in flight~~ (**done**, patch 0015, small compute job 2.5x faster); ~~more than one render in flight~~ (**done**, patch 0016, glmark2 about 2x); ~~dependent compute dispatches one job each~~ (**done**, mesa-0015, 9x); the firmware's ~160 µs pickup and ~70 µs completion remain | kernel | idle GPU time between renders | research, macOS capture | M-L |
 | 16 | GPU suspend (measured: the powered GPU adds nothing to the ~1.5 W sleep drain, section 7; low priority) | kernel | power drawn in system sleep | macOS capture | L |
-| 17 | GPU clock: ~~the firmware stays at its lowest perf state~~ (**done**, 0012, about 4x); the hardware cycle skip (0.74x of nominal) remains (section 5) | kernel | none; a quarter of the GPU's speed | macOS traces, PMP firmware analysis | M |
+| 17 | GPU clock: ~~the firmware stays at its lowest perf state~~ (**done**, 0012, about 4x); the hardware cycle skip (0.74x of nominal) remains (section 5). It slows GPU-bound work (compute, glmark2's heavy scenes, high resolutions) but explains little of glmark2's score at 800x600 (row 19) | kernel | none; a quarter of the GPU's speed | macOS traces, PMP firmware analysis | M |
 | 18 | Compiler loop code: ~~loop-invariant loads, copies at loop boundaries~~ (**done**, mesa-0013); ~~shared loads serialized on their index register~~ (**done**, mesa-0017, 268 → 289 GFLOPS); ~~shared loads on one completion slot~~ (**done**, mesa-0018, → 371 GFLOPS); ~~scalar shared loads~~ (**done**, vec2/vec4, mesa-0019, → 532 GFLOPS); ~~occupancy via a register count in the launch~~ (macOS has none either, trace run Q); ~~constant address arithmetic~~ (**done**, shared-load offsets, mesa-0020); ~~loop unrolling~~ (**done**, mesa-0021, → 680 GFLOPS); ~~the extra wait copies~~ (not the cost: Apple's wait instruction is no faster; the cost was exposed load latency, **done** with an early-load schedule, mesa-0022, → 802 GFLOPS); ~~shared-load results only in r0-r63~~ (**done**, mesa-0023, 8x8 per thread 888 → 925 GFLOPS); more than 96 registers per thread (not possible: r96+ times out in firmware); ~~tile-fill address arithmetic~~ (partly **done**, word indices, mesa-0024, → 964 GFLOPS; ~~store offset field~~ **done**, 13 bits at bit 77, mesa-0025, → 968 GFLOPS); ~~loop-end copies~~ **done**, mesa-0026/0027 (constants per block, evictions in use range, accumulator chains kept in place; loop end 45 → 4 instructions; 13-bit load offsets; → 991 GFLOPS); ~~tile-fill address arithmetic~~ **done**, strength-reduction pass, mesa-0028, → 1030 GFLOPS; ~~matrix multiply-add instruction~~ **done**, `GL_MESA_simdgroup_matrix`, mesa-0029, → 1954 GFLOPS; ~~scalar shared-memory tile fill~~ **done**, vec4 shared stores and canonical shared addresses, mesa-0030, shared-tiled multiply-add 914 → 1870 GFLOPS | Mesa | unrolled shaders | tests on the laptop | M |
+| 19 | Per-frame floor: ~0.27 ms of every glmark2 frame at 800x600 does not scale with GPU work (section 1, 2026-12-12). First measure where it goes now (`g15_job_timing` with 0016's two renders in flight; Mesa flush to ioctl, kernel, firmware pickup, completion to fence, Wayland/KWin), and get the native macOS figure for the same kind of frame (back-to-back small render passes in Metal) as the target. Then candidates: TA of the next pass while the previous 3D runs on one queue pair (run P: macOS does this), two queue pairs per client as macOS alternates (run O), more renders in flight, and shorter pickup/completion paths | kernel, Mesa | none; the main limit of glmark2-style workloads (many small frames) | tests on the laptop, native macOS reference, existing runs O/P | M-L |
 
 GL 3.x and 4.x, which Ghostty and other apps need, follow from rows 8, 12
 and 13 plus geometry and tessellation shaders, which Asahi's Mesa runs as
