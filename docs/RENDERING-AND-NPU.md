@@ -60,7 +60,7 @@ State on 2026-12-11:
 | kernel 0001 (16 GB addresses) | The overlay hard-codes the GPU memory regions of a 24 GB J613 | **Done** (m1n1-0001, kernel 0007): m1n1 fills them in from Apple's device tree; 0001 stays as the fallback | 6 |
 | `fix-mesa-runpath.sh` | KWin ignores `LD_LIBRARY_PATH` | Install the G15 Mesa as the system Mesa (a package); no driver change | - |
 | Chrome's `--force-color-profile=srgb` | No RGBA16F render target | **Done** (kernel 0018, mesa-0031): switch removed from the launcher 2026-12-12 after a Chrome test (half-float WebGL targets and float16 canvases exact) | 2 |
-| `ASAHI_G15_FAKE_MSAA` | No MSAA | MSAA | 4 |
+| `ASAHI_G15_FAKE_MSAA` | No MSAA | **Done** (kernel 0019/0021, mesa-0032/0034/0037): real MSAA by default, removed from the launcher 2026-12-12 | 4 |
 | `ASAHI_G15_FAKE_ROBUSTNESS` | No robust buffer access, no reset status | Bounds-checked accesses; reset status once hangs recover | 7 |
 | `GSK_RENDERER=cairo` | GTK4's GL renderer draws blank windows | Trace the refusal with `AGX_G15_TRACE_TARGET=1`, then the matching piece | - |
 | Ghostty on the CPU | Needs desktop GL 4.3 | MSAA, compute and timestamps on the way to GL 3.x and 4.x | 4, 5 |
@@ -617,7 +617,21 @@ buffer grows with the sample count (256x256 Z32F: 256 KiB, 512 KiB at 2x,
 one render and reloaded by the next) is exact. Kernel 0021 bounds
 the depth/stencil buffer by its sample count (before, it counted one
 sample's pages and so under-checked multisampled buffers); 120 of 120
-cases exact on it. Left: MSAA by default in place of `ASAHI_G15_FAKE_MSAA`.
+cases exact on it. **MSAA is on by default** since mesa-0037
+(`ASAHI_G15_MSAA=0` turns it off; `ASAHI_G15_FAKE_MSAA` only applies
+then, and the Chrome launcher no longer sets it). `GL_MAX_SAMPLES` is 4.
+piglit's 1031 multisample tests on the G15 (one-boot run, then live after
+the fixes): 232 pass, 641 skip, 156 fail, no crashes or GPU errors;
+llvmpipe passes 624. The run found two Mesa bugs, fixed: a clear with
+colour slot 0 unbound aborted (mesa-0035), and depth-only passes kept a
+single-sampled scratch colour target (mesa-0036). Most remaining failures
+are G15 limits that apply at one sample too (formats such as sRGB views,
+SNORM, 4- and 5-bit packed and integer targets, and shader features).
+Two are MSAA's own: `glDisable(GL_MULTISAMPLE)` on a multisampled
+framebuffer still rasterizes per sample (GL wants pixel-centre coverage;
+9 tests), and 4x RGBA32F needs 64 bytes per pixel, over the 32-byte tile
+budget, so its draws are dropped. Not offering 4x for that format would
+lower `GL_MAX_SAMPLES` to 2 for every format, which ANGLE cannot use.
 
 ## 5. Compute
 
@@ -920,7 +934,7 @@ day to day. Sizes are rough judgements, not time estimates.
 | 9 | Recovery from hangs the firmware does not report | kernel | the reboot after a hang | macOS capture | L |
 | 10 | OpenCL (rusticl) | Mesa | no OpenCL | tests | M |
 | 11 | Vulkan (Honeykrisp on Apple9) | Mesa | no Vulkan, so no llama.cpp on the GPU | port | L |
-| 12 | MSAA (colour **done**, 0019, mesa-0032; depth/stencil **done**, mesa-0034; both opt-in `ASAHI_G15_MSAA=1`, default next) | kernel, Mesa | `ASAHI_G15_FAKE_MSAA` | macOS capture | L |
+| 12 | MSAA (**done**: colour 0019, mesa-0032; depth/stencil 0021, mesa-0034; on by default mesa-0037; open: `glDisable(GL_MULTISAMPLE)`, 4x RGBA32F) | kernel, Mesa | `ASAHI_G15_FAKE_MSAA` | macOS capture | L |
 | 13 | Timestamps: GL timer queries (**done**, mesa-0016, from CPU timestamps); firmware timestamps | kernel, Mesa | no timer queries | macOS capture | M |
 | 14 | Robust buffer access and reset status | Mesa, kernel | `ASAHI_G15_FAKE_ROBUSTNESS` | new work, after row 9 | M |
 | 15 | ~~Wait for the firmware instead of 300 µs~~ (**done**, patch 0010: event-control counts, no wait); ~~the per-render fixed-section clear~~ (**done**, patch 0013, glmark2 +63 %); ~~more than one compute job in flight~~ (**done**, patch 0015, small compute job 2.5x faster); ~~more than one render in flight~~ (**done**, patch 0016, glmark2 about 2x); ~~dependent compute dispatches one job each~~ (**done**, mesa-0015, 9x); the firmware's ~160 µs pickup and ~70 µs completion remain | kernel | idle GPU time between renders | research, macOS capture | M-L |

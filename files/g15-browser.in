@@ -80,8 +80,9 @@ firefox)
     ;;
 chrome)
     [ -n "$gpu" ] || exec "$CHROME" "$@"
-    # ANGLE needs a robust ES 3.0 context with MAX_SAMPLES >= 4.
-    export ASAHI_G15_FAKE_ROBUSTNESS=1 ASAHI_G15_FAKE_MSAA=1
+    # ANGLE needs a robust ES 3.0 context with MAX_SAMPLES >= 4 (G15 has
+    # real 2x/4x MSAA since mesa-0037).
+    export ASAHI_G15_FAKE_ROBUSTNESS=1
     # Hardware video decoding: VA-API through libva-v4l2_request to the
     # M3's AVD decoder (H.264, HEVC, VP9, AV1), if the driver is installed.
     vaapi=
