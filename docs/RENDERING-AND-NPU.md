@@ -631,10 +631,20 @@ SNORM, 4- and 5-bit packed and integer targets, and shader features).
 per sample (GL wants pixel-centre coverage for all samples; 9 tests):
 fixed in mesa-0038 with the draw record's CULL "Primitive MSAA" bit
 (raster control bit 15), which Honeykrisp sets for Bresenham lines. With
-it 241 of the 1031 pass and no failure is a wrong image any more. One gap
-is MSAA's own: 4x RGBA32F needs 64 bytes per pixel, over the 32-byte tile
-budget, so its draws are dropped. Not offering 4x for that format would
-lower `GL_MAX_SAMPLES` to 2 for every format, which ANGLE cannot use.
+it 241 of the 1031 pass and no failure is a wrong image any more.
+4x RGBA32F (64 bytes per pixel) was over the 32-bytes-per-pixel budget,
+and RGBA32F was not a G15 render format at all. The budget is really
+32 KiB per utile (run Q's native maximum, 16 blocks in 3D 0x10051, is one
+sample of 32 bytes or two of 16 in a 32x32 utile), and 4x MSAA's 32x16
+utiles hold half the pixels, so kernel 0022 admits four samples of 16
+bytes (0x10051 = 0x40010). mesa-0039 admits RGBA32F targets and the
+per-utile budget. 2x/4x RGBA32F are exact at 32-2048 px, with and without
+a tile reload; 244 of the multisample tests pass, plus the
+`gl_rgba32f-*` render and float fast-clear tests.
+`draw-buffers-alpha-to-one 4` now fails: its float target used to be
+refused entirely, so its test and reference draws were both dropped and
+matched. Now only the alpha-to-one draws are refused (a G15 blend gap,
+like the other blend refusals).
 
 ## 5. Compute
 
@@ -937,7 +947,7 @@ day to day. Sizes are rough judgements, not time estimates.
 | 9 | Recovery from hangs the firmware does not report | kernel | the reboot after a hang | macOS capture | L |
 | 10 | OpenCL (rusticl) | Mesa | no OpenCL | tests | M |
 | 11 | Vulkan (Honeykrisp on Apple9) | Mesa | no Vulkan, so no llama.cpp on the GPU | port | L |
-| 12 | MSAA (**done**: colour 0019, mesa-0032; depth/stencil 0021, mesa-0034; on by default mesa-0037; multisample disable mesa-0038; open: 4x RGBA32F) | kernel, Mesa | `ASAHI_G15_FAKE_MSAA` | macOS capture | L |
+| 12 | MSAA (**done**: colour 0019, mesa-0032; depth/stencil 0021, mesa-0034; on by default mesa-0037; multisample disable mesa-0038; 4x RGBA32F 0022, mesa-0039) | kernel, Mesa | `ASAHI_G15_FAKE_MSAA` | macOS capture | L |
 | 13 | Timestamps: GL timer queries (**done**, mesa-0016, from CPU timestamps); firmware timestamps | kernel, Mesa | no timer queries | macOS capture | M |
 | 14 | Robust buffer access and reset status | Mesa, kernel | `ASAHI_G15_FAKE_ROBUSTNESS` | new work, after row 9 | M |
 | 15 | ~~Wait for the firmware instead of 300 µs~~ (**done**, patch 0010: event-control counts, no wait); ~~the per-render fixed-section clear~~ (**done**, patch 0013, glmark2 +63 %); ~~more than one compute job in flight~~ (**done**, patch 0015, small compute job 2.5x faster); ~~more than one render in flight~~ (**done**, patch 0016, glmark2 about 2x); ~~dependent compute dispatches one job each~~ (**done**, mesa-0015, 9x); the firmware's ~160 µs pickup and ~70 µs completion remain | kernel | idle GPU time between renders | research, macOS capture | M-L |
