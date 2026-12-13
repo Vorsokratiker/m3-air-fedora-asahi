@@ -86,6 +86,7 @@ fetch them. The other changes are files in this repository.
 | Mesa mesa-0030 | Vector shared-memory stores: adjacent threadgroup stores become one vec2/vec4 store (the width field of the loads, as in Apple's MPS kernel), and threadgroup addresses keep their constant part in the offset field, so accesses differing only in constants share one index register. Matrix multiply that stages tiles in shared memory for the matrix multiply-add: 914 → about 1870 GFLOPS (2048 x 2048). |
 | Mesa mesa-0031 | Several colour targets per render (up to 8, as long as they fit the 32 bytes per pixel kernel 0018 sizes) and RGBA16F targets (8 bytes each, so up to 4 per render) are on by default. A clear of all targets at the start of a render is one background clear program; a clear of only some is a draw over the reloaded contents. RGBA8 with 1, 2, 4 and 8 targets and RGBA16F with 1–4 targets, with no clear, a clear of all and a clear of some, at 256 and 1024 px: exact, no GPU errors; glmark2-es2 3441 → 3547. `ASAHI_G15_MRT=1` restores single-target rendering, `ASAHI_G15_RT_FORMATS` without `rgba16f` refuses RGBA16F. |
 | Mesa mesa-0041 | Alpha-to-coverage works: it was refused on G15 (its sample discard was not counted as a qualified discard), with several draw buffers only buffer 0 got the coverage mask, and alpha-to-one left the dual-source colour's alpha alone. 12 piglit tests fixed (incl. dual-source blending with alpha-to-coverage/-one), none regressed. |
+| Mesa mesa-0042 | Loads are scheduled across the matrix multiply-add: the compiler treated each `simdgroupMatrixFmaMESA` as a full barrier, so every load sat right before its use. 2048 x 2048 multiply with the matrix instruction 1955 → 2167 GFLOPS (several subgroups 1910 → 2150). `ASAHI_G15_MATRIX_SCHED=0` restores the old order. |
 | Mesa mesa-0040 | Alpha-to-one (`GL_SAMPLE_ALPHA_TO_ONE`): the G15 gate no longer refuses it; the shader epilogue already supported it. 5 piglit tests fixed. |
 | Mesa mesa-0039 | RGBA32F colour targets (GPU-tiled, four tile words), and 4x MSAA with up to 16 bytes per sample (with kernel 0022), so 4x RGBA32F renders. piglit: the `gl_rgba32f-*` render tests, float fast clears and large float multisample textures now pass. |
 | Mesa mesa-0038 | `glDisable(GL_MULTISAMPLE)` on a multisampled framebuffer: coverage now comes from the pixel centre for every sample, as GL requires (the draw's "Primitive MSAA" raster bit, which the Vulkan driver uses for Bresenham lines). 9 piglit tests fixed, the other multisample tests unchanged. |
@@ -125,9 +126,9 @@ First tested 2026-11-29, last updated 2026-12-11, on a MacBook Air M3 13",
   the GPU reaches its top clock state under load (0012), though at about
   0.74x of its nominal clock.
 - **GPU compute** works in ordinary GL contexts and is on by default
-  (mesa-0008 to mesa-0030); a 2048 x 2048 matrix multiply takes about
+  (mesa-0008 to mesa-0042); a 2048 x 2048 matrix multiply takes about
   19.6 ms (876 GFLOPS), 16.7 ms (1030 GFLOPS) with 8x8 outputs per
-  thread, or 8.8 ms (1954 GFLOPS) with the GPU's matrix multiply-add
+  thread, or 7.9 ms (2167 GFLOPS) with the GPU's matrix multiply-add
   instruction (`GL_MESA_simdgroup_matrix`). No OpenCL or Vulkan yet.
 - **Camera:** works in Kamoso with the camera patch. The kernel log says
   `using temporal filter 0 on J613/J615 firmware 14.7`.
