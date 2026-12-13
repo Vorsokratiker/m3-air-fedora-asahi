@@ -20,7 +20,12 @@ What the patch does, all behind `GGML_OPENCL_ALLOW_UNKNOWN=1`:
 - Reports flash attention as unsupported on devices without images (its
   kernels read K/V through `image1d_buffer_t`).
 - Fixes one kernel that used an unqualified pointer for global memory
-  (`mul_mm_q4_k_f32_l4_lm.cl`; the device has no generic address space).
+  (`mul_mm_q4_k_f32_l4_lm.cl`; the device has no generic address space) and
+  the pointer casts in `argsort.cl` (clang rejects them).
+- Reports non-uniform work-group support (the split above), so ops keep
+  their intended local sizes; with a NULL local size the runtime may pick
+  y/z sizes above 1, which broke kernels that index rows by group id (PAD).
+- `GGML_CL_TRACE=1` prints every kernel launch with its sizes.
 
 Build and run:
 
@@ -43,7 +48,11 @@ Measured 2026-12-13 (Qwen2.5-0.5B-Instruct Q4_0, `llama-bench -p 128 -n 32`):
 
 Perplexity on 12 KB of text (`-c 256`): CPU 36.757, GPU 36.739.
 `test-backend-ops -o MUL_MAT`: every supported case passes (f32, f16,
-bf16, q4_0..q8_0, k-quants, iq-quants, q1_0, mxfp4).
+bf16, q4_0..q8_0, k-quants, iq-quants, q1_0, mxfp4). All ops: 11778 pass
+before the PAD and argsort fixes; after them the remaining failures are
+`MUL_MAT_ID` with `q4_0` at one token (the MoE decode kernel
+`kernel_mul_mv_id_q4_0_f32_8x_flat`, cause not found yet) and one `f16`
+ADD at 1.09e-7 against a 1e-7 limit.
 
 Open: `__local` atomics (a few kernels, e.g. MoE paths, are refused), flash
 attention (needs images), and generation speed (bound by per-kernel launch
