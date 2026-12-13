@@ -1,0 +1,50 @@
+# llama.cpp on the G15 through OpenCL (rusticl)
+
+`g15-opencl.patch` applies to llama.cpp `ead0e29` and lets its OpenCL
+backend run on the M3 GPU through rusticl (Mesa with mesa-0043 to
+mesa-0056, built with `-Dgallium-rusticl=true`, see the main README).
+
+What the patch does, all behind `GGML_OPENCL_ALLOW_UNKNOWN=1`:
+
+- Takes an unknown GPU instead of dropping it, on the Intel code path, and
+  skips the `cl_khr_subgroups` check (rusticl reports the OpenCL 3.0
+  feature `__opencl_c_subgroups` instead).
+- Compiles the kernels with the Intel variant macros (`-DINTEL_GPU=1`,
+  empty `REQD_SUBGROUP_SIZE_*`). Their 16-wide work-groups run as partial
+  32-wide subgroups. The 12 kernels whose Intel layout uses two subgroups
+  per work-group (`q8_0`, `q6_K`, `q1_0`, `mxfp4` matrix-vector, also the
+  `_id` variants) emulate two 16-lane subgroups inside one hardware
+  subgroup (`GGML_OPENCL_SG32_EMU16`).
+- Splits launches whose global size is not a multiple of the local size
+  into uniform launches (rusticl has no non-uniform work-groups).
+- Reports flash attention as unsupported on devices without images (its
+  kernels read K/V through `image1d_buffer_t`).
+- Fixes one kernel that used an unqualified pointer for global memory
+  (`mul_mm_q4_k_f32_l4_lm.cl`; the device has no generic address space).
+
+Build and run:
+
+```sh
+git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp
+git checkout ead0e29 && git apply /path/to/g15-opencl.patch
+cmake -B build-cl -DGGML_OPENCL=ON -DGGML_OPENCL_USE_ADRENO_KERNELS=OFF \
+      -DGGML_OPENCL_EMBED_KERNELS=ON -DLLAMA_CURL=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build build-cl -j8 --target llama-bench llama-simple test-backend-ops
+RUSTICL_ENABLE=asahi OCL_ICD_FILENAMES=~/g15/mesa-cl/lib/libRusticlOpenCL.so.1 \
+GGML_OPENCL_ALLOW_UNKNOWN=1 ./build-cl/bin/llama-bench -m model.gguf -ngl 99 -fa 0
+```
+
+Measured 2026-12-13 (Qwen2.5-0.5B-Instruct Q4_0, `llama-bench -p 128 -n 32`):
+
+| | prompt pp128 | generation tg32 |
+|---|---|---|
+| CPU (`-ngl 0`) | 430 t/s | 20.1 t/s |
+| G15 GPU (`-ngl 99`) | 674 t/s | 26.2 t/s |
+
+Perplexity on 12 KB of text (`-c 256`): CPU 36.757, GPU 36.739.
+`test-backend-ops -o MUL_MAT`: every supported case passes (f32, f16,
+bf16, q4_0..q8_0, k-quants, iq-quants, q1_0, mxfp4).
+
+Open: `__local` atomics (a few kernels, e.g. MoE paths, are refused), flash
+attention (needs images), and generation speed (bound by per-kernel launch
+overhead, rows 15/19 of the plan).
