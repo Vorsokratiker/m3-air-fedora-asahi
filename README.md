@@ -99,6 +99,7 @@ fetch them. The other changes are files in this repository.
 | Mesa mesa-0052 | Narrow `__local` stores at a known misalignment (the third byte of a `char3`) land on the right byte. |
 | Mesa mesa-0053 | `vstore_half_rtz`/`_rte`: half conversions rounding toward zero or to nearest even. |
 | Mesa mesa-0054 | OpenCL subgroup shuffles, rotate, clustered reductions, `elect` and non-uniform votes (the hardware broadcast reads one lane for the whole subgroup, so shuffles broadcast each lane and keep the requested one: correct, not fast). |
+| Mesa mesa-0055 | OpenCL `char16`/`short8` vectors and 16-component constants compile (CTS relationals shuffles); all 17 relationals tests pass. |
 | Mesa mesa-0045 | OpenCL conformance fixes: conversions to 8/16-bit integers and 16-bit packing compile, and half to int no longer gives 0 (a folded conversion read the half as a 32-bit float). OpenCL-CTS `test_basic`: 68 pass, 0 fail, 38 skip (images, fp64, optional). `ASAHI_G15_REJECT_DEBUG=1` names the instruction a rejected shader stopped at. |
 | Mesa mesa-0040 | Alpha-to-one (`GL_SAMPLE_ALPHA_TO_ONE`): the G15 gate no longer refuses it; the shader epilogue already supported it. 5 piglit tests fixed. |
 | Mesa mesa-0039 | RGBA32F colour targets (GPU-tiled, four tile words), and 4x MSAA with up to 16 bytes per sample (with kernel 0022), so 4x RGBA32F renders. piglit: the `gl_rgba32f-*` render tests, float fast clears and large float multisample textures now pass. |
