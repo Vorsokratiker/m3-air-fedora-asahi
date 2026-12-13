@@ -87,6 +87,8 @@ fetch them. The other changes are files in this repository.
 | Mesa mesa-0031 | Several colour targets per render (up to 8, as long as they fit the 32 bytes per pixel kernel 0018 sizes) and RGBA16F targets (8 bytes each, so up to 4 per render) are on by default. A clear of all targets at the start of a render is one background clear program; a clear of only some is a draw over the reloaded contents. RGBA8 with 1, 2, 4 and 8 targets and RGBA16F with 1–4 targets, with no clear, a clear of all and a clear of some, at 256 and 1024 px: exact, no GPU errors; glmark2-es2 3441 → 3547. `ASAHI_G15_MRT=1` restores single-target rendering, `ASAHI_G15_RT_FORMATS` without `rgba16f` refuses RGBA16F. |
 | Mesa mesa-0041 | Alpha-to-coverage works: it was refused on G15 (its sample discard was not counted as a qualified discard), with several draw buffers only buffer 0 got the coverage mask, and alpha-to-one left the dual-source colour's alpha alone. 12 piglit tests fixed (incl. dual-source blending with alpha-to-coverage/-one), none regressed. |
 | Mesa mesa-0042 | Loads are scheduled across the matrix multiply-add: the compiler treated each `simdgroupMatrixFmaMESA` as a full barrier, so every load sat right before its use. 2048 x 2048 multiply with the matrix instruction 1955 → 2167 GFLOPS (several subgroups 1910 → 2150). `ASAHI_G15_MATRIX_SCHED=0` restores the old order. |
+| Mesa mesa-0043 | Compute-only contexts got a low-priority queue: the driver tested the screen's priority cap bits against the context flags, and bit 0 there means compute-only. The G15 kernel refuses low priority, so every OpenCL submit failed with EINVAL. |
+| Mesa mesa-0044 | OpenCL (rusticl) kernels run: the G15 compute gate admits pointer-addressed buffers and launch-time workgroup sizes, `__local` arguments reserve 32 KiB, and buffers bound by address are tracked as written so a read waits for the kernel. vadd, saxpy, reductions, atomics, 64-bit integers and a tiled 512 x 512 matmul (149 GFLOPS) pass. |
 | Mesa mesa-0040 | Alpha-to-one (`GL_SAMPLE_ALPHA_TO_ONE`): the G15 gate no longer refuses it; the shader epilogue already supported it. 5 piglit tests fixed. |
 | Mesa mesa-0039 | RGBA32F colour targets (GPU-tiled, four tile words), and 4x MSAA with up to 16 bytes per sample (with kernel 0022), so 4x RGBA32F renders. piglit: the `gl_rgba32f-*` render tests, float fast clears and large float multisample textures now pass. |
 | Mesa mesa-0038 | `glDisable(GL_MULTISAMPLE)` on a multisampled framebuffer: coverage now comes from the pixel centre for every sample, as GL requires (the draw's "Primitive MSAA" raster bit, which the Vulkan driver uses for Bresenham lines). 9 piglit tests fixed, the other multisample tests unchanged. |
@@ -129,7 +131,8 @@ First tested 2026-11-29, last updated 2026-12-11, on a MacBook Air M3 13",
   (mesa-0008 to mesa-0042); a 2048 x 2048 matrix multiply takes about
   19.6 ms (876 GFLOPS), 16.7 ms (1030 GFLOPS) with 8x8 outputs per
   thread, or 7.9 ms (2167 GFLOPS) with the GPU's matrix multiply-add
-  instruction (`GL_MESA_simdgroup_matrix`). No OpenCL or Vulkan yet.
+  instruction (`GL_MESA_simdgroup_matrix`). OpenCL 3.1 through rusticl runs
+  (mesa-0043/0044, optional build, step 5); no Vulkan yet.
 - **Camera:** works in Kamoso with the camera patch. The kernel log says
   `using temporal filter 0 on J613/J615 firmware 14.7`.
 - **Video decoding:** the hardware decoder works once the `avd-fw` package is
@@ -281,6 +284,28 @@ podman exec g15-compiler ninja -C $HOME/g15/mesa-src/build install
 
 Each fix is one commit with its number in the subject, "(mesa-0001)" to
 "(mesa-0032)".
+
+Optional, OpenCL (rusticl, mesa-0043/0044): Fedora has no `libclc-devel`
+for LLVM 23, so give Mesa's build the SPIR-V libclc through a small
+pkg-config file, and build into a separate directory:
+
+```sh
+podman exec g15-compiler dnf -y install libclc libclc-spirv opencl-headers OpenCL-ICD-Loader-devel
+S=$HOME/g15/clc-shim; mkdir -p $S/pc
+cp /usr/lib/clang/23/lib/spirv32-unknown-unknown/libclc.spv $S/spirv-mesa3d-.spv
+cp /usr/lib/clang/23/lib/spirv64-unknown-unknown/libclc.spv $S/spirv64-mesa3d-.spv
+printf 'libexecdir=%s\nName: libclc\nDescription: shim\nVersion: 23\n' $S > $S/pc/libclc.pc
+podman exec g15-compiler bash -c "cd $HOME/g15/mesa-src && PKG_CONFIG_PATH=$S/pc meson setup build-cl \
+    -Dprefix=$HOME/g15/mesa-cl -Dlibdir=lib -Dgallium-drivers=asahi -Dvulkan-drivers= \
+    -Dplatforms=wayland -Dglx=disabled -Dllvm=enabled -Dgallium-rusticl=true -Dstatic-libclc=all \
+    && ninja -C build-cl install"
+~/g15/m3-air-fedora-asahi/scripts/fix-mesa-runpath.sh ~/g15/mesa-cl
+RUSTICL_ENABLE=asahi OCL_ICD_FILENAMES=~/g15/mesa-cl/lib/libRusticlOpenCL.so.1 clinfo -l
+```
+
+`tests/opencl/cltest.c` checks it (build it in the container with
+`gcc -O2 -o cltest cltest.c -lOpenCL -lm`, run it with the two variables
+above). The library is self-contained and does not touch the desktop's Mesa.
 
 mesa-0002 and mesa-0003 apply to every program. Of mesa-0001, the
 draw-parameter tables and flat varyings are on by default (qualified with
