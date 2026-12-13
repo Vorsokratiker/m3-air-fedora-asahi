@@ -1,5 +1,5 @@
 diff --git a/ggml/src/ggml-opencl/cl-common.cpp b/ggml/src/ggml-opencl/cl-common.cpp
-index 0d661e2..e539d32 100644
+index 0d661e2..f7df344 100644
 --- a/ggml/src/ggml-opencl/cl-common.cpp
 +++ b/ggml/src/ggml-opencl/cl-common.cpp
 @@ -160,7 +160,7 @@ static void transpose_2d(
@@ -11,7 +11,7 @@ index 0d661e2..e539d32 100644
          global_size, auto_local ? NULL : local_size, 0, NULL, NULL));
  
      if (blocking) {
-@@ -822,6 +822,12 @@ std::string ggml_opencl_make_compile_opts(const ggml_backend_opencl_context * ba
+@@ -822,6 +822,15 @@ std::string ggml_opencl_make_compile_opts(const ggml_backend_opencl_context * ba
          compile_opts += " -qcom-enable-large-buffer ";
      }
  
@@ -20,11 +20,14 @@ index 0d661e2..e539d32 100644
 +    // subgroups on 32-wide hardware.
 +    if (getenv("GGML_OPENCL_ALLOW_UNKNOWN") && !getenv("GGML_OPENCL_NO_INTEL_DEFS")) {
 +        compile_opts += " -DINTEL_GPU=1 -DREQD_SUBGROUP_SIZE_16= -DREQD_SUBGROUP_SIZE_32= -DGGML_OPENCL_SG32_EMU16=1 ";
++        if (!getenv("GGML_OPENCL_NO_SG32")) {
++            compile_opts += " -DGGML_OPENCL_SG32=1 ";
++        }
 +    }
      return compile_opts;
  }
  
-@@ -890,7 +896,9 @@ void load_cl_kernels(ggml_backend_opencl_context * backend_ctx) {
+@@ -890,7 +899,9 @@ void load_cl_kernels(ggml_backend_opencl_context * backend_ctx) {
      ggml_cl_load_kernels_mul_mat_id(backend_ctx);
      ggml_cl_load_kernels_mul_mat_adreno(backend_ctx);
      ggml_cl_load_kernels_unary_ext(backend_ctx);
@@ -36,15 +39,17 @@ index 0d661e2..e539d32 100644
      backend_ctx->kernels_loaded = true;
  }
 diff --git a/ggml/src/ggml-opencl/cl-common.h b/ggml/src/ggml-opencl/cl-common.h
-index e9acafd..dbf767d 100644
+index e9acafd..1f8d044 100644
 --- a/ggml/src/ggml-opencl/cl-common.h
 +++ b/ggml/src/ggml-opencl/cl-common.h
-@@ -10,6 +10,75 @@
+@@ -10,6 +10,118 @@
  #endif
  
  #include <CL/cl.h>
 +#include <cstdlib>
 +#include <cstdio>
++#include <cstring>
++#include <ctime>
 +
 +// Non-uniform work-groups on devices without them (rusticl reports none):
 +// with GGML_OPENCL_ALLOW_UNKNOWN, a launch whose global size is not a
@@ -71,6 +76,47 @@ index e9acafd..dbf767d 100644
 +    bool uniform = true;
 +    for (cl_uint d = 0; lws && d < dims; d++) {
 +        uniform &= lws[d] != 0 && gws[d] % lws[d] == 0;
++    }
++    static int timing = -1;
++    if (timing < 0) {
++        timing = getenv("GGML_CL_TIME") != NULL;
++    }
++    if (timing && (!split || !lws || uniform)) {
++        // GGML_CL_TIME: wall time per kernel and global size, around a
++        // clFinish (includes one submit round trip); summary at exit.
++        struct ent { char key[200]; double us; long n; };
++        static ent tab[512];
++        static int ntab = 0;
++        static bool reg = false;
++        if (!reg) {
++            reg = true;
++            atexit([] {
++                for (int i = 0; i < ntab; i++)
++                    for (int j = i + 1; j < ntab; j++)
++                        if (tab[j].us > tab[i].us) { ent t = tab[i]; tab[i] = tab[j]; tab[j] = t; }
++                double total = 0;
++                for (int i = 0; i < ntab; i++) total += tab[i].us;
++                fprintf(stderr, "CLTIME total %.1f ms\n", total / 1000);
++                for (int i = 0; i < ntab && i < 25; i++)
++                    fprintf(stderr, "CLTIME %8.1f ms %6ld x %7.1f us  %s\n", tab[i].us / 1000, tab[i].n,
++                            tab[i].us / tab[i].n, tab[i].key);
++            });
++        }
++        char name[128] = "?", key[200];
++        clGetKernelInfo(k, CL_KERNEL_FUNCTION_NAME, sizeof(name), name, NULL);
++        snprintf(key, sizeof(key), "%s g=%zu,%zu,%zu", name, gws[0], dims > 1 ? gws[1] : 1, dims > 2 ? gws[2] : 1);
++        clFinish(q);
++        struct timespec t0, t1;
++        clock_gettime(CLOCK_MONOTONIC, &t0);
++        cl_int r = clEnqueueNDRangeKernel(q, k, dims, off, gws, lws, nwait, wait, evt);
++        clFinish(q);
++        clock_gettime(CLOCK_MONOTONIC, &t1);
++        double us = (t1.tv_sec - t0.tv_sec) * 1e6 + (t1.tv_nsec - t0.tv_nsec) / 1e3;
++        int i = 0;
++        while (i < ntab && strcmp(tab[i].key, key)) i++;
++        if (i == ntab && ntab < 512) { snprintf(tab[ntab].key, sizeof(tab[ntab].key), "%s", key); tab[ntab].us = 0; tab[ntab].n = 0; ntab++; }
++        if (i < 512) { tab[i].us += us; tab[i].n++; }
++        return r;
 +    }
 +    if (!split || !lws || uniform || dims > 3) {
 +        return clEnqueueNDRangeKernel(q, k, dims, off, gws, lws, nwait, wait, evt);
@@ -115,15 +161,16 @@ index e9acafd..dbf767d 100644
  
  #include "ggml-opencl.h"
  #include "ggml-backend.h"
-@@ -499,6 +568,7 @@ struct ggml_backend_opencl_context {
+@@ -499,6 +611,8 @@ struct ggml_backend_opencl_context {
  
      bool adreno_has_large_buffer;
      bool adreno_use_large_buffer;
 +    bool image_support = true; // CL_DEVICE_IMAGE_SUPPORT (rusticl on G15: none)
++    bool sg32 = false; // Intel kernel variants on 32-wide subgroups (GGML_OPENCL_ALLOW_UNKNOWN)
      bool adreno_use_bin_kernels;
      get_adreno_bin_kernel_func_t get_adreno_bin_kernel_func = nullptr;
      ggml_cl_compiler_version adreno_cl_compiler_version;
-@@ -812,7 +882,7 @@ struct ggml_backend_opencl_context {
+@@ -812,7 +926,7 @@ struct ggml_backend_opencl_context {
          }
  #ifdef GGML_OPENCL_PROFILING
          cl_event evt;
@@ -132,7 +179,7 @@ index e9acafd..dbf767d 100644
  
          profiling_info.emplace_back();
          populateProfilingInfo(profiling_info.back(), evt, kernel, work_dim, global_work_size, local_work_size, tensor);
-@@ -821,7 +891,7 @@ struct ggml_backend_opencl_context {
+@@ -821,7 +935,7 @@ struct ggml_backend_opencl_context {
          }
  #else
          GGML_UNUSED(tensor);
@@ -142,7 +189,7 @@ index e9acafd..dbf767d 100644
      }
  
 diff --git a/ggml/src/ggml-opencl/ggml-opencl.cpp b/ggml/src/ggml-opencl/ggml-opencl.cpp
-index 52a0192..a091955 100644
+index 52a0192..cba9251 100644
 --- a/ggml/src/ggml-opencl/ggml-opencl.cpp
 +++ b/ggml/src/ggml-opencl/ggml-opencl.cpp
 @@ -648,6 +648,9 @@ static bool ggml_opencl_is_device_supported(ggml_backend_dev_t dev) {
@@ -165,7 +212,7 @@ index 52a0192..a091955 100644
          GGML_LOG_WARN("ggml_opencl: device does not support subgroups (cl_khr_subgroups or cl_intel_subgroups) "
              "(note that subgroups is an optional feature in OpenCL 3.0)\n");
          return false;
-@@ -827,6 +831,13 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
+@@ -827,6 +831,14 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
          CL_CHECK(clGetDeviceInfo(device, CL_DEVICE_NON_UNIFORM_WORK_GROUP_SUPPORT, sizeof(cl_bool),
                                   &backend_ctx->non_uniform_workgroups, 0));
  #endif
@@ -175,11 +222,12 @@ index 52a0192..a091955 100644
 +        // kernels indexing rows by get_group_id(1/2), e.g. PAD).
 +        if (getenv("GGML_OPENCL_ALLOW_UNKNOWN")) {
 +            backend_ctx->non_uniform_workgroups = true;
++            backend_ctx->sg32 = !getenv("GGML_OPENCL_NO_SG32");
 +        }
      } else {
          GGML_ASSERT(opencl_c_version.major == 2);
          // Non-uniform workgroup sizes is mandatory feature in v2.x.
-@@ -847,6 +858,12 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
+@@ -847,6 +859,12 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
      backend_ctx->adreno_use_large_buffer = getenv("GGML_OPENCL_ADRENO_USE_LARGE_BUFFER") != nullptr &&
                                             backend_ctx->gpu_family == GPU_FAMILY::ADRENO;
  
@@ -192,7 +240,7 @@ index 52a0192..a091955 100644
      backend_ctx->kernel_compile_opts = ggml_opencl_make_compile_opts(backend_ctx.get());
      CL_CHECK(clGetDeviceInfo(device, CL_DEVICE_MAX_COMPUTE_UNITS,
                              sizeof(backend_ctx->fa.compute_units), &backend_ctx->fa.compute_units, NULL));
-@@ -1998,6 +2015,10 @@ static bool ggml_opencl_supports_op(ggml_backend_dev_t dev, const struct ggml_te
+@@ -1998,6 +2016,10 @@ static bool ggml_opencl_supports_op(ggml_backend_dev_t dev, const struct ggml_te
              if (op->src[5] != nullptr || ggml_flash_attn_ext_has_bias(op)) {
                  return false;
              }
@@ -276,14 +324,26 @@ index 962ddd7..99e3f44 100644
  #ifdef SRC0Q_IMG
      __read_only image1d_buffer_t src0_q,
 diff --git a/ggml/src/ggml-opencl/kernels/mul_mv_id_q8_0_f32.cl b/ggml/src/ggml-opencl/kernels/mul_mv_id_q8_0_f32.cl
-index 2c40a43..a84739f 100644
+index 2c40a43..4e43492 100644
 --- a/ggml/src/ggml-opencl/kernels/mul_mv_id_q8_0_f32.cl
 +++ b/ggml/src/ggml-opencl/kernels/mul_mv_id_q8_0_f32.cl
-@@ -41,6 +41,17 @@ REQD_SUBGROUP_SIZE_16
+@@ -29,7 +29,11 @@ typedef struct {
+ #ifdef INTEL_GPU
+ #define N_R0_Q8_0 4 // number of rows each subgroup works on
+ #define N_SG_Q8_0 2 // number of subgroups in a work group
++#ifdef GGML_OPENCL_SG32
++#define N_SIMDWIDTH 32 // native 32-wide subgroups (G15)
++#else
+ #define N_SIMDWIDTH 16 // subgroup size
++#endif
+ #elif defined (ADRENO_GPU)
+ #define N_R0_Q8_0 4
+ #define N_SG_Q8_0 2
+@@ -41,6 +45,17 @@ REQD_SUBGROUP_SIZE_16
  #elif defined (ADRENO_GPU)
  REQD_SUBGROUP_SIZE_64
  #endif
-+#if defined(INTEL_GPU) && defined(GGML_OPENCL_SG32_EMU16)
++#if defined(INTEL_GPU) && defined(GGML_OPENCL_SG32_EMU16) && !defined(GGML_OPENCL_SG32)
 +// 32-wide hardware subgroups (Apple G15 via rusticl): the Intel layout runs
 +// two 16-lane subgroups per work-group (local size 16 x 2). Emulate them
 +// inside one hardware subgroup: subgroup = local y, lane = local x, and
@@ -298,14 +358,26 @@ index 2c40a43..a84739f 100644
      global char * src0,
      ulong         offset0,
 diff --git a/ggml/src/ggml-opencl/kernels/mul_mv_id_q8_0_f32_flat.cl b/ggml/src/ggml-opencl/kernels/mul_mv_id_q8_0_f32_flat.cl
-index 3b1b39b..9b54a3b 100644
+index 3b1b39b..aef3395 100644
 --- a/ggml/src/ggml-opencl/kernels/mul_mv_id_q8_0_f32_flat.cl
 +++ b/ggml/src/ggml-opencl/kernels/mul_mv_id_q8_0_f32_flat.cl
-@@ -41,6 +41,17 @@ REQD_SUBGROUP_SIZE_16
+@@ -29,7 +29,11 @@ typedef struct {
+ #ifdef INTEL_GPU
+ #define N_R0_Q8_0 4 // number of rows each subgroup works on
+ #define N_SG_Q8_0 2 // number of subgroups in a work group
++#ifdef GGML_OPENCL_SG32
++#define N_SIMDWIDTH 32 // native 32-wide subgroups (G15)
++#else
+ #define N_SIMDWIDTH 16 // subgroup size
++#endif
+ #elif defined (ADRENO_GPU)
+ #define N_R0_Q8_0 4
+ #define N_SG_Q8_0 2
+@@ -41,6 +45,24 @@ REQD_SUBGROUP_SIZE_16
  #elif defined (ADRENO_GPU)
  REQD_SUBGROUP_SIZE_64
  #endif
-+#if defined(INTEL_GPU) && defined(GGML_OPENCL_SG32_EMU16)
++#if defined(INTEL_GPU) && defined(GGML_OPENCL_SG32_EMU16) && !defined(GGML_OPENCL_SG32)
 +// 32-wide hardware subgroups (Apple G15 via rusticl): the Intel layout runs
 +// two 16-lane subgroups per work-group (local size 16 x 2). Emulate them
 +// inside one hardware subgroup: subgroup = local y, lane = local x, and
@@ -316,9 +388,52 @@ index 3b1b39b..9b54a3b 100644
 +#define sub_group_reduce_add(x) sub_group_clustered_reduce_add((x), 16)
 +#endif
 +
++#if defined(GGML_OPENCL_SG32)
++// 8 quants as one 8-byte load (8-byte aligned in the flat layout); a char
++// vload8 has alignment 1 and becomes eight byte loads on G15.
++#define Q8_LOAD8(p) as_char8(*(global const int2 *)(p))
++#else
++#define Q8_LOAD8(p) vload8(0, (p))
++#endif
  kernel void kernel_mul_mv_id_q8_0_f32_flat(
      global char * src0_q,
      global half * src0_d,
+@@ -145,7 +167,7 @@ kernel void kernel_mul_mv_id_q8_0_f32_flat(
+         yl = vload8(0, yb);
+ 
+         qs = ax0 + ib*sizeof(char)*QK8_0 + il*NB_Q8_0;
+-        qv = convert_float8(vload8(0, qs));
++        qv = convert_float8(Q8_LOAD8(qs));
+         sumq = 0;
+         sumq += qv.s0*yl.s0;
+         sumq += qv.s1*yl.s1;
+@@ -158,7 +180,7 @@ kernel void kernel_mul_mv_id_q8_0_f32_flat(
+         sumf.s0 += sumq*ad0[ib];
+ 
+         qs = ax1 + ib*sizeof(char)*QK8_0 + il*NB_Q8_0;
+-        qv = convert_float8(vload8(0, qs));
++        qv = convert_float8(Q8_LOAD8(qs));
+         sumq = 0;
+         sumq += qv.s0*yl.s0;
+         sumq += qv.s1*yl.s1;
+@@ -171,7 +193,7 @@ kernel void kernel_mul_mv_id_q8_0_f32_flat(
+         sumf.s1 += sumq*ad1[ib];
+ 
+         qs = ax2 + ib*sizeof(char)*QK8_0 + il*NB_Q8_0;
+-        qv = convert_float8(vload8(0, qs));
++        qv = convert_float8(Q8_LOAD8(qs));
+         sumq = 0;
+         sumq += qv.s0*yl.s0;
+         sumq += qv.s1*yl.s1;
+@@ -184,7 +206,7 @@ kernel void kernel_mul_mv_id_q8_0_f32_flat(
+         sumf.s2 += sumq*ad2[ib];
+ 
+         qs = ax3 + ib*sizeof(char)*QK8_0 + il*NB_Q8_0;
+-        qv = convert_float8(vload8(0, qs));
++        qv = convert_float8(Q8_LOAD8(qs));
+         sumq = 0;
+         sumq += qv.s0*yl.s0;
+         sumq += qv.s1*yl.s1;
 diff --git a/ggml/src/ggml-opencl/kernels/mul_mv_mxfp4_f32.cl b/ggml/src/ggml-opencl/kernels/mul_mv_mxfp4_f32.cl
 index 9a4d4b9..567b3d4 100644
 --- a/ggml/src/ggml-opencl/kernels/mul_mv_mxfp4_f32.cl
@@ -407,6 +522,22 @@ index 870e36d..a9ae18b 100644
  kernel void kernel_mul_mv_q1_0_f32_flat(
      global char * src0_q,
      global half * src0_d,
+diff --git a/ggml/src/ggml-opencl/kernels/mul_mv_q4_0_f32_8x_flat.cl b/ggml/src/ggml-opencl/kernels/mul_mv_q4_0_f32_8x_flat.cl
+index aed1ce7..d427003 100644
+--- a/ggml/src/ggml-opencl/kernels/mul_mv_q4_0_f32_8x_flat.cl
++++ b/ggml/src/ggml-opencl/kernels/mul_mv_q4_0_f32_8x_flat.cl
+@@ -94,7 +94,11 @@ inline float block_q_4_0_dot_y_flat(
+ #ifdef INTEL_GPU
+ #define N_DST 8 // each SIMD group works on 8 rows
+ #define N_SIMDGROUP 1 // number of SIMD groups in a thread group
++#ifdef GGML_OPENCL_SG32
++#define N_SIMDWIDTH 32 // 32-wide hardware subgroups (G15)
++#else
+ #define N_SIMDWIDTH 16 // assuming SIMD group size is 32
++#endif
+ #elif defined (ADRENO_GPU)
+ #define N_DST 8
+ #define N_SIMDGROUP 1
 diff --git a/ggml/src/ggml-opencl/kernels/mul_mv_q6_k_f32.cl b/ggml/src/ggml-opencl/kernels/mul_mv_q6_k_f32.cl
 index 819e519..e4b8632 100644
 --- a/ggml/src/ggml-opencl/kernels/mul_mv_q6_k_f32.cl
@@ -452,14 +583,26 @@ index 2cca533..54dbb95 100644
          global uchar * src0_ql,
          global uchar * src0_qh,
 diff --git a/ggml/src/ggml-opencl/kernels/mul_mv_q8_0_f32.cl b/ggml/src/ggml-opencl/kernels/mul_mv_q8_0_f32.cl
-index 7e88c74..5478003 100644
+index 7e88c74..aad8506 100644
 --- a/ggml/src/ggml-opencl/kernels/mul_mv_q8_0_f32.cl
 +++ b/ggml/src/ggml-opencl/kernels/mul_mv_q8_0_f32.cl
-@@ -41,6 +41,17 @@ REQD_SUBGROUP_SIZE_16
+@@ -29,7 +29,11 @@ typedef struct {
+ #ifdef INTEL_GPU
+ #define N_R0_Q8_0 4 // number of rows each subgroup works on
+ #define N_SG_Q8_0 2 // number of subgroups in a work group
++#ifdef GGML_OPENCL_SG32
++#define N_SIMDWIDTH 32 // native 32-wide subgroups (G15)
++#else
+ #define N_SIMDWIDTH 16 // subgroup size
++#endif
+ #elif defined (ADRENO_GPU)
+ #define N_R0_Q8_0 4
+ #define N_SG_Q8_0 2
+@@ -41,6 +45,17 @@ REQD_SUBGROUP_SIZE_16
  #elif defined (ADRENO_GPU)
  REQD_SUBGROUP_SIZE_64
  #endif
-+#if defined(INTEL_GPU) && defined(GGML_OPENCL_SG32_EMU16)
++#if defined(INTEL_GPU) && defined(GGML_OPENCL_SG32_EMU16) && !defined(GGML_OPENCL_SG32)
 +// 32-wide hardware subgroups (Apple G15 via rusticl): the Intel layout runs
 +// two 16-lane subgroups per work-group (local size 16 x 2). Emulate them
 +// inside one hardware subgroup: subgroup = local y, lane = local x, and
@@ -474,14 +617,26 @@ index 7e88c74..5478003 100644
      global char * src0,
      ulong         offset0,
 diff --git a/ggml/src/ggml-opencl/kernels/mul_mv_q8_0_f32_flat.cl b/ggml/src/ggml-opencl/kernels/mul_mv_q8_0_f32_flat.cl
-index 71d159f..0e85ff7 100644
+index 71d159f..6700ce2 100644
 --- a/ggml/src/ggml-opencl/kernels/mul_mv_q8_0_f32_flat.cl
 +++ b/ggml/src/ggml-opencl/kernels/mul_mv_q8_0_f32_flat.cl
-@@ -41,6 +41,17 @@ REQD_SUBGROUP_SIZE_16
+@@ -29,7 +29,11 @@ typedef struct {
+ #ifdef INTEL_GPU
+ #define N_R0_Q8_0 4 // number of rows each subgroup works on
+ #define N_SG_Q8_0 2 // number of subgroups in a work group
++#ifdef GGML_OPENCL_SG32
++#define N_SIMDWIDTH 32 // native 32-wide subgroups (G15)
++#else
+ #define N_SIMDWIDTH 16 // subgroup size
++#endif
+ #elif defined (ADRENO_GPU)
+ #define N_R0_Q8_0 4
+ #define N_SG_Q8_0 2
+@@ -41,6 +45,24 @@ REQD_SUBGROUP_SIZE_16
  #elif defined (ADRENO_GPU)
  REQD_SUBGROUP_SIZE_64
  #endif
-+#if defined(INTEL_GPU) && defined(GGML_OPENCL_SG32_EMU16)
++#if defined(INTEL_GPU) && defined(GGML_OPENCL_SG32_EMU16) && !defined(GGML_OPENCL_SG32)
 +// 32-wide hardware subgroups (Apple G15 via rusticl): the Intel layout runs
 +// two 16-lane subgroups per work-group (local size 16 x 2). Emulate them
 +// inside one hardware subgroup: subgroup = local y, lane = local x, and
@@ -492,9 +647,52 @@ index 71d159f..0e85ff7 100644
 +#define sub_group_reduce_add(x) sub_group_clustered_reduce_add((x), 16)
 +#endif
 +
++#if defined(GGML_OPENCL_SG32)
++// 8 quants as one 8-byte load (8-byte aligned in the flat layout); a char
++// vload8 has alignment 1 and becomes eight byte loads on G15.
++#define Q8_LOAD8(p) as_char8(*(global const int2 *)(p))
++#else
++#define Q8_LOAD8(p) vload8(0, (p))
++#endif
  kernel void kernel_mul_mv_q8_0_f32_flat(
      global char * src0_q,
      global half * src0_d,
+@@ -122,7 +144,7 @@ kernel void kernel_mul_mv_q8_0_f32_flat(
+         yl = vload8(0, yb);
+ 
+         qs = ax0 + ib*sizeof(char)*QK8_0 + il*NB_Q8_0;
+-        qv = convert_float8(vload8(0, qs));
++        qv = convert_float8(Q8_LOAD8(qs));
+         sumq = 0;
+         sumq += qv.s0*yl.s0;
+         sumq += qv.s1*yl.s1;
+@@ -135,7 +157,7 @@ kernel void kernel_mul_mv_q8_0_f32_flat(
+         sumf.s0 += sumq*ad0[ib];
+ 
+         qs = ax1 + ib*sizeof(char)*QK8_0 + il*NB_Q8_0;
+-        qv = convert_float8(vload8(0, qs));
++        qv = convert_float8(Q8_LOAD8(qs));
+         sumq = 0;
+         sumq += qv.s0*yl.s0;
+         sumq += qv.s1*yl.s1;
+@@ -148,7 +170,7 @@ kernel void kernel_mul_mv_q8_0_f32_flat(
+         sumf.s1 += sumq*ad1[ib];
+ 
+         qs = ax2 + ib*sizeof(char)*QK8_0 + il*NB_Q8_0;
+-        qv = convert_float8(vload8(0, qs));
++        qv = convert_float8(Q8_LOAD8(qs));
+         sumq = 0;
+         sumq += qv.s0*yl.s0;
+         sumq += qv.s1*yl.s1;
+@@ -161,7 +183,7 @@ kernel void kernel_mul_mv_q8_0_f32_flat(
+         sumf.s2 += sumq*ad2[ib];
+ 
+         qs = ax3 + ib*sizeof(char)*QK8_0 + il*NB_Q8_0;
+-        qv = convert_float8(vload8(0, qs));
++        qv = convert_float8(Q8_LOAD8(qs));
+         sumq = 0;
+         sumq += qv.s0*yl.s0;
+         sumq += qv.s1*yl.s1;
 diff --git a/ggml/src/ggml-opencl/ops/flash_attn.cpp b/ggml/src/ggml-opencl/ops/flash_attn.cpp
 index 1244cd8..f8ebfee 100644
 --- a/ggml/src/ggml-opencl/ops/flash_attn.cpp
@@ -518,7 +716,7 @@ index 1244cd8..f8ebfee 100644
  
      out_buf    = temp.data;
 diff --git a/ggml/src/ggml-opencl/ops/mul_mat.cpp b/ggml/src/ggml-opencl/ops/mul_mat.cpp
-index dbbd9ba..1998325 100644
+index dbbd9ba..8c87e8a 100644
 --- a/ggml/src/ggml-opencl/ops/mul_mat.cpp
 +++ b/ggml/src/ggml-opencl/ops/mul_mat.cpp
 @@ -1573,7 +1573,7 @@ static cl_mem ggml_cl_mul_mat_dequant_quant_to_f16(
@@ -557,6 +755,33 @@ index dbbd9ba..1998325 100644
  
      // release the reconstructed aos if
      //  1. it was actually reconstructed
+@@ -4798,7 +4798,7 @@ static void ggml_cl_mv_q4_0_f32(ggml_backend_t backend, const ggml_tensor * src0
+ 
+ #ifdef GGML_OPENCL_SOA_Q
+     if (backend_ctx->gpu_family == INTEL) {
+-        nth0 = 16;
++        nth0 = backend_ctx->sg32 ? 32 : 16;
+         nth1 = 1;
+ 
+         kernel = backend_ctx->mul_mat.kernel_mul_mat_q4_0_f32_8x_flat;
+@@ -5223,7 +5223,7 @@ static void ggml_cl_mv_q8_0_f32(ggml_backend_t backend, const ggml_tensor * src0
+     // nth1 - number of subgroups per workgroup
+     // ndst - number of output values per workgroup = output per subgroup * number of subgroups
+     if (backend_ctx->gpu_family == INTEL) {
+-        nth0 = 16;
++        nth0 = backend_ctx->sg32 ? 32 : 16;
+         nth1 = 2;
+         ndst = nth1*4;
+     } else if (backend_ctx->gpu_family == ADRENO) {
+@@ -5260,7 +5260,7 @@ static void ggml_cl_mv_q8_0_f32(ggml_backend_t backend, const ggml_tensor * src0
+     // nth1 - number of subgroups per workgroup
+     // ndst - number of output values per workgroup = output per subgroup * number of subgroups
+     if (backend_ctx->gpu_family == INTEL) {
+-        nth0 = 16;
++        nth0 = backend_ctx->sg32 ? 32 : 16;
+         nth1 = 2;
+         ndst = nth1*4;
+     } else if (backend_ctx->gpu_family == ADRENO) {
 diff --git a/ggml/src/ggml-opencl/ops/mul_mat_adreno.cpp b/ggml/src/ggml-opencl/ops/mul_mat_adreno.cpp
 index d0372d6..c4da18a 100644
 --- a/ggml/src/ggml-opencl/ops/mul_mat_adreno.cpp
@@ -615,6 +840,28 @@ index d0372d6..c4da18a 100644
                  CL_CHECK(clWaitForEvents(1, &evt));
                  CL_CHECK(clReleaseEvent(evt));
                  CL_CHECK(clReleaseKernel(export_grid));
+diff --git a/ggml/src/ggml-opencl/ops/mul_mat_id.cpp b/ggml/src/ggml-opencl/ops/mul_mat_id.cpp
+index 57e30fd..96c9f7a 100644
+--- a/ggml/src/ggml-opencl/ops/mul_mat_id.cpp
++++ b/ggml/src/ggml-opencl/ops/mul_mat_id.cpp
+@@ -2173,7 +2173,7 @@ void ggml_cl_mul_mat_id(ggml_backend_t backend, const ggml_tensor * src0, const
+             kernel = backend_ctx->mul_mat_id.kernel_mul_mv_id_q8_0_f32_flat;
+ 
+             if (backend_ctx->gpu_family == INTEL) {
+-                sgs  = 16;
++                sgs  = backend_ctx->sg32 ? 32 : 16;
+                 nsg  = 2;
+                 ndst = 4;
+             } else if (backend_ctx->gpu_family == ADRENO) {
+@@ -2209,7 +2209,7 @@ void ggml_cl_mul_mat_id(ggml_backend_t backend, const ggml_tensor * src0, const
+             kernel = backend_ctx->mul_mat_id.kernel_mul_mv_id_q8_0_f32;
+ 
+             if (backend_ctx->gpu_family == INTEL) {
+-                sgs  = 16;
++                sgs  = backend_ctx->sg32 ? 32 : 16;
+                 nsg  = 2;
+                 ndst = 4;
+             } else if (backend_ctx->gpu_family == ADRENO) {
 diff --git a/ggml/src/ggml-opencl/repack.cpp b/ggml/src/ggml-opencl/repack.cpp
 index ffa34be..c240d60 100644
 --- a/ggml/src/ggml-opencl/repack.cpp

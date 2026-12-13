@@ -25,7 +25,14 @@ What the patch does, all behind `GGML_OPENCL_ALLOW_UNKNOWN=1`:
 - Reports non-uniform work-group support (the split above), so ops keep
   their intended local sizes; with a NULL local size the runtime may pick
   y/z sizes above 1, which broke kernels that index rows by group id (PAD).
-- `GGML_CL_TRACE=1` prints every kernel launch with its sizes.
+- Native 32-wide variants (`GGML_OPENCL_SG32`, host `sg32`) of the `q4_0`
+  and `q8_0` matrix-vector kernels instead of 16-wide subgroups that leave
+  half of each 32-lane subgroup idle, and `q8_0` quants loaded as one 8-byte
+  word (a `char` `vload8` has alignment 1 and becomes eight byte loads).
+  4096 x 14336 matrix-vector: `q4_0` 1428 -> 787 us, `q8_0` 1577 -> 1060 us.
+- `GGML_CL_TRACE=1` prints every kernel launch with its sizes;
+  `GGML_CL_TIME=1` times each launch (around a `clFinish`, so each time
+  includes one submit round trip) and prints a summary at exit.
 
 Build and run:
 
@@ -43,8 +50,8 @@ Measured 2026-12-13 (Qwen2.5-0.5B-Instruct Q4_0, `llama-bench -p 128 -n 32`):
 
 | | prompt pp128 | generation tg32 |
 |---|---|---|
-| CPU (`-ngl 0`) | 430 t/s | 20.1 t/s |
-| G15 GPU (`-ngl 99`) | 674 t/s | 26.2 t/s |
+| CPU (`-ngl 0`) | 446 t/s | 21.6 t/s |
+| G15 GPU (`-ngl 99`) | 679 t/s | 29.6 t/s |
 
 Perplexity on 12 KB of text (`-c 256`): CPU 36.757, GPU 36.739.
 `test-backend-ops -o MUL_MAT`: every supported case passes (f32, f16,
@@ -55,5 +62,8 @@ before the PAD and argsort fixes; after them the remaining failures are
 ADD at 1.09e-7 against a 1e-7 limit.
 
 Open: `__local` atomics (a few kernels, e.g. MoE paths, are refused), flash
-attention (needs images), and generation speed (bound by per-kernel launch
-overhead, rows 15/19 of the plan).
+attention (needs images), and generation speed. Launch overhead is small
+(6-7 us per dependent dispatch, one submit per token); per token most time
+goes to the `q8_0` output projection (151936 x 896, about 11 ms, 13 GB/s)
+and the subgroup reductions, which are unrolled 32-lane broadcast loops
+because the G15 per-lane shuffle encoding is not known.
