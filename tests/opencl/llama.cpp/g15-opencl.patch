@@ -1,5 +1,5 @@
 diff --git a/ggml/src/ggml-opencl/cl-common.cpp b/ggml/src/ggml-opencl/cl-common.cpp
-index 0d661e2..f7df344 100644
+index 0d661e2..54ec1bf 100644
 --- a/ggml/src/ggml-opencl/cl-common.cpp
 +++ b/ggml/src/ggml-opencl/cl-common.cpp
 @@ -160,7 +160,7 @@ static void transpose_2d(
@@ -21,7 +21,7 @@ index 0d661e2..f7df344 100644
 +    if (getenv("GGML_OPENCL_ALLOW_UNKNOWN") && !getenv("GGML_OPENCL_NO_INTEL_DEFS")) {
 +        compile_opts += " -DINTEL_GPU=1 -DREQD_SUBGROUP_SIZE_16= -DREQD_SUBGROUP_SIZE_32= -DGGML_OPENCL_SG32_EMU16=1 ";
 +        if (!getenv("GGML_OPENCL_NO_SG32")) {
-+            compile_opts += " -DGGML_OPENCL_SG32=1 ";
++            compile_opts += " -DGGML_OPENCL_SG32=1 -DGGML_CL_NO_PRINTF_WA=1 ";
 +        }
 +    }
      return compile_opts;
@@ -189,7 +189,7 @@ index e9acafd..1f8d044 100644
      }
  
 diff --git a/ggml/src/ggml-opencl/ggml-opencl.cpp b/ggml/src/ggml-opencl/ggml-opencl.cpp
-index 52a0192..cba9251 100644
+index 52a0192..5a95b95 100644
 --- a/ggml/src/ggml-opencl/ggml-opencl.cpp
 +++ b/ggml/src/ggml-opencl/ggml-opencl.cpp
 @@ -648,6 +648,9 @@ static bool ggml_opencl_is_device_supported(ggml_backend_dev_t dev) {
@@ -212,7 +212,20 @@ index 52a0192..cba9251 100644
          GGML_LOG_WARN("ggml_opencl: device does not support subgroups (cl_khr_subgroups or cl_intel_subgroups) "
              "(note that subgroups is an optional feature in OpenCL 3.0)\n");
          return false;
-@@ -827,6 +831,14 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
+@@ -769,7 +773,12 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
+     // that do not need the workarounds do not pay for them. The explicit type check is
+     // required: newer_than_or_same() is false for every non-E031 compiler, so negating it
+     // alone would enable the workarounds on E17/DX.
++    // get_adreno_cl_compiler_version() defaults to E031 0.0 when the driver
++    // string has no Adreno compiler version, so require an Adreno GPU: on
++    // others the workaround's printfs made every q6_K launch read back a
++    // printf buffer (one GPU sync per launch).
+     backend_ctx->q6_k_flat_old_compiler =
++        backend_ctx->gpu_family == GPU_FAMILY::ADRENO &&
+         backend_ctx->adreno_cl_compiler_version.type == E031 &&
+         !backend_ctx->adreno_cl_compiler_version.newer_than_or_same(E031, 45, 0, 0);
+ 
+@@ -827,6 +836,14 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
          CL_CHECK(clGetDeviceInfo(device, CL_DEVICE_NON_UNIFORM_WORK_GROUP_SUPPORT, sizeof(cl_bool),
                                   &backend_ctx->non_uniform_workgroups, 0));
  #endif
@@ -227,7 +240,7 @@ index 52a0192..cba9251 100644
      } else {
          GGML_ASSERT(opencl_c_version.major == 2);
          // Non-uniform workgroup sizes is mandatory feature in v2.x.
-@@ -847,6 +859,12 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
+@@ -847,6 +864,12 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
      backend_ctx->adreno_use_large_buffer = getenv("GGML_OPENCL_ADRENO_USE_LARGE_BUFFER") != nullptr &&
                                             backend_ctx->gpu_family == GPU_FAMILY::ADRENO;
  
@@ -240,7 +253,7 @@ index 52a0192..cba9251 100644
      backend_ctx->kernel_compile_opts = ggml_opencl_make_compile_opts(backend_ctx.get());
      CL_CHECK(clGetDeviceInfo(device, CL_DEVICE_MAX_COMPUTE_UNITS,
                              sizeof(backend_ctx->fa.compute_units), &backend_ctx->fa.compute_units, NULL));
-@@ -1998,6 +2016,10 @@ static bool ggml_opencl_supports_op(ggml_backend_dev_t dev, const struct ggml_te
+@@ -1998,6 +2021,10 @@ static bool ggml_opencl_supports_op(ggml_backend_dev_t dev, const struct ggml_te
              if (op->src[5] != nullptr || ggml_flash_attn_ext_has_bias(op)) {
                  return false;
              }
@@ -538,6 +551,22 @@ index aed1ce7..d427003 100644
  #elif defined (ADRENO_GPU)
  #define N_DST 8
  #define N_SIMDGROUP 1
+diff --git a/ggml/src/ggml-opencl/kernels/mul_mv_q4_k_f32_flat.cl b/ggml/src/ggml-opencl/kernels/mul_mv_q4_k_f32_flat.cl
+index 1c191f2..b719245 100644
+--- a/ggml/src/ggml-opencl/kernels/mul_mv_q4_k_f32_flat.cl
++++ b/ggml/src/ggml-opencl/kernels/mul_mv_q4_k_f32_flat.cl
+@@ -42,7 +42,11 @@ typedef struct {
+ #ifdef INTEL_GPU
+ #define N_DST 16 // number of rows each SIMD group works on (Intel: 8->16, 2x further activation reuse; 32 spills registers)
+ #define N_SIMDGROUP 1 // number of SIMD groups in a thread group
++#ifdef GGML_OPENCL_SG32
++#define N_SIMDWIDTH 32 // native 32-wide subgroups (G15)
++#else
+ #define N_SIMDWIDTH 16 // SIMD group size
++#endif
+ #elif defined (ADRENO_GPU)
+ #define N_DST 16
+ #define N_SIMDGROUP 2
 diff --git a/ggml/src/ggml-opencl/kernels/mul_mv_q6_k_f32.cl b/ggml/src/ggml-opencl/kernels/mul_mv_q6_k_f32.cl
 index 819e519..e4b8632 100644
 --- a/ggml/src/ggml-opencl/kernels/mul_mv_q6_k_f32.cl
@@ -561,14 +590,26 @@ index 819e519..e4b8632 100644
          global void * src0,
          ulong offset0,
 diff --git a/ggml/src/ggml-opencl/kernels/mul_mv_q6_k_f32_flat.cl b/ggml/src/ggml-opencl/kernels/mul_mv_q6_k_f32_flat.cl
-index 2cca533..54dbb95 100644
+index 2cca533..0d52f69 100644
 --- a/ggml/src/ggml-opencl/kernels/mul_mv_q6_k_f32_flat.cl
 +++ b/ggml/src/ggml-opencl/kernels/mul_mv_q6_k_f32_flat.cl
-@@ -136,6 +136,17 @@ REQD_SUBGROUP_SIZE_16
+@@ -122,7 +122,11 @@ inline float block_q_6_K_dot_y_flat(
+ #ifdef INTEL_GPU
+ #define N_DST 4
+ #define N_SIMDGROUP 2
++#ifdef GGML_OPENCL_SG32
++#define N_SIMDWIDTH 32 // native 32-wide subgroups (G15)
++#else
+ #define N_SIMDWIDTH 16
++#endif
+ #elif defined (ADRENO_GPU)
+ #define N_DST 16
+ #define N_SIMDGROUP 2
+@@ -136,6 +140,17 @@ REQD_SUBGROUP_SIZE_16
  #elif defined (ADRENO_GPU)
  REQD_SUBGROUP_SIZE_64
  #endif
-+#if defined(INTEL_GPU) && defined(GGML_OPENCL_SG32_EMU16)
++#if defined(INTEL_GPU) && defined(GGML_OPENCL_SG32_EMU16) && !defined(GGML_OPENCL_SG32)
 +// 32-wide hardware subgroups (Apple G15 via rusticl): the Intel layout runs
 +// two 16-lane subgroups per work-group (local size 16 x 2). Emulate them
 +// inside one hardware subgroup: subgroup = local y, lane = local x, and
@@ -716,7 +757,7 @@ index 1244cd8..f8ebfee 100644
  
      out_buf    = temp.data;
 diff --git a/ggml/src/ggml-opencl/ops/mul_mat.cpp b/ggml/src/ggml-opencl/ops/mul_mat.cpp
-index dbbd9ba..8c87e8a 100644
+index dbbd9ba..59bbd01 100644
 --- a/ggml/src/ggml-opencl/ops/mul_mat.cpp
 +++ b/ggml/src/ggml-opencl/ops/mul_mat.cpp
 @@ -1573,7 +1573,7 @@ static cl_mem ggml_cl_mul_mat_dequant_quant_to_f16(
@@ -781,6 +822,24 @@ index dbbd9ba..8c87e8a 100644
 +        nth0 = backend_ctx->sg32 ? 32 : 16;
          nth1 = 2;
          ndst = nth1*4;
+     } else if (backend_ctx->gpu_family == ADRENO) {
+@@ -5630,7 +5630,7 @@ static void ggml_cl_mv_q4_k_f32(ggml_backend_t backend, const ggml_tensor * src0
+     kernel = backend_ctx->mul_mat.kernel_mul_mv_q4_K_f32_flat;
+ 
+     if (backend_ctx->gpu_family == INTEL) {
+-        nth0 = 16;
++        nth0 = backend_ctx->sg32 ? 32 : 16;
+         nth1 = 1;
+         ndst = 16; // 8->16 rows per subgroup - matches N_DST in mul_mv_q4_k_f32_flat.cl (32 spills)
+     } else if (backend_ctx->gpu_family == ADRENO) {
+@@ -5853,7 +5853,7 @@ static void ggml_cl_mv_q6_k_f32(ggml_backend_t backend, const ggml_tensor * src0
+     kernel = backend_ctx->mul_mat.kernel_mul_mv_q6_K_f32_flat;
+ 
+     if (backend_ctx->gpu_family == INTEL) {
+-        nth0 = 16;
++        nth0 = backend_ctx->sg32 ? 32 : 16;
+         nth1 = 2;
+         ndst = 4;
      } else if (backend_ctx->gpu_family == ADRENO) {
 diff --git a/ggml/src/ggml-opencl/ops/mul_mat_adreno.cpp b/ggml/src/ggml-opencl/ops/mul_mat_adreno.cpp
 index d0372d6..c4da18a 100644

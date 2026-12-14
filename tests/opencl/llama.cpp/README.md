@@ -30,6 +30,15 @@ What the patch does, all behind `GGML_OPENCL_ALLOW_UNKNOWN=1`:
   half of each 32-lane subgroup idle, and `q8_0` quants loaded as one 8-byte
   word (a `char` `vload8` has alignment 1 and becomes eight byte loads).
   4096 x 14336 matrix-vector: `q4_0` 1428 -> 787 us, `q8_0` 1577 -> 1060 us.
+  The same for `q4_K` (1916 -> 1050 us) and `q6_K` (two native 32-wide
+  subgroups instead of two emulated 16-lane ones).
+- Fixes the Adreno E031 detection on other GPUs:
+  `get_adreno_cl_compiler_version()` defaults to E031 0.0 when the driver
+  string has no Adreno version, so every non-Adreno GPU (Intel too) built
+  the `q6_K` kernel with `ADRENO_OLD_COMPILER` and its `printf`
+  workaround. A kernel with `printf` makes the runtime read the printf
+  buffer back after each launch, one GPU sync per `q6_K` launch (29 per
+  token on Qwen2.5-1.5B). Also passes upstream's `GGML_CL_NO_PRINTF_WA`.
 - `GGML_CL_TRACE=1` prints every kernel launch with its sizes;
   `GGML_CL_TIME=1` times each launch (around a `clFinish`, so each time
   includes one submit round trip) and prints a summary at exit.
@@ -54,6 +63,17 @@ Measured 2026-12-13 (Qwen2.5-0.5B-Instruct Q4_0, `llama-bench -p 128 -n 32`):
 | G15 GPU (`-ngl 99`) | 679 t/s | 29.6 t/s |
 
 Perplexity on 12 KB of text (`-c 256`): CPU 36.757, GPU 36.739.
+
+Qwen2.5-1.5B-Instruct Q4_K_M (mesa-0058, 2026-12-14):
+
+| | prompt pp128 | generation tg32 |
+|---|---|---|
+| CPU (`-ngl 0`) | 102 t/s | 24.8 t/s |
+| G15 GPU (`-ngl 99`) | 74 t/s | 11.9 t/s |
+
+Perplexity: CPU 25.468, GPU 25.328. K-quants are still slower on the GPU:
+the tiled `q4_K` matmul reaches about 190 GFLOPS (dequantization inside the
+tile load) and the matrix-vector kernels about 30 GB/s.
 `test-backend-ops -o MUL_MAT`: every supported case passes (f32, f16,
 bf16, q4_0..q8_0, k-quants, iq-quants, q1_0, mxfp4). All ops: 11778 pass
 before the PAD and argsort fixes; after them the remaining failures are
