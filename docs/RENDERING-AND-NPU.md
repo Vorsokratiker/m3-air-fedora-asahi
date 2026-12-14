@@ -43,9 +43,9 @@ State on 2026-12-11:
   queue up to 2 (0016): glmark2 went from about 690 to about 2500 with the
   desktop on the CPU ([section 1](#1-job-submission-the-wait-and-jobs-in-flight)).
 - **The GPU clock reaches its top state** since the firmware's clock check is
-  off (0012, about 4x for compute), but the hardware skips about a quarter
-  of the cycles (0.74x of nominal); the cause is a clock-generator state the
-  power-management firmware owns ([section 5](#5-compute)).
+  off (0012, about 4x for compute), and since 0025 at its full nominal clock:
+  with the PMGR domain `pms_c1ppt` off, the hardware had skipped a quarter
+  of the cycles ([section 5](#5-compute)).
 - **Robustness:** the per-client memory leak is fixed (0011); hangs the
   firmware does not report still need a reboot, and the GPU stays powered
   in system sleep ([section 7](#7-hangs-robustness-and-suspend)).
@@ -209,7 +209,7 @@ pixels gives about **0.27 ms fixed and 0.02 ms for the pixels** per frame at
 the pixels); only a few are bound by GPU work (`effect2d` 5x5 kernel 1.98x,
 `terrain` 1.49x, `refract` 1.83x, `jellyfish` 1.96x). So at 800x600 about
 90 % of a frame is a per-frame floor that does not scale with GPU work. The
-clock throttle (row 17, 0.74x) only slows the GPU-work part: removing it
+clock throttle (row 17, 0.74x, fixed by 0025 after these measurements) only slowed the GPU-work part: removing it
 would gain the GPU-bound scenes up to about 35 %, but the score at 800x600
 only a few percent. The floor matches the per-render path measured above,
 the firmware's ~160 µs pickup and ~70 µs completion, which two renders in
@@ -815,7 +815,20 @@ Two causes, each worth a factor of about 3 to 4:
    power-on, and Linux stuck in it at OPP 1. The word that would release
    it (0x290e1c800) belongs to the power-management (PMP) firmware, and
    CPU writes to it froze the laptop; the PMP's own GPU vote did not
-   release it either. Open.
+   release it either.
+
+   **Fixed 2026-12-14 (kernel 0025): the PMGR power domain `pms_c1ppt`.**
+   macOS forces three PMGR domains on at boot that Linux turned off as
+   unused: `dwi`, `pms_c1ppt` and `soc_rc`. Switching them on one at a
+   time under load: `dwi` changed nothing; `pms_c1ppt` lifted the skip at
+   once, without a clock change (993 -> 1338 MHz at pstate 8, skip ratio
+   0.328 -> 0, ALU test job 85 -> 63 ms); switching it off brought the
+   skip back. 0025 marks it `apple,always-on` in the device tree. After a
+   boot with no register writes: 1338 MHz, matmul with the matrix
+   instruction 2167 -> 2712 GFLOPS (bench v14, N=2048). The clock-generator
+   status words (0x290e1c800 and the others) keep their values; they were
+   status, not the cause. Caution for anyone probing further: reading the
+   GPU's MMIO (0x290xxxxxx) while the GPU is idle can hang the SoC.
 
 **Pieces to add.**
 
@@ -970,7 +983,7 @@ day to day. Sizes are rough judgements, not time estimates.
 | 14 | Robust buffer access and reset status | Mesa, kernel | `ASAHI_G15_FAKE_ROBUSTNESS` | new work, after row 9 | M |
 | 15 | ~~Wait for the firmware instead of 300 µs~~ (**done**, patch 0010: event-control counts, no wait); ~~the per-render fixed-section clear~~ (**done**, patch 0013, glmark2 +63 %); ~~more than one compute job in flight~~ (**done**, patch 0015, small compute job 2.5x faster); ~~more than one render in flight~~ (**done**, patch 0016, glmark2 about 2x); ~~dependent compute dispatches one job each~~ (**done**, mesa-0015, 9x); the firmware's ~160 µs pickup and ~70 µs completion remain | kernel | idle GPU time between renders | research, macOS capture | M-L |
 | 16 | GPU suspend (measured: the powered GPU adds nothing to the ~1.5 W sleep drain, section 7; low priority) | kernel | power drawn in system sleep | macOS capture | L |
-| 17 | GPU clock: ~~the firmware stays at its lowest perf state~~ (**done**, 0012, about 4x); the hardware cycle skip (0.74x of nominal) remains (section 5). It slows GPU-bound work (compute, glmark2's heavy scenes, high resolutions) but explains little of glmark2's score at 800x600 (row 19) | kernel | none; a quarter of the GPU's speed | macOS traces, PMP firmware analysis | M |
+| 17 | (**done**) GPU clock: ~~the firmware stays at its lowest perf state~~ (**done**, 0012, about 4x); ~~the hardware cycle skip (0.74x of nominal)~~ (**done**, 0025: PMGR domain `pms_c1ppt` kept on, 1.33x) (section 5). It slows GPU-bound work (compute, glmark2's heavy scenes, high resolutions) but explains little of glmark2's score at 800x600 (row 19) | kernel | none; a quarter of the GPU's speed | macOS traces, PMP firmware analysis | M |
 | 18 | Compiler loop code: ~~loop-invariant loads, copies at loop boundaries~~ (**done**, mesa-0013); ~~shared loads serialized on their index register~~ (**done**, mesa-0017, 268 → 289 GFLOPS); ~~shared loads on one completion slot~~ (**done**, mesa-0018, → 371 GFLOPS); ~~scalar shared loads~~ (**done**, vec2/vec4, mesa-0019, → 532 GFLOPS); ~~occupancy via a register count in the launch~~ (macOS has none either, trace run Q); ~~constant address arithmetic~~ (**done**, shared-load offsets, mesa-0020); ~~loop unrolling~~ (**done**, mesa-0021, → 680 GFLOPS); ~~the extra wait copies~~ (not the cost: Apple's wait instruction is no faster; the cost was exposed load latency, **done** with an early-load schedule, mesa-0022, → 802 GFLOPS); ~~shared-load results only in r0-r63~~ (**done**, mesa-0023, 8x8 per thread 888 → 925 GFLOPS); more than 96 registers per thread (not possible: r96+ times out in firmware); ~~tile-fill address arithmetic~~ (partly **done**, word indices, mesa-0024, → 964 GFLOPS; ~~store offset field~~ **done**, 13 bits at bit 77, mesa-0025, → 968 GFLOPS); ~~loop-end copies~~ **done**, mesa-0026/0027 (constants per block, evictions in use range, accumulator chains kept in place; loop end 45 → 4 instructions; 13-bit load offsets; → 991 GFLOPS); ~~tile-fill address arithmetic~~ **done**, strength-reduction pass, mesa-0028, → 1030 GFLOPS; ~~matrix multiply-add instruction~~ **done**, `GL_MESA_simdgroup_matrix`, mesa-0029, → 1954 GFLOPS; ~~scalar shared-memory tile fill~~ **done**, vec4 shared stores and canonical shared addresses, mesa-0030, shared-tiled multiply-add 914 → 1870 GFLOPS; ~~loads held behind each matrix multiply-add~~ **done**, scheduling, mesa-0042, → 2167 GFLOPS | Mesa | unrolled shaders | tests on the laptop | M |
 | 19 | Per-frame floor: ~0.27 ms of every glmark2 frame at 800x600 does not scale with GPU work (section 1, 2026-12-12). Measured (step 1): KWin adds 0.02-0.09 ms; CPU waste removed (**done**, 0020 profile cache, mesa-0033 getenv once) without changing the frame time, so the rest is the firmware round trip per render. Still open: measure where it goes now (`g15_job_timing` with 0016's two renders in flight; Mesa flush to ioctl, kernel, firmware pickup, completion to fence, Wayland/KWin), and get the native macOS figure for the same kind of frame (back-to-back small render passes in Metal) as the target. Then candidates: TA of the next pass while the previous 3D runs on one queue pair (run P: macOS does this), two queue pairs per client as macOS alternates (run O), more renders in flight, and shorter pickup/completion paths | kernel, Mesa | none; the main limit of glmark2-style workloads (many small frames) | tests on the laptop, native macOS reference, existing runs O/P | M-L |
 

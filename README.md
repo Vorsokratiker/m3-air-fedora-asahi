@@ -52,6 +52,7 @@ fetch them. The other changes are files in this repository.
 | Kernel 0016 | Lets the next render of a queue start while the previous one still runs (up to 2 in flight), as macOS does on one TA/3D queue pair, with per-render copies of the queue state that was shared. Also keeps an exited client's render page pool for about a second: after overlapped renders the GPU writes the pool's last returned pages back only when the next client renders, and freeing it at exit killed the firmware. glmark2-es2-gbm ~1150 → 2508 with the desktop on the CPU, 2184 beside the GPU desktop (0015: 1121-1319); 25 overlapped program exits, 735,000 jobs, 0 errors. `asahi.g15_render_inflight=1` restores the old behaviour; debugfs `asahi/g15_render_inflight` changes it at run time. |
 | Kernel 0017 | The GPU clock ioctl (`DRM_IOCTL_ASAHI_GET_TIME`) converted the CPU counter with the GPU's 24 MHz base clock, but the M3's counter runs at 1 GHz (`CNTFRQ_EL0`), so every timestamp was 41.67 times too large (94,643 s instead of 2,271 s). It now uses the counter's own frequency. The G15 timer queries of mesa-0016 don't need it. |
 | Kernel 0018 | The tile-buffer size per tile (3D register `0x10051`) was fixed at the single-target value and the command's sample size was ignored, so renders with more than 8 bytes per pixel (three or more colour targets) would overrun their tile memory. It now follows the command, as ten macOS render captures show (4, 8 or 16 blocks for 8, 16 or 32 bytes per pixel). Today's single-target renders are unchanged. Mesa uses several targets by default since mesa-0031. |
+| Kernel 0025 | Device tree: keeps the PMGR power domain `pms_c1ppt` on (`apple,always-on`), as macOS does. Linux turned it off after boot as unused, and with it off the GPU clock generator skipped one cycle in four at every clock state: the GPU ran at 0.74x of its nominal clock (993 instead of 1338 MHz at the top state). An ALU test job takes 63 ms instead of 85 ms; a 2048 matrix multiply with the matrix instruction runs at 2712 GFLOPS instead of 2167. Needs the device trees rebuilt and installed (step 12). |
 | Kernel 0024 | Small non-square depth/stencil buffers are no longer rejected: the 0021 size check now follows Mesa's layout for images smaller than one tile, which uses less memory than whole pages. Before, a 4x MSAA 32x128 stencil buffer (16 KiB) was checked against 32 KiB, the submit failed, and Chrome's GPU process aborted (YouTube). |
 | Kernel 0023 | Occlusion queries no longer fault the GPU: the query result base register (3D 0x15311) is taken from the command; the built-in profile had it at 0, so every draw counted by a query updated address 0 (ZLS fault, draw lost; piglit `occlusion-query-discard` crashed the GPU firmware and the desktop). Single queries count exactly; several queries per render or across renders still return 0 for some (4 piglit tests). |
 | Kernel 0022 | The tile-buffer limit is 32 KiB per utile, as the native captures show, instead of 32 bytes per pixel: 4x MSAA's 32x16 utiles take 16 bytes per sample (4x RGBA32F). |
@@ -139,14 +140,14 @@ First tested 2026-11-29, last updated 2026-12-11, on a MacBook Air M3 13",
   through `simpledrm`, the basic boot framebuffer, and KWin copies each frame
   from the GPU to it. There is no brightness control then.
 - **Performance:** glmark2-es2 scores about 2200 beside the GPU desktop
-  (about 690 before the submission fixes 0010, 0013, 0015 and 0016), and
-  the GPU reaches its top clock state under load (0012), though at about
-  0.74x of its nominal clock.
+  (about 690 before the submission fixes 0010, 0013, 0015 and 0016;
+  measured before 0025), and the GPU reaches its top clock state under
+  load (0012) at its full nominal clock (0025, 1338 MHz).
 - **GPU compute** works in ordinary GL contexts and is on by default
   (mesa-0008 to mesa-0042); a 2048 x 2048 matrix multiply takes about
   19.6 ms (876 GFLOPS), 16.7 ms (1030 GFLOPS) with 8x8 outputs per
-  thread, or 7.9 ms (2167 GFLOPS) with the GPU's matrix multiply-add
-  instruction (`GL_MESA_simdgroup_matrix`). OpenCL 3.1 through rusticl runs
+  thread (both measured before 0025), or 6.3 ms (2712 GFLOPS) with the
+  GPU's matrix multiply-add instruction (`GL_MESA_simdgroup_matrix`). OpenCL 3.1 through rusticl runs
   (mesa-0043 to mesa-0056, optional build, step 5), and llama.cpp's OpenCL
   backend runs models on the GPU with a small patch
   (`tests/opencl/llama.cpp`); no Vulkan yet.
