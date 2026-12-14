@@ -825,7 +825,10 @@ Two causes, each worth a factor of about 3 to 4:
    0.328 -> 0, ALU test job 85 -> 63 ms); switching it off brought the
    skip back. 0025 marks it `apple,always-on` in the device tree. After a
    boot with no register writes: 1338 MHz, matmul with the matrix
-   instruction 2167 -> 2712 GFLOPS (bench v14, N=2048). The clock-generator
+   instruction 2167 -> 2712 GFLOPS (bench v14, N=2048). With the full
+   clock the firmware's clock check passes, so 0026 turns UT engagement
+   back on by default (macOS's value): top state within ~40 ms of a load,
+   same 63 ms ALU test job as with it off. The clock-generator
    status words (0x290e1c800 and the others) keep their values; they were
    status, not the cause. Caution for anyone probing further: reading the
    GPU's MMIO (0x290xxxxxx) while the GPU is idle can hang the SoC.
