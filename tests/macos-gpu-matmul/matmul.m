@@ -9,6 +9,10 @@
 //                               matmul, MPS, ALU peak, register / threadgroup sweeps
 //   ./gpu-matmul info           pipeline limits per kernel (no dispatch)
 //   ./gpu-matmul archive DIR    one MTLBinaryArchive per kernel in DIR
+//   ./gpu-matmul sg             run T: SIMD shuffles / reductions and
+//                               threadgroup atomics, one 64-thread group
+//                               each, outputs printed (their encodings come
+//                               from `archive`)
 //   ./gpu-matmul trace          each kernel once, small, 3 s apart, MARK lines
 //                               (for the hypervisor trace of the launch words)
 //   ./gpu-matmul render         one render pass per target configuration
@@ -26,10 +30,12 @@
 //                               command buffer each, all in one command
 //                               buffer, two queues in turn, waiting after
 //                               each (fully serial)
-//   ./gpu-matmul rheavy [N] [MS] run S: N render passes of ~MS ms GPU time
-//                               (default 8, 200), heavy fragment or vertex
-//                               shader, MARK per mode, GPU start/end per
-//                               command buffer (do they overlap?)
+//   ./gpu-matmul rheavy [N] [MS] [VMS] run S: N render passes of ~MS ms GPU
+//                               time (default 8, 200), heavy fragment or
+//                               vertex shader, MARK per mode, GPU start/end
+//                               per command buffer (do they overlap?).
+//                               Heavy vertex passes target VMS ms (default
+//                               12): macOS rejects a vertex job after ~20 ms.
 //
 // Every matmul checks 256 sampled elements against the CPU.
 
@@ -165,17 +171,115 @@ static NSString *const kSource = @
 "fragment float4 f1b(VOut in [[stage_in]]) { return K1; }\n"
 // rheavy (run S): a dependent FMA chain of `it` steps per vertex or pixel,
 // so one pass takes ~200 ms of GPU time and passes queue under the hypervisor.
+// The vertex draw has RH_VERTS vertices so the work runs in parallel; all
+// but the first triangle collapse to a point and are culled.
 "vertex VOut vheavy(uint vid [[vertex_id]], constant uint &it [[buffer(0)]]) {\n"
 "  float2 p[3] = { float2(-1, -1), float2(3, -1), float2(-1, 3) };\n"
 "  float x = float(vid) * 1e-7f;\n"
 "  for (uint i = 0; i < it; i++) x = fma(x, 0.9999999f, 1e-7f);\n"
-"  VOut o; o.pos = float4(p[vid % 3], 0, 1.0f + x * 1e-20f); return o;\n"
+"  VOut o; o.pos = float4(vid < 3 ? p[vid] : float2(0), 0, 1.0f + x * 1e-20f); return o;\n"
 "}\n"
 "fragment float4 fheavy(VOut in [[stage_in]], constant uint &it [[buffer(0)]]) {\n"
 "  float x = in.pos.x * 1e-7f;\n"
 "  for (uint i = 0; i < it; i++) x = fma(x, 0.9999999f, 1e-7f);\n"
 "  return K0 + x * 1e-20f;\n"
 "}\n";
+
+
+// Run T (Linux OpenCL work): the G15 encodings of per-lane SIMD shuffles,
+// SIMD reductions and threadgroup atomics. in[0..63] values, in[64..127]
+// per-lane indices, in[200] a runtime mask/delta, in[201] a lane.
+// Each run T kernel compiles on its own, so a builtin this macOS lacks
+// only drops that kernel.
+static NSString *const kSourceTHeader = @
+"#include <metal_stdlib>\n"
+"using namespace metal;\n"
+"#define SGARGS device uint *out [[buffer(0)]], device const uint *in [[buffer(1)]], \\\n"
+"  uint lane [[thread_index_in_simdgroup]], uint gid [[thread_position_in_grid]], \\\n"
+"  uint tid [[thread_index_in_threadgroup]]\n";
+typedef struct { const char *name, *source; } TKernel;
+static const TKernel kTKernels[] = {
+   {"sg_shuffle",
+"kernel void sg_shuffle(SGARGS) { out[gid] = simd_shuffle(in[gid], (ushort)(in[64 + gid] & 31)); }\n"},
+   {"sg_shuffle_xor",
+"kernel void sg_shuffle_xor(SGARGS) { out[gid] = simd_shuffle_xor(in[gid], (ushort)in[200]); }\n"},
+   {"sg_shuffle_xor_c",
+"kernel void sg_shuffle_xor_c(SGARGS) { out[gid] = simd_shuffle_xor(in[gid], (ushort)1); }\n"},
+   {"sg_shuffle_down",
+"kernel void sg_shuffle_down(SGARGS) { out[gid] = simd_shuffle_down(in[gid], (ushort)in[200]); }\n"},
+   {"sg_shuffle_up",
+"kernel void sg_shuffle_up(SGARGS) { out[gid] = simd_shuffle_up(in[gid], (ushort)in[200]); }\n"},
+   {"sg_shuffle_rotate",
+"kernel void sg_shuffle_rotate(SGARGS) { out[gid] = simd_shuffle_rotate_down(in[gid], (ushort)in[200]); }\n"},
+   {"sg_broadcast",
+"kernel void sg_broadcast(SGARGS) { out[gid] = simd_broadcast(in[gid], (ushort)in[201]); }\n"},
+   {"sg_broadcast_first",
+"kernel void sg_broadcast_first(SGARGS) { out[gid] = simd_broadcast_first(in[gid]); }\n"},
+   {"sg_sum_f",
+"kernel void sg_sum_f(SGARGS) { out[gid] = as_type<uint>(simd_sum(as_type<float>(in[gid]))); }\n"},
+   {"sg_sum_i",
+"kernel void sg_sum_i(SGARGS) { out[gid] = (uint)simd_sum((int)in[gid]); }\n"},
+   {"sg_max_f",
+"kernel void sg_max_f(SGARGS) { out[gid] = as_type<uint>(simd_max(as_type<float>(in[gid]))); }\n"},
+   {"sg_min_u",
+"kernel void sg_min_u(SGARGS) { out[gid] = simd_min(in[gid]); }\n"},
+   {"sg_prefix_f",
+"kernel void sg_prefix_f(SGARGS) { out[gid] = as_type<uint>(simd_prefix_exclusive_sum(as_type<float>(in[gid]))); }\n"},
+   {"sg_sum_partial",
+"kernel void sg_sum_partial(SGARGS) { if (lane < in[200]) out[gid] = as_type<uint>(simd_sum(as_type<float>(in[gid]))); }\n"},
+   {"sg_quad_shuffle",
+"kernel void sg_quad_shuffle(SGARGS) { out[gid] = quad_shuffle(in[gid], (ushort)(in[64 + gid] & 3)); }\n"},
+   {"sg_quad_xor",
+"kernel void sg_quad_xor(SGARGS) { out[gid] = quad_shuffle_xor(in[gid], (ushort)1); }\n"},
+   {"tg_atomic_add",
+"kernel void tg_atomic_add(SGARGS) {\n"
+"  threadgroup atomic_uint c;\n"
+"  if (tid == 0) atomic_store_explicit(&c, 100u, memory_order_relaxed);\n"
+"  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"  atomic_fetch_add_explicit(&c, 1u, memory_order_relaxed);\n"
+"  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"  out[gid] = atomic_load_explicit(&c, memory_order_relaxed);\n"
+"}\n"},
+   {"tg_atomic_add_ret",
+"kernel void tg_atomic_add_ret(SGARGS) {\n"
+"  threadgroup atomic_uint c;\n"
+"  if (tid == 0) atomic_store_explicit(&c, 0u, memory_order_relaxed);\n"
+"  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"  out[gid] = atomic_fetch_add_explicit(&c, in[gid], memory_order_relaxed);\n"
+"}\n"},
+   {"tg_atomic_ops",
+"kernel void tg_atomic_ops(SGARGS) {\n"
+"  threadgroup atomic_uint a[6]; threadgroup atomic_int m[2];\n"
+"  if (tid < 6) atomic_store_explicit(&a[tid], tid == 2 ? 0xffffffffu : 7u, memory_order_relaxed);\n"
+"  if (tid < 2) atomic_store_explicit(&m[tid], 7, memory_order_relaxed);\n"
+"  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"  uint v = in[gid];\n"
+"  uint r0 = atomic_fetch_min_explicit(&a[0], v, memory_order_relaxed);\n"
+"  uint r1 = atomic_fetch_max_explicit(&a[1], v, memory_order_relaxed);\n"
+"  uint r2 = atomic_fetch_and_explicit(&a[2], v | 0xffff0000u, memory_order_relaxed);\n"
+"  uint r3 = atomic_fetch_or_explicit(&a[3], v, memory_order_relaxed);\n"
+"  uint r4 = atomic_fetch_xor_explicit(&a[4], v, memory_order_relaxed);\n"
+"  uint r5 = atomic_exchange_explicit(&a[5], v, memory_order_relaxed);\n"
+"  int r6 = atomic_fetch_min_explicit(&m[0], (int)v - 32, memory_order_relaxed);\n"
+"  int r7 = atomic_fetch_max_explicit(&m[1], (int)v - 32, memory_order_relaxed);\n"
+"  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"  out[gid] = r0 + r1 + r2 + r3 + r4 + r5 + (uint)r6 + (uint)r7;\n"
+"  if (tid < 6) out[64 + tid] = atomic_load_explicit(&a[tid], memory_order_relaxed);\n"
+"  if (tid < 2) out[70 + tid] = (uint)atomic_load_explicit(&m[tid], memory_order_relaxed);\n"
+"}\n"},
+   {"tg_atomic_cas",
+"kernel void tg_atomic_cas(SGARGS) {\n"
+"  threadgroup atomic_uint c;\n"
+"  if (tid == 0) atomic_store_explicit(&c, 0u, memory_order_relaxed);\n"
+"  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"  uint expected = tid;\n"
+"  bool ok = atomic_compare_exchange_weak_explicit(&c, &expected, tid + 1, memory_order_relaxed, memory_order_relaxed);\n"
+"  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"  out[gid] = (ok ? 1000u : 0u) + expected;\n"
+"  if (tid == 0) out[64] = atomic_load_explicit(&c, memory_order_relaxed);\n"
+"}\n"},
+};
+#define NTKERNELS (sizeof(kTKernels) / sizeof(kTKernels[0]))
 
 typedef struct {
    const char *name, *function, *macros;  // macros: "K=V,K=V"
@@ -204,6 +308,28 @@ static id<MTLDevice> gDev;
 static id<MTLCommandQueue> gQueue;
 static id<MTLFunction> gFn[NKERNELS];
 static id<MTLComputePipelineState> gPso[NKERNELS];
+static id<MTLComputePipelineState> gTPso[NTKERNELS];
+static id<MTLFunction> gTFn[NTKERNELS];
+
+// Run T kernels compile one by one; a failure only drops that kernel.
+static void compile_t(void)
+{
+   for (unsigned i = 0; i < NTKERNELS; i++) {
+      NSError *err = nil;
+      NSString *src = [kSourceTHeader stringByAppendingString:
+                          [NSString stringWithUTF8String:kTKernels[i].source]];
+      id<MTLLibrary> lib = [gDev newLibraryWithSource:src options:[MTLCompileOptions new] error:&err];
+      if (!lib) {
+         printf("TCOMPILE %s: %s\n", kTKernels[i].name, err.description.UTF8String);
+         continue;
+      }
+      gTFn[i] = [lib newFunctionWithName:[NSString stringWithUTF8String:kTKernels[i].name]];
+      gTPso[i] = gTFn[i] ? [gDev newComputePipelineStateWithFunction:gTFn[i] error:&err] : nil;
+      if (!gTPso[i])
+         printf("TPIPELINE %s: %s\n", kTKernels[i].name,
+                err ? err.description.UTF8String : "no function");
+   }
+}
 
 static int find_kernel(const char *name)
 {
@@ -388,6 +514,63 @@ static void shoff_one(void)
    printf("%s: shoff, %u wrong of 256\n", bad ? "FAIL" : "PASS", bad);
 }
 
+// Run T: one SIMD / threadgroup-atomic kernel on one 64-thread threadgroup.
+static void sg_one(unsigned t)
+{
+   const char *name = kTKernels[t].name;
+   if (!gTPso[t]) {
+      printf("SG %-18s not compiled\n", name);
+      return;
+   }
+   id<MTLBuffer> o = buf(256 * 4), in = buf(256 * 4);
+   unsigned *pi = in.contents, *po = o.contents;
+   bool fl = strstr(name, "_f") != NULL || !strcmp(name, "sg_sum_partial");
+   for (unsigned i = 0; i < 64; i++) {
+      float f = (float)(i + 1);
+      pi[i] = fl ? *(unsigned *)&f : i * 3 + 1;
+      pi[64 + i] = (i * 7) & 31;
+   }
+   pi[200] = !strcmp(name, "sg_sum_partial") ? 20 : 1;
+   pi[201] = 5;
+   for (unsigned i = 0; i < 256; i++)
+      po[i] = 0xdeadbeef;
+   id<MTLCommandBuffer> cb = [gQueue commandBuffer];
+   id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+   [enc setComputePipelineState:gTPso[t]];
+   [enc setBuffer:o offset:0 atIndex:0];
+   [enc setBuffer:in offset:0 atIndex:1];
+   [enc dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+   [enc endEncoding];
+   [cb commit];
+   [cb waitUntilCompleted];
+   printf("SG %-18s", name);
+   for (unsigned i = 0; i < 8; i++) {
+      if (fl)
+         printf(" %g", *(float *)&po[i]);
+      else
+         printf(" %u", po[i]);
+   }
+   printf(" | 32..35:");
+   for (unsigned i = 32; i < 36; i++) {
+      if (fl)
+         printf(" %g", *(float *)&po[i]);
+      else
+         printf(" %u", po[i]);
+   }
+   if (!strncmp(name, "tg_", 3)) {
+      printf(" | 64..71:");
+      for (unsigned i = 64; i < 72; i++)
+         printf(" %u", po[i]);
+   }
+   printf("\n");
+}
+
+static void sg_all(void)
+{
+   for (unsigned t = 0; t < NTKERNELS; t++)
+      sg_one(t);
+}
+
 static void bench(void)
 {
    print_info();
@@ -428,6 +611,21 @@ static void archive(const char *dir)
          printf("ARCHIVE %s: serialize failed: %s\n", kKernels[i].name, err.description.UTF8String);
       else
          printf("ARCHIVE %s -> %s\n", kKernels[i].name, path.UTF8String);
+   }
+   for (unsigned t = 0; t < NTKERNELS; t++) {
+      if (!gTFn[t])
+         continue;
+      NSError *err = nil;
+      MTLBinaryArchiveDescriptor *d = [MTLBinaryArchiveDescriptor new];
+      id<MTLBinaryArchive> ar = [gDev newBinaryArchiveWithDescriptor:d error:&err];
+      MTLComputePipelineDescriptor *pd = [MTLComputePipelineDescriptor new];
+      pd.computeFunction = gTFn[t];
+      NSString *path = [NSString stringWithFormat:@"%s/%s.metallib-archive", dir, kTKernels[t].name];
+      if (![ar addComputePipelineFunctionsWithDescriptor:pd error:&err] ||
+          ![ar serializeToURL:[NSURL fileURLWithPath:path] error:&err])
+         printf("ARCHIVE %s: failed: %s\n", kTKernels[t].name, err.description.UTF8String);
+      else
+         printf("ARCHIVE %s -> %s\n", kTKernels[t].name, path.UTF8String);
    }
 }
 
@@ -943,7 +1141,9 @@ static id<MTLRenderPipelineState> rh_pso(NSString *vs, NSString *fs)
    return pso;
 }
 
-static void rheavy(unsigned n, unsigned target_ms)
+enum { RH_VERTS = 3 * 4096 };
+
+static void rheavy(unsigned n, unsigned target_ms, unsigned vert_ms)
 {
    NSError *err = nil;
    if (!gRenderLib) {
@@ -974,36 +1174,59 @@ static void rheavy(unsigned n, unsigned target_ms)
       unsigned it = heavy ? itv : itf;
       if (heavy) [enc setVertexBytes:&it length:4 atIndex:0];
       else [enc setFragmentBytes:&it length:4 atIndex:0];
-      [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+      [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:heavy ? RH_VERTS : 3];
       [enc endEncoding];
    };
-   // Calibrate each shader to target_ms of GPU time for one lone pass.
-   for (int heavy = 0; heavy < 2; heavy++) {
-      unsigned *it = heavy ? &itv : &itf;
-      double ms = 0;
-      for (*it = 4096;; ) {
-         id<MTLCommandBuffer> cb = [gQueue commandBuffer];
-         encode(cb, 0, heavy, false);
-         [cb commit];
-         [cb waitUntilCompleted];
-         ms = (cb.GPUEndTime - cb.GPUStartTime) * 1e3;
-         if (ms >= target_ms / 8.0 || *it >= (1u << 30)) break;
-         *it *= 4;
-      }
-      double scaled = *it * (target_ms / (ms > 0.001 ? ms : 0.001));
-      *it = scaled > 2e9 ? 2000000000u : (unsigned)scaled;
+   // Calibrate each shader to its target of GPU time for one lone pass
+   // (vertex passes to vert_ms). A rejected pass (cb.error) is reported and
+   // never used for scaling.
+   __block NSError *last_err = nil;
+   double (^lone)(int) = ^double(int heavy) {
       id<MTLCommandBuffer> cb = [gQueue commandBuffer];
       encode(cb, 0, heavy, false);
       [cb commit];
       [cb waitUntilCompleted];
-      printf("RHEAVY calibrate %s: %u steps -> %.1f ms GPU per lone pass\n",
-             heavy ? "vertex" : "fragment", *it, (cb.GPUEndTime - cb.GPUStartTime) * 1e3);
+      last_err = cb.error;
+      return (cb.GPUEndTime - cb.GPUStartTime) * 1e3;
+   };
+   for (int heavy = 0; heavy < 2; heavy++) {
+      unsigned *it = heavy ? &itv : &itf;
+      const char *what = heavy ? "vertex" : "fragment";
+      double tgt = heavy ? (vert_ms < target_ms ? vert_ms : target_ms) : target_ms;
+      unsigned ok_it = 0;
+      double ok_ms = 0;
+      for (*it = 64;; *it *= 4) {
+         double ms = lone(heavy);
+         if (last_err) {
+            printf("RHEAVY calibrate %s: %u steps rejected after %.1f ms GPU: %s\n",
+                   what, *it, ms, last_err.localizedDescription.UTF8String);
+            break;
+         }
+         ok_it = *it; ok_ms = ms;
+         if (ms >= tgt / 8.0 || *it >= (1u << 30)) break;
+      }
+      if (!ok_it) { printf("FAIL rheavy calibrate %s: even %u steps rejected\n", what, *it); exit(1); }
+      double scaled = ok_it * (tgt / (ok_ms > 0.001 ? ok_ms : 0.001));
+      *it = scaled > 2e9 ? 2000000000u : (unsigned)scaled;
+      for (;;) {
+         double ms = lone(heavy);
+         if (!last_err) {
+            printf("RHEAVY calibrate %s: %u steps -> %.1f ms GPU per lone pass%s\n", what, *it, ms,
+                   heavy ? [NSString stringWithFormat:@" (%u vertices)", RH_VERTS].UTF8String : "");
+            break;
+         }
+         printf("RHEAVY calibrate %s: %u steps rejected after %.1f ms GPU: %s, halving\n",
+                what, *it, ms, last_err.localizedDescription.UTF8String);
+         if (*it <= ok_it) { printf("FAIL rheavy calibrate %s\n", what); exit(1); }
+         *it /= 2;
+      }
    }
    struct { const char *name; int heavy; bool onecb, dep; } modes[] = {
       { "rh_frag_cb",   0, false, false }, // heavy 3D, 8 targets, one command buffer per pass
       { "rh_frag_onecb",0, true,  false }, // heavy 3D, 8 targets, all passes in one command buffer
       { "rh_frag_dep",  0, false, true  }, // heavy 3D, one target, each pass loads the previous one
       { "rh_vert_cb",   1, false, false }, // heavy TA, 8 targets, one command buffer per pass
+      { "rh_vert_onecb",1, true,  false }, // heavy TA, 8 targets, all passes in one command buffer
    };
    sleep(3);
    for (unsigned m = 0; m < sizeof(modes) / sizeof(modes[0]); m++) {
@@ -1031,9 +1254,9 @@ static void rheavy(unsigned n, unsigned target_ms)
          id<MTLCommandBuffer> cb = cbs[i];
          double s = (cb.GPUStartTime - s0) * 1e3, e = (cb.GPUEndTime - s0) * 1e3;
          if (i && s < prev_end) over++;
-         printf("RHEAVY %s cb %u: GPU %.2f .. %.2f ms (%.2f)%s%s\n", modes[m].name, i, s, e, e - s,
+         printf("RHEAVY %s cb %u: GPU %.2f .. %.2f ms (%.2f)%s%s%s\n", modes[m].name, i, s, e, e - s,
                 i && s < prev_end ? " starts before the previous cb ends" : "",
-                cb.error ? " ERROR" : "");
+                cb.error ? " ERROR: " : "", cb.error ? cb.error.localizedDescription.UTF8String : "");
          prev_end = e;
       }
       printf("RHEAVY %s: %u passes, %.1f ms wall, %.1f ms per pass, %u command buffers start before the previous ends\n",
@@ -1048,19 +1271,22 @@ int main(int argc, const char **argv)
 {
    @autoreleasepool {
       if (argc < 2) {
-         fprintf(stderr, "usage: %s bench | info | archive DIR | trace | render | rarchive DIR | zrender | zarchive DIR | rburst [N] | rheavy [N] [MS]\n", argv[0]);
+         fprintf(stderr, "usage: %s bench | info | archive DIR | sg | trace | render | rarchive DIR | zrender | zarchive DIR | rburst [N] | rheavy [N] [MS] [VMS]\n", argv[0]);
          return 2;
       }
       gDev = MTLCreateSystemDefaultDevice();
       gQueue = [gDev newCommandQueue];
       printf("DEVICE %s\n", gDev.name.UTF8String);
       build_all();
+      compile_t();
       if (!strcmp(argv[1], "bench"))
          bench();
       else if (!strcmp(argv[1], "info"))
          print_info();
       else if (!strcmp(argv[1], "archive") && argc > 2)
          archive(argv[2]);
+      else if (!strcmp(argv[1], "sg"))
+         sg_all();
       else if (!strcmp(argv[1], "trace"))
          trace();
       else if (!strcmp(argv[1], "render"))
@@ -1070,7 +1296,8 @@ int main(int argc, const char **argv)
       else if (!strcmp(argv[1], "rburst"))
          rburst(argc > 2 ? (unsigned)atoi(argv[2]) : 3000);
       else if (!strcmp(argv[1], "rheavy"))
-         rheavy(argc > 2 ? (unsigned)atoi(argv[2]) : 8, argc > 3 ? (unsigned)atoi(argv[3]) : 200);
+         rheavy(argc > 2 ? (unsigned)atoi(argv[2]) : 8, argc > 3 ? (unsigned)atoi(argv[3]) : 200,
+                argc > 4 ? (unsigned)atoi(argv[4]) : 12);
       else if (!strcmp(argv[1], "zrender"))
          zrender_all();
       else if (!strcmp(argv[1], "zarchive") && argc > 2)
