@@ -17,6 +17,26 @@ patches/libva-v4l2-request-0001-apple-avd-chrome.patch changes Ondrej
 Jirman's libva-v4l2_request (https://xff.cz/git/libva-v4l2_request/) and is
 licensed GPL-3.0-or-later, like that project.
 
+Kernel fix 0005 is a backport of the upstream Linux commit "wifi: brcmfmac:
+cfg80211: Report port_authorized for 4-way HS offload" by Janne Grunau
+(GPL-2.0-only, like brcmfmac's cfg80211.c).
+
+patches/lsp-plugins-0001-loud-comp-latency.patch changes lsp-plugins
+(https://github.com/lsp-plugins) and is licensed LGPL-3.0-or-later, like
+that project.
+
+patches/m1n1-0001-t8122-gpu-regions.patch changes m1n1
+(https://github.com/AsahiLinux/m1n1, MIT, Copyright The Asahi Linux
+Contributors) and is MIT licensed, like m1n1.
+
+patches/m1n1-display-2.0.1.patch is display/m1n1.patch of
+https://github.com/vartia-ai/m3_gpu (commit 3d7dcb3, MIT, license below),
+ported to m1n1 2.0.1 and extended; it is MIT licensed like both.
+
+tests/opencl/llama.cpp/g15-opencl.patch changes llama.cpp
+(https://github.com/ggml-org/llama.cpp, MIT, Copyright The ggml authors)
+and is MIT licensed, like llama.cpp.
+
 scripts/build-m1n1-display.sh and scripts/install-display.sh use, without
 copying them here, display/m1n1.patch, display/start,
 display/check-reservations.py and display/j613-display.service from the
