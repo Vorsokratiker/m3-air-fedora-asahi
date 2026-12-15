@@ -830,7 +830,21 @@ Two causes, each worth a factor of about 3 to 4:
    back on by default (macOS's value): top state within ~40 ms of a load,
    same 63 ms ALU test job as with it off. The clock-generator
    status words (0x290e1c800 and the others) keep their values; they were
-   status, not the cause. Caution for anyone probing further: reading the
+   status, not the cause.
+
+   **Found 2026-12-15: a second limiter, "SE" (ADT `apple,se-*`).** It
+   looks at the GPU's idle gaps and lowers the clock when there are many
+   of them: HwDataA +0x10ec counts them, at 600 (`se-engagement-criteria`)
+   the output at +0x1170 falls from 800 to 100, +0x50 reads 14, and the GPU
+   goes from state 8 to state 1 while the perf controller still asks for
+   state 8 (+0x81c) at 97-100 % utilisation (+0x7e8). llama.cpp on rusticl
+   left one gap per token and hit it after about 600 tokens. Raising the
+   criteria kept state 8 (1500 tokens: 33 -> 36 t/s); closing the gaps is
+   better (44 t/s) and needs no kernel change: mesa-0060. That the values
+   are gap lengths in microseconds is inferred from how they behave. A
+   load without gaps holds state 8 and 89 GB/s for 72 s.
+
+   Caution for anyone probing further: reading the
    GPU's MMIO (0x290xxxxxx) while the GPU is idle can hang the SoC.
 
 **Pieces to add.**
@@ -979,7 +993,7 @@ day to day. Sizes are rough judgements, not time estimates.
 | 7 | Tile-buffer state from the command: RGBA16F, several targets (**done**: kernel 0018, blocks per tile from the sample size, checked against macOS trace run Q; mesa-0031, up to 8 targets / 32 bytes per pixel and RGBA16F by default, multi-target clears; Chrome runs without `--force-color-profile=srgb` since 2026-12-12) | kernel, Mesa | Chrome's colour-profile switch | macOS capture | M |
 | 8 | Compute in GL contexts (**done**, 0008, mesa-0008, on by default since mesa-0014), spill memory (**done**, mesa-0010/0011), most of the M4 compute ABI (**done**, mesa-0009/0012); textures in compute, compute registers | Mesa, kernel | no GPU compute, glmark2's terrain scene refused | tests, port | L |
 | 9 | Recovery from hangs the firmware does not report | kernel | the reboot after a hang | macOS capture | L |
-| 10 | OpenCL (rusticl): **runs**; llama.cpp's OpenCL backend runs models on the GPU (patch in `tests/opencl/llama.cpp`: Qwen2.5-0.5B Q4_0 679 t/s prompt, 29.6 t/s generation vs CPU 446/21.6, same perplexity) (mesa-0043 queue priority, mesa-0044 gate, `__local` memory, write tracking; OpenCL 3.1, `tests/opencl/cltest.c` passes). OpenCL-CTS after mesa-0055 (narrow `__local` accesses, wide vectors, narrow integer compares, half rounding modes, subgroup shuffles): basic 74 pass / 0 fail / 0 crash (38 skip: images, fp64, optional), buffers 104/104, events 30/30, half 13/13, select 22/22, relationals 17/17, compiler 75/75, api 131 pass, subgroups 12 of 12 run (6 skip). Open: `__local` atomics (shared atomic encoding unknown; atomics and non-uniform atomics tests),  fast subgroup reductions and shuffles (now unrolled 32-lane loops), half `sign(-0)`,  image support, the 32 KiB `__local` reservation (occupancy), a matrix extension for the simdgroup MAC | Mesa | no OpenCL | tests | M |
+| 10 | OpenCL (rusticl): **runs**; llama.cpp's OpenCL backend runs models on the GPU (patch in `tests/opencl/llama.cpp`: Qwen2.5-0.5B Q4_0 918 t/s prompt, 48 t/s generation vs CPU 446/21.6) (mesa-0043 queue priority, mesa-0044 gate, `__local` memory, write tracking; OpenCL 3.1, `tests/opencl/cltest.c` passes). OpenCL-CTS after mesa-0055 (narrow `__local` accesses, wide vectors, narrow integer compares, half rounding modes, subgroup shuffles): basic 74 pass / 0 fail / 0 crash (38 skip: images, fp64, optional), buffers 104/104, events 30/30, half 13/13, select 22/22, relationals 17/17, compiler 75/75, api 131 pass, subgroups 12 of 12 run (6 skip). Open: `__local` atomics (shared atomic encoding unknown; atomics and non-uniform atomics tests),  fast subgroup shuffles (now unrolled 32-lane loops; reductions are native since mesa-0059), half `sign(-0)`,  image support, the 32 KiB `__local` reservation (occupancy), a matrix extension for the simdgroup MAC | Mesa | no OpenCL | tests | M |
 | 11 | Vulkan (Honeykrisp on Apple9) | Mesa | no Vulkan, so no llama.cpp on the GPU | port | L |
 | 12 | MSAA (**done**: colour 0019, mesa-0032; depth/stencil 0021, mesa-0034; on by default mesa-0037; multisample disable mesa-0038; 4x RGBA32F 0022, mesa-0039; alpha-to-one mesa-0040; alpha-to-coverage mesa-0041) | kernel, Mesa | `ASAHI_G15_FAKE_MSAA` | macOS capture | L |
 | 13 | Timestamps: GL timer queries (**done**, mesa-0016, from CPU timestamps); firmware timestamps | kernel, Mesa | no timer queries | macOS capture | M |

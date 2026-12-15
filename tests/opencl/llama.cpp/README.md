@@ -81,9 +81,26 @@ before the PAD and argsort fixes; after them the remaining failures are
 `kernel_mul_mv_id_q4_0_f32_8x_flat`, cause not found yet) and one `f16`
 ADD at 1.09e-7 against a 1e-7 limit.
 
+Measured 2026-12-15 with mesa-0060 (full clock, native subgroup reductions,
+early submission; on battery, mean of two runs). Generation is over 512
+and 256 tokens, so it is not directly comparable with tg32 above:
+
+| | prompt pp128 | generation |
+|---|---|---|
+| 0.5B Q4_0 | 918 t/s | 48.0 t/s (tg512) |
+| 1.5B Q4_K_M | 99 t/s | 18.0 t/s (tg256) |
+
+Perplexity (12 KB of text, `-c 256`): 36.739 and 25.327, the same with early
+submission off. macOS: 36.738 and 25.343.
+
+macOS 15.7.4 (Metal) on the same model of laptop: 3010 and 179 t/s (tg32)
+for 0.5B, 909 and 76 t/s for 1.5B.
+
+`GGML_CL_TIME=2` prints the GPU time per kernel without the submit round
+trip. It repeats each launch, so the model's output is wrong in this mode.
+
 Open: `__local` atomics (a few kernels, e.g. MoE paths, are refused), flash
 attention (needs images), and generation speed. Launch overhead is small
 (6-7 us per dependent dispatch, one submit per token); per token most time
 goes to the `q8_0` output projection (151936 x 896, about 11 ms, 13 GB/s)
-and the subgroup reductions, which are unrolled 32-lane broadcast loops
-because the G15 per-lane shuffle encoding is not known.
+and, before mesa-0059, the subgroup reductions.

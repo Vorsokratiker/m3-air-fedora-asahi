@@ -39,10 +39,10 @@ index 0d661e2..54ec1bf 100644
      backend_ctx->kernels_loaded = true;
  }
 diff --git a/ggml/src/ggml-opencl/cl-common.h b/ggml/src/ggml-opencl/cl-common.h
-index e9acafd..1f8d044 100644
+index e9acafd..e662dd5 100644
 --- a/ggml/src/ggml-opencl/cl-common.h
 +++ b/ggml/src/ggml-opencl/cl-common.h
-@@ -10,6 +10,118 @@
+@@ -10,6 +10,136 @@
  #endif
  
  #include <CL/cl.h>
@@ -112,6 +112,24 @@ index e9acafd..1f8d044 100644
 +        clFinish(q);
 +        clock_gettime(CLOCK_MONOTONIC, &t1);
 +        double us = (t1.tv_sec - t0.tv_sec) * 1e6 + (t1.tv_nsec - t0.tv_nsec) / 1e3;
++        static int timing2 = -1;
++        if (timing2 < 0) {
++            const char * e = getenv("GGML_CL_TIME");
++            timing2 = e && e[0] == '2';
++        }
++        if (timing2) {
++            // GGML_CL_TIME=2: GPU time per launch without the round trip:
++            // (4 launches + finish) - (1 launch + finish), over 3. Repeats
++            // the kernel, so results are wrong in this mode.
++            struct timespec t2, t3;
++            clock_gettime(CLOCK_MONOTONIC, &t2);
++            for (int rep = 0; rep < 4; rep++)
++                clEnqueueNDRangeKernel(q, k, dims, off, gws, lws, 0, NULL, NULL);
++            clFinish(q);
++            clock_gettime(CLOCK_MONOTONIC, &t3);
++            double us4 = (t3.tv_sec - t2.tv_sec) * 1e6 + (t3.tv_nsec - t2.tv_nsec) / 1e3;
++            us = (us4 - us) / 3;
++        }
 +        int i = 0;
 +        while (i < ntab && strcmp(tab[i].key, key)) i++;
 +        if (i == ntab && ntab < 512) { snprintf(tab[ntab].key, sizeof(tab[ntab].key), "%s", key); tab[ntab].us = 0; tab[ntab].n = 0; ntab++; }
@@ -161,7 +179,7 @@ index e9acafd..1f8d044 100644
  
  #include "ggml-opencl.h"
  #include "ggml-backend.h"
-@@ -499,6 +611,8 @@ struct ggml_backend_opencl_context {
+@@ -499,6 +629,8 @@ struct ggml_backend_opencl_context {
  
      bool adreno_has_large_buffer;
      bool adreno_use_large_buffer;
@@ -170,7 +188,7 @@ index e9acafd..1f8d044 100644
      bool adreno_use_bin_kernels;
      get_adreno_bin_kernel_func_t get_adreno_bin_kernel_func = nullptr;
      ggml_cl_compiler_version adreno_cl_compiler_version;
-@@ -812,7 +926,7 @@ struct ggml_backend_opencl_context {
+@@ -812,7 +944,7 @@ struct ggml_backend_opencl_context {
          }
  #ifdef GGML_OPENCL_PROFILING
          cl_event evt;
@@ -179,7 +197,7 @@ index e9acafd..1f8d044 100644
  
          profiling_info.emplace_back();
          populateProfilingInfo(profiling_info.back(), evt, kernel, work_dim, global_work_size, local_work_size, tensor);
-@@ -821,7 +935,7 @@ struct ggml_backend_opencl_context {
+@@ -821,7 +953,7 @@ struct ggml_backend_opencl_context {
          }
  #else
          GGML_UNUSED(tensor);
