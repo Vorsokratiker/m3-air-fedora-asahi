@@ -1,5 +1,5 @@
 diff --git a/ggml/src/ggml-opencl/cl-common.cpp b/ggml/src/ggml-opencl/cl-common.cpp
-index 0d661e2..bf755a8 100644
+index 0d661e2..9c489cb 100644
 --- a/ggml/src/ggml-opencl/cl-common.cpp
 +++ b/ggml/src/ggml-opencl/cl-common.cpp
 @@ -160,7 +160,7 @@ static void transpose_2d(
@@ -11,7 +11,16 @@ index 0d661e2..bf755a8 100644
          global_size, auto_local ? NULL : local_size, 0, NULL, NULL));
  
      if (blocking) {
-@@ -822,6 +822,15 @@ std::string ggml_opencl_make_compile_opts(const ggml_backend_opencl_context * ba
+@@ -214,6 +214,8 @@ std::vector<std::unique_ptr<ggml_backend_opencl_device_context>> g_ggml_backend_
+ // Synchronizes the 'backend_ctx's device with others so that commands
+ // enqueued to it won't start until commands in the other devices have
+ // completed.
++ggml_cl_order g_ggml_cl_order;
++
+ void sync_with_other_backends(ggml_backend_opencl_context * backend_ctx) {
+     if (g_ggml_backend_opencl_devices.size() < 2) {
+         return; // No other devices to synchronize with.
+@@ -822,6 +824,15 @@ std::string ggml_opencl_make_compile_opts(const ggml_backend_opencl_context * ba
          compile_opts += " -qcom-enable-large-buffer ";
      }
  
@@ -27,7 +36,7 @@ index 0d661e2..bf755a8 100644
      return compile_opts;
  }
  
-@@ -890,7 +899,9 @@ void load_cl_kernels(ggml_backend_opencl_context * backend_ctx) {
+@@ -890,7 +901,9 @@ void load_cl_kernels(ggml_backend_opencl_context * backend_ctx) {
      ggml_cl_load_kernels_mul_mat_id(backend_ctx);
      ggml_cl_load_kernels_mul_mat_adreno(backend_ctx);
      ggml_cl_load_kernels_unary_ext(backend_ctx);
@@ -39,10 +48,10 @@ index 0d661e2..bf755a8 100644
      backend_ctx->kernels_loaded = true;
  }
 diff --git a/ggml/src/ggml-opencl/cl-common.h b/ggml/src/ggml-opencl/cl-common.h
-index e9acafd..6620d26 100644
+index e9acafd..9780c9e 100644
 --- a/ggml/src/ggml-opencl/cl-common.h
 +++ b/ggml/src/ggml-opencl/cl-common.h
-@@ -10,6 +10,136 @@
+@@ -10,6 +10,172 @@
  #endif
  
  #include <CL/cl.h>
@@ -50,6 +59,41 @@ index e9acafd..6620d26 100644
 +#include <cstdio>
 +#include <cstring>
 +#include <ctime>
++
++// Concurrent launches on an out-of-order queue (GGML_OPENCL_CONCURRENT).
++//
++// Every command waits for all earlier ones through a barrier, as on an
++// in-order queue, unless ggml_backend_opencl_graph_compute found that the
++// memory of the node does not overlap with anything launched since the last
++// barrier. Nodes that launch more than one kernel may use scratch buffers the
++// graph does not show: their launches are serialized and the next node waits.
++struct ggml_cl_order {
++    cl_command_queue queue = NULL; // the out-of-order queue, NULL: off
++    bool in_node  = false;         // inside a node of the graph
++    bool conflict = true;          // the node has to wait
++    int  launches = 0;             // commands of this node so far
++
++    // before every command
++    void command(cl_command_queue q, bool launch) {
++        if (!queue || q != queue) {
++            return;
++        }
++        if (!in_node || conflict || launches > 0 || !launch) {
++            clEnqueueBarrierWithWaitList(q, 0, NULL, NULL);
++        }
++        launches += launch ? 1 : 2;
++    }
++};
++extern ggml_cl_order g_ggml_cl_order;
++
++// Commands other than launches always wait.
++#define GGML_CL_ORDERED(fn, q, ...) (g_ggml_cl_order.command(q, false), fn(q, __VA_ARGS__))
++#define clEnqueueReadBuffer(q, ...)         GGML_CL_ORDERED(clEnqueueReadBuffer, q, __VA_ARGS__)
++#define clEnqueueWriteBuffer(q, ...)        GGML_CL_ORDERED(clEnqueueWriteBuffer, q, __VA_ARGS__)
++#define clEnqueueCopyBuffer(q, ...)         GGML_CL_ORDERED(clEnqueueCopyBuffer, q, __VA_ARGS__)
++#define clEnqueueFillBuffer(q, ...)         GGML_CL_ORDERED(clEnqueueFillBuffer, q, __VA_ARGS__)
++#define clEnqueueMapBuffer(q, ...)          GGML_CL_ORDERED(clEnqueueMapBuffer, q, __VA_ARGS__)
++#define clEnqueueUnmapMemObject(q, ...)     GGML_CL_ORDERED(clEnqueueUnmapMemObject, q, __VA_ARGS__)
 +
 +// Non-uniform work-groups on devices without them (rusticl reports none):
 +// with GGML_OPENCL_ALLOW_UNKNOWN, a launch whose global size is not a
@@ -59,6 +103,7 @@ index e9acafd..6620d26 100644
 +static inline cl_int ggml_cl_enqueue_nd_range(cl_command_queue q, cl_kernel k, cl_uint dims,
 +        const size_t * off, const size_t * gws, const size_t * lws, cl_uint nwait,
 +        const cl_event * wait, cl_event * evt) {
++    g_ggml_cl_order.command(q, true);
 +    static int split = -1;
 +    if (split < 0) {
 +        split = getenv("GGML_OPENCL_ALLOW_UNKNOWN") != NULL;
@@ -124,7 +169,7 @@ index e9acafd..6620d26 100644
 +            struct timespec t2, t3;
 +            clock_gettime(CLOCK_MONOTONIC, &t2);
 +            for (int rep = 0; rep < 4; rep++)
-+                clEnqueueNDRangeKernel(q, k, dims, off, gws, lws, 0, NULL, NULL);
++                { g_ggml_cl_order.command(q, true); clEnqueueNDRangeKernel(q, k, dims, off, gws, lws, 0, NULL, NULL); }
 +            clFinish(q);
 +            clock_gettime(CLOCK_MONOTONIC, &t3);
 +            double us4 = (t3.tv_sec - t2.tv_sec) * 1e6 + (t3.tv_nsec - t2.tv_nsec) / 1e3;
@@ -179,7 +224,7 @@ index e9acafd..6620d26 100644
  
  #include "ggml-opencl.h"
  #include "ggml-backend.h"
-@@ -499,6 +629,9 @@ struct ggml_backend_opencl_context {
+@@ -499,6 +665,9 @@ struct ggml_backend_opencl_context {
  
      bool adreno_has_large_buffer;
      bool adreno_use_large_buffer;
@@ -189,7 +234,7 @@ index e9acafd..6620d26 100644
      bool adreno_use_bin_kernels;
      get_adreno_bin_kernel_func_t get_adreno_bin_kernel_func = nullptr;
      ggml_cl_compiler_version adreno_cl_compiler_version;
-@@ -810,9 +943,45 @@ struct ggml_backend_opencl_context {
+@@ -810,9 +979,45 @@ struct ggml_backend_opencl_context {
                  return;
              }
          }
@@ -236,7 +281,7 @@ index e9acafd..6620d26 100644
  
          profiling_info.emplace_back();
          populateProfilingInfo(profiling_info.back(), evt, kernel, work_dim, global_work_size, local_work_size, tensor);
-@@ -821,7 +990,7 @@ struct ggml_backend_opencl_context {
+@@ -821,7 +1026,7 @@ struct ggml_backend_opencl_context {
          }
  #else
          GGML_UNUSED(tensor);
@@ -246,7 +291,7 @@ index e9acafd..6620d26 100644
      }
  
 diff --git a/ggml/src/ggml-opencl/ggml-opencl.cpp b/ggml/src/ggml-opencl/ggml-opencl.cpp
-index 52a0192..98168b1 100644
+index 52a0192..3839833 100644
 --- a/ggml/src/ggml-opencl/ggml-opencl.cpp
 +++ b/ggml/src/ggml-opencl/ggml-opencl.cpp
 @@ -648,6 +648,9 @@ static bool ggml_opencl_is_device_supported(ggml_backend_dev_t dev) {
@@ -311,7 +356,272 @@ index 52a0192..98168b1 100644
      backend_ctx->kernel_compile_opts = ggml_opencl_make_compile_opts(backend_ctx.get());
      CL_CHECK(clGetDeviceInfo(device, CL_DEVICE_MAX_COMPUTE_UNITS,
                              sizeof(backend_ctx->fa.compute_units), &backend_ctx->fa.compute_units, NULL));
-@@ -1998,6 +2022,10 @@ static bool ggml_opencl_supports_op(ggml_backend_dev_t dev, const struct ggml_te
+@@ -908,7 +932,16 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
+ #ifdef GGML_OPENCL_PROFILING
+     command_queue_props |= CL_QUEUE_PROFILING_ENABLE;
+ #endif
++    // Only where launches of a queue can overlap, opt out GGML_OPENCL_CONCURRENT=0.
++    const char * concurrent = getenv("GGML_OPENCL_CONCURRENT");
++    const bool use_concurrent = concurrent ? atoi(concurrent) != 0 : backend_ctx->sg32;
++    if (use_concurrent) {
++        command_queue_props |= CL_QUEUE_OUT_OF_ORDER_EXEC_MODE_ENABLE;
++    }
+     CL_CHECK((backend_ctx->queue = clCreateCommandQueue(context, device, command_queue_props, &err), err));
++    if (use_concurrent) {
++        g_ggml_cl_order.queue = backend_ctx->queue;
++    }
+ 
+     // delay kernel loading until the first buffer is created
+     // load_cl_kernels(backend_ctx.get());
+@@ -1402,11 +1435,180 @@ static bool ggml_opencl_can_fuse(const ggml_backend_opencl_context * backend_ctx
+     return true;
+ }
+ 
++// The memory touched since the last barrier, see ggml_cl_order.
++struct ggml_cl_ranges {
++    struct range { const void * buf; uintptr_t p0, p1; bool write; };
++    std::vector<range> ranges;
++
++    static range get(const ggml_tensor * t, bool write) {
++        t = t->view_src ? t->view_src : t;
++        if (!t->buffer) {
++            return { t, 0, 1, write }; // not allocated yet (graph_optimize)
++        }
++        const size_t size = ggml_backend_buft_get_alloc_size(t->buffer->buft, t);
++        return { t->buffer, (uintptr_t) t->data, (uintptr_t) t->data + size, write };
++    }
++
++    bool conflicts(const range & a) const {
++        for (const range & b : ranges) {
++            if (a.buf == b.buf && (a.write || b.write) && a.p0 < b.p1 && b.p0 < a.p1) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    bool conflicts(const std::vector<range> & rs) const {
++        for (const range & r : rs) {
++            if (conflicts(r)) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    void add(const std::vector<range> & rs) { ranges.insert(ranges.end(), rs.begin(), rs.end()); }
++
++    static std::vector<range> of_nodes(ggml_tensor * const * nodes, int n) {
++        std::vector<range> rs;
++        for (int j = 0; j < n; j++) {
++            const ggml_tensor * t = nodes[j];
++            for (int k = 0; k < GGML_MAX_SRC; k++) {
++                if (t->src[k]) {
++                    rs.push_back(get(t->src[k], false));
++                }
++            }
++            rs.push_back(get(t, true));
++        }
++        return rs;
++    }
++
++    // Starts the nodes i..i+n-1, which run as one op.
++    void begin(const ggml_cgraph * cgraph, int i, int n) {
++        ggml_cl_order & order = g_ggml_cl_order;
++        if (!order.queue) {
++            return;
++        }
++        const std::vector<range> add = of_nodes(cgraph->nodes + i, n);
++        // the previous node launched more than one kernel, or nothing at all
++        // although it had to wait
++        bool conflict = !order.in_node || order.launches > 1 || (order.launches == 0 && order.conflict);
++        for (const range & r : add) {
++            conflict = conflict || conflicts(r);
++        }
++        static const bool debug = getenv("GGML_CL_ORDER") != NULL;
++        if (debug) {
++            fprintf(stderr, "CLORDER %s %s n=%d %s prev_launches=%d\n", conflict ? "WAIT" : "    ", ggml_op_desc(cgraph->nodes[i]),
++                    n, cgraph->nodes[i + n - 1]->name, order.launches);
++        }
++        if (conflict) {
++            ranges.clear();
++        }
++        ranges.insert(ranges.end(), add.begin(), add.end());
++        order.in_node  = true;
++        order.conflict = conflict;
++        order.launches = 0;
++    }
++};
++
++// Moves nodes forward so that more of them can run at the same time (e.g. the
++// Q, K and V branches of a layer). Same method as ggml_graph_optimize of the
++// Metal backend.
++static void ggml_backend_opencl_graph_optimize(ggml_backend_t backend, ggml_cgraph * cgraph, ggml_backend_graph_optimize_params * params) {
++    GGML_UNUSED(params);
++    ggml_backend_opencl_context * backend_ctx = (ggml_backend_opencl_context *)backend->context;
++
++    static const bool disabled = getenv("GGML_OPENCL_REORDER") && !atoi(getenv("GGML_OPENCL_REORDER"));
++    if (disabled || g_ggml_cl_order.queue != backend_ctx->queue) {
++        return;
++    }
++
++    struct group { int first, n; bool empty, safe, used; std::vector<ggml_cl_ranges::range> ranges; };
++    std::vector<group> groups;
++
++    for (int i = 0; i < cgraph->n_nodes;) {
++        const ggml_op op = cgraph->nodes[i]->op;
++        // nodes that graph_compute fuses stay together
++        int n = 1;
++        for (const auto & ops : { std::vector<ggml_op>{ GGML_OP_NORM, GGML_OP_MUL, GGML_OP_ADD },
++                                  std::vector<ggml_op>{ GGML_OP_GROUP_NORM, GGML_OP_MUL, GGML_OP_ADD },
++                                  std::vector<ggml_op>{ GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ADD },
++                                  std::vector<ggml_op>{ GGML_OP_RMS_NORM, GGML_OP_MUL } }) {
++            bool match = i + (int) ops.size() <= cgraph->n_nodes;
++            for (size_t k = 0; match && k < ops.size(); k++) {
++                match = cgraph->nodes[i + k]->op == ops[k];
++            }
++            if (match && (int) ops.size() > n) {
++                n = ops.size();
++            }
++        }
++
++        bool safe = false;
++        switch (op) {
++            case GGML_OP_MUL_MAT_ID:
++            case GGML_OP_ADD_ID:
++                return; // the MoE fusions depend on the order
++            case GGML_OP_MUL_MAT: case GGML_OP_ROPE: case GGML_OP_NORM: case GGML_OP_RMS_NORM: case GGML_OP_GROUP_NORM:
++            case GGML_OP_MUL: case GGML_OP_ADD: case GGML_OP_SUB: case GGML_OP_DIV: case GGML_OP_GLU: case GGML_OP_SCALE:
++            case GGML_OP_UNARY: case GGML_OP_GET_ROWS: case GGML_OP_SET_ROWS: case GGML_OP_CPY: case GGML_OP_CONT: case GGML_OP_REPEAT:
++                safe = true;
++                break;
++            default:
++                safe = ggml_op_is_empty(op);
++                break;
++        }
++        groups.push_back({ i, n, ggml_op_is_empty(op), safe, false, ggml_cl_ranges::of_nodes(cgraph->nodes + i, n) });
++        i += n;
++    }
++
++    ggml_cl_ranges running; // the nodes that run at the same time
++    ggml_cl_ranges skipped; // the nodes a later one would overtake
++    std::vector<ggml_tensor *> order;
++    auto take = [&](group & g) {
++        running.add(g.ranges);
++        order.insert(order.end(), cgraph->nodes + g.first, cgraph->nodes + g.first + g.n);
++        g.used = true;
++    };
++
++    for (size_t i = 0; i < groups.size(); i++) {
++        if (groups[i].used) {
++            continue;
++        }
++        if (!groups[i].empty && running.conflicts(groups[i].ranges)) {
++            // This node has to wait. Look for later ones that do not.
++            skipped.ranges.clear();
++            skipped.add(groups[i].ranges);
++            for (size_t j = i + 1; j < groups.size() && j < i + 64; j++) {
++                group & g = groups[j];
++                if (g.used) {
++                    continue;
++                }
++                if (!g.safe) {
++                    break;
++                }
++                if ((g.empty || !running.conflicts(g.ranges)) && !skipped.conflicts(g.ranges)) {
++                    take(g);
++                } else {
++                    skipped.add(g.ranges);
++                }
++            }
++            running.ranges.clear();
++        }
++        take(groups[i]);
++    }
++
++    GGML_ASSERT((int) order.size() == cgraph->n_nodes);
++    std::copy(order.begin(), order.end(), cgraph->nodes);
++}
++
+ static ggml_status ggml_backend_opencl_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
+     ggml_backend_opencl_context *backend_ctx = (ggml_backend_opencl_context *)backend->context;
+ 
+     ggml_cl_pin_self pin;
+ 
++    ggml_cl_ranges ranges;
++    struct order_end { ~order_end() { g_ggml_cl_order.in_node = false; } } order_end; // later commands wait
++
+     for (int i = 0; i < cgraph->n_nodes; i++) {
+         ggml_tensor * node = cgraph->nodes[i];
+ 
+@@ -1424,11 +1626,13 @@ static ggml_status ggml_backend_opencl_graph_compute(ggml_backend_t backend, ggm
+         }
+ 
+         if (!backend_ctx->disable_fusion && ggml_opencl_can_fuse(backend_ctx, cgraph, i, { GGML_OP_NORM, GGML_OP_MUL, GGML_OP_ADD })) {
++            ranges.begin(cgraph, i, 2 + 1);
+             ggml_opencl_op_norm_fused(backend, node, cgraph->nodes[i+1], cgraph->nodes[i+2]);
+             i += 2;
+             continue;
+         }
+         if (!backend_ctx->disable_fusion && ggml_opencl_can_fuse(backend_ctx, cgraph, i, { GGML_OP_GROUP_NORM, GGML_OP_MUL, GGML_OP_ADD })) {
++            ranges.begin(cgraph, i, 2 + 1);
+             ggml_opencl_op_group_norm_fused(backend, node, cgraph->nodes[i+1], cgraph->nodes[i+2]);
+             i += 2;
+             continue;
+@@ -1441,6 +1645,7 @@ static ggml_status ggml_backend_opencl_graph_compute(ggml_backend_t backend, ggm
+         // drops two full read+write passes per layer. Opt out GGML_OPENCL_FUSE_MOE_BIAS_GLU=0.
+         if (backend_ctx->fuse_moe_bias_glu && !backend_ctx->disable_fusion &&
+             ggml_opencl_can_fuse_moe_bias_glu(cgraph, i)) {
++            ranges.begin(cgraph, i, 4 + 1);
+             ggml_cl_moe_bias_glu_fused(backend, node, cgraph->nodes[i+1], cgraph->nodes[i+2],
+                                        cgraph->nodes[i+3], cgraph->nodes[i+4]);
+             i += 4;
+@@ -1454,6 +1659,7 @@ static ggml_status ggml_backend_opencl_graph_compute(ggml_backend_t backend, ggm
+             !backend_ctx->disable_fusion) {
+             const ggml_tensor * bias_combine_out = nullptr;
+             if (ggml_opencl_can_fuse_moe_bias_combine(cgraph, i, &bias_combine_out)) {
++                ranges.begin(cgraph, i, 2 * (int)node->ne[1] + 1);
+                 ggml_cl_moe_bias_combine_fused(backend, node, cgraph->nodes[i+1], bias_combine_out);
+                 i += 2 * (int)node->ne[1];   // ADD_ID + MUL + k VIEWs + (k-1) ADDs
+                 continue;
+@@ -1463,6 +1669,7 @@ static ggml_status ggml_backend_opencl_graph_compute(ggml_backend_t backend, ggm
+         if (backend_ctx->fuse_moe_combine && !backend_ctx->disable_fusion) {
+             const ggml_tensor * combine_out = nullptr;
+             if (ggml_opencl_can_fuse_moe_combine(cgraph, i, &combine_out)) {
++                ranges.begin(cgraph, i, 2 * (int)node->ne[1] - 1 + 1);
+                 ggml_cl_moe_combine_fused(backend, node, combine_out);
+                 i += 2 * (int)node->ne[1] - 1;   // skip the k VIEWs + (k-1) ADDs
+                 continue;
+@@ -1474,11 +1681,13 @@ static ggml_status ggml_backend_opencl_graph_compute(ggml_backend_t backend, ggm
+         // Default on, opt-out GGML_OPENCL_FUSE_RMS_ADD=0.
+         if (!backend_ctx->disable_fusion && backend_ctx->fuse_rms_add &&
+             ggml_opencl_can_fuse(backend_ctx, cgraph, i, { GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ADD })) {
++            ranges.begin(cgraph, i, 2 + 1);
+             ggml_opencl_op_rms_norm_mul_add_fused(backend, node, cgraph->nodes[i+1], cgraph->nodes[i+2]);
+             i += 2;
+             continue;
+         }
+         if (!backend_ctx->disable_fusion && ggml_opencl_can_fuse(backend_ctx, cgraph, i, { GGML_OP_RMS_NORM, GGML_OP_MUL })) {
++            ranges.begin(cgraph, i, 1 + 1);
+             ggml_opencl_op_rms_norm_fused(backend, node, cgraph->nodes[i+1]);
+             i++;
+             continue;
+@@ -1493,12 +1702,14 @@ static ggml_status ggml_backend_opencl_graph_compute(ggml_backend_t backend, ggm
+         // match so the FFN GLU subgraph stays dormant on Intel/other drivers.
+         if (backend_ctx->fuse_mm_glu && !backend_ctx->disable_fusion &&
+             ggml_opencl_can_fuse(backend_ctx, cgraph, i, { GGML_OP_MUL_MAT, GGML_OP_MUL_MAT, GGML_OP_GLU })) {
++            ranges.begin(cgraph, i, 2 + 1);
+             ggml_cl_mul_mat_q4_K_glu_fused(backend, node, cgraph->nodes[i+1], cgraph->nodes[i+2]);
+             i += 2;
+             continue;
+         }
+ #endif
+ 
++        ranges.begin(cgraph, i, 1);
+         bool ok = ggml_cl_compute_forward(backend, node);
+         if (!ok) {
+             GGML_LOG_ERROR("%s: error: op not supported %s (%s)\n", __func__, node->name, ggml_op_name(node->op));
+@@ -1998,6 +2209,10 @@ static bool ggml_opencl_supports_op(ggml_backend_dev_t dev, const struct ggml_te
              if (op->src[5] != nullptr || ggml_flash_attn_ext_has_bias(op)) {
                  return false;
              }
@@ -322,6 +632,15 @@ index 52a0192..98168b1 100644
  #ifdef GGML_OPENCL_USE_ADRENO_KERNELS
              if (use_fa_bin_kernels_prefill(backend_ctx, op->src[0], op->src[1], op->src[2])) {
                  return true;
+@@ -2138,7 +2353,7 @@ static ggml_backend_i ggml_backend_opencl_i = {
+     /* .graph_compute           = */ ggml_backend_opencl_graph_compute,
+     /* .event_record            = */ NULL,
+     /* .event_wait              = */ NULL,
+-    /* .graph_optimize          = */ NULL,
++    /* .graph_optimize          = */ ggml_backend_opencl_graph_optimize,
+ };
+ 
+ ggml_backend_t ggml_backend_opencl_init(void) {
 diff --git a/ggml/src/ggml-opencl/kernels/argsort.cl b/ggml/src/ggml-opencl/kernels/argsort.cl
 index af4adc7..75fbdf9 100644
 --- a/ggml/src/ggml-opencl/kernels/argsort.cl

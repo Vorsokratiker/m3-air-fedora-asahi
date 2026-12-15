@@ -114,6 +114,9 @@ fetch them. The other changes are files in this repository.
 | Mesa mesa-0065 | `nir_serialize` wrote the address of `info.spec` into the serialized shader, so the hash of an OpenCL kernel was different in every process and no disk cache could hit. A bug in Mesa's common code. |
 | Mesa mesa-0066 | Compiled compute shaders are kept in Mesa's disk cache. llama.cpp with the 1.5B model starts in 4.0 s instead of 19.4 s from the second start on. |
 | Mesa mesa-0067 | OpenCL launches end with the light barrier macOS uses between launches instead of the full one; the last launch of a job keeps the full barrier. Small matrix-vector launches take 20 instead of 37 us. `ASAHI_G15_CDM_TAIL=600fffff` restores the full barrier. Test: `tests/opencl/barr.c`. |
+| Mesa mesa-0068 | rusticl no longer copies the names and descriptions of all kernel arguments on every launch. The copying kept the CPU from feeding the GPU in time: llama.cpp 0.5B generation 62 to 78 t/s, 1.5B 39 to 44 t/s, and repeated runs now agree within 3%. |
+| Mesa mesa-0069 | Launches on an OpenCL out-of-order queue can overlap on the GPU. They only wait at barriers and event dependencies. In-order queues behave as before. Test: `tests/opencl/barr.c` (`ooo`). |
+| Mesa mesa-0070 | OpenCL buffers are CPU-cached, so reading results back is faster: llama.cpp 1.5B generation 47.9 to 48.9 t/s. |
 | Mesa mesa-0045 | OpenCL conformance fixes: conversions to 8/16-bit integers and 16-bit packing compile, and half to int no longer gives 0 (a folded conversion read the half as a 32-bit float). OpenCL-CTS `test_basic`: 68 pass, 0 fail, 38 skip (images, fp64, optional). `ASAHI_G15_REJECT_DEBUG=1` names the instruction a rejected shader stopped at. |
 | Mesa mesa-0040 | Alpha-to-one (`GL_SAMPLE_ALPHA_TO_ONE`): the G15 gate no longer refuses it; the shader epilogue already supported it. 5 piglit tests fixed. |
 | Mesa mesa-0039 | RGBA32F colour targets (GPU-tiled, four tile words), and 4x MSAA with up to 16 bytes per sample (with kernel 0022), so 4x RGBA32F renders. piglit: the `gl_rgba32f-*` render tests, float fast clears and large float multisample textures now pass. |
@@ -158,7 +161,7 @@ First tested 2026-11-29, last updated 2026-12-11, on a MacBook Air M3 13",
   19.6 ms (876 GFLOPS), 16.7 ms (1030 GFLOPS) with 8x8 outputs per
   thread (both measured before 0025), or 6.3 ms (2712 GFLOPS) with the
   GPU's matrix multiply-add instruction (`GL_MESA_simdgroup_matrix`). OpenCL 3.1 through rusticl runs
-  (mesa-0043 to mesa-0067, optional build, step 5), and llama.cpp's OpenCL
+  (mesa-0043 to mesa-0070, optional build, step 5), and llama.cpp's OpenCL
   backend runs models on the GPU with a small patch
   (`tests/opencl/llama.cpp`); no Vulkan yet.
 - **Camera:** works in Kamoso with the camera patch. The kernel log says

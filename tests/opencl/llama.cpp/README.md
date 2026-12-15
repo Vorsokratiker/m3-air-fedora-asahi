@@ -116,6 +116,30 @@ and rewritten matrix-vector kernels for `q4_0`, `q4_K`, `q6_K` and `q8_0`
 The matrix-vector kernels read 74 to 85 GB/s on large matrices; a plain read
 loop reaches 85. `test-backend-ops -o MUL_MAT`: 2609 pass, 0 fail.
 
+With mesa-0068 to mesa-0070 and concurrent launches (2026-12-15, on the
+charger, medians; runs agree within about 3%):
+
+| | pp128 | pp512 | tg64 |
+|---|---|---|---|
+| 0.5B Q4_0 | 1350 | 1473 | 91 |
+| 1.5B Q4_K_M | 494 | 511 | 48.9 |
+
+Concurrent launches: the backend uses an out-of-order queue, tracks which
+memory the nodes of the graph read and write, and puts a barrier only where
+two nodes overlap. It also moves nodes forward so that independent ones (the
+Q, K and V branches) run side by side. Both follow llama.cpp's Metal backend.
+`GGML_OPENCL_CONCURRENT=0` and `GGML_OPENCL_REORDER=0` turn them off,
+`GGML_CL_ORDER=1` prints which nodes wait. Graphs with `MUL_MAT_ID` (MoE) are
+not reordered. Without any waiting, which gives wrong results, generation
+would reach 124 and 61 t/s; that measurement was made before mesa-0070.
+
+`test-backend-ops` over all ops does not finish: it crashes in `TOP_K`, whose
+kernel our compiler refuses (`__local` atomics). Up to there the failures are
+the same kinds with and without concurrent launches: `MUL_MAT_ID` with `q4_0`
+(which cases fail changes from run to run), three `f16` `ADD` just above the
+limit, and one `RMS_NORM_MUL_ROPE` case (`ne=[64,1,1,1]`, `mode=40`), cause
+not found yet.
+
 Perplexity (12 KB of text, `-c 256`): 36.739 and 25.327, the same with early
 submission off. macOS: 36.738 and 25.343.
 

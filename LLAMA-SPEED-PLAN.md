@@ -3,16 +3,16 @@
 Written 2026-12-15. Goal: bring llama.cpp (OpenCL through rusticl) on the
 G15 GPU close to macOS (Metal) on the same laptop.
 
-## Status, evening of 2026-12-15
+## Status, night of 2026-12-15
 
 Tokens per second, Qwen2.5:
 
 | | before the plan | now | macOS | CPU |
 |---|---|---|---|---|
-| 0.5B Q4_0 prompt (pp128 / pp512) | 920 | 1201 / 1444 | 3010 | 446 |
-| 0.5B Q4_0 generation | 42 to 54 | 62 | 179 | 21.6 |
-| 1.5B Q4_K_M prompt (pp128 / pp512) | 399 / 437 | 470 / 507 | 909 | 102 |
-| 1.5B Q4_K_M generation | 28 | 34 to 39 | 76 | 24.8 |
+| 0.5B Q4_0 prompt (pp128 / pp512) | 920 | 1350 / 1473 | 3010 | 446 |
+| 0.5B Q4_0 generation | 42 to 54 | 91 | 179 | 21.6 |
+| 1.5B Q4_K_M prompt (pp128 / pp512) | 399 / 437 | 494 / 511 | 909 | 102 |
+| 1.5B Q4_K_M generation | 28 | 49 | 76 | 24.8 |
 
 Start with a filled cache: 4 s (before: 20 to 50 s).
 
@@ -29,18 +29,18 @@ cost of 20 to 40 us per launch. That was wrong: timing launches alone
 | GPU idle between tokens (CPU work) | 1.4 |
 
 Done: A1, A2 (mesa-0067), A4 (all four matrix-vector kernels, now close to the
-85 GB/s a plain read loop reaches), B1 except `f16`, B3 (mesa-0065, 0066).
-Dropped: fusing `add_row`.
+85 GB/s a plain read loop reaches), B1 except `f16`, B3 (mesa-0065, 0066),
+less CPU work per launch (mesa-0068), and independent launches side by side
+(mesa-0069 and the llama.cpp patch). Dropped: fusing `add_row`.
 
 Next, in this order:
 
-1. Run independent launches side by side, as Metal does (q/k/v, the two
-   `rope`, the two cache copies). Needs a way to leave out the wait between
-   two launches: out-of-order queue plus explicit barriers.
-2. The 1.4 ms between tokens on the CPU.
-3. The small kernels that remain expensive, and `f16` with the matrix
-   instruction.
-4. B2.
+1. The 1.3 ms between tokens in which the GPU is idle (0.5B). 0.3 ms of it was
+   reading the result from uncached memory (fixed, mesa-0070). The rest is
+   rusticl and llama.cpp preparing the first launches of the next token.
+2. The small kernels that remain expensive (`cpy`, `rope`, `mul_mat_f16`), and
+   `f16` with the matrix instruction.
+3. B2.
 
 The rest of this file is the plan as first written.
 
