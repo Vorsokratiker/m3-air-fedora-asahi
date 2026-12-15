@@ -88,7 +88,14 @@ and 256 tokens, so it is not directly comparable with tg32 above:
 | | prompt pp128 | generation |
 |---|---|---|
 | 0.5B Q4_0 | 918 t/s | 48.0 t/s (tg512) |
-| 1.5B Q4_K_M | 99 t/s | 18.0 t/s (tg256) |
+| 1.5B Q4_K_M | 313 t/s | 18.0 t/s (tg256) |
+
+The 1.5B prompt speed was 99 t/s until the patch stopped the tiled matmul
+kernels (q2_0, q2_K to q5_K, iq*) from taking the Intel tile: rusticl
+advertises `cl_intel_required_subgroup_size`, so they used 8x8 outputs per
+thread. With 4x8, as in the `q4_0` kernel, it is 258 t/s; unpacking `q4_K`
+one tile row at a time (one scale lookup per 16 weights instead of per 4)
+gives 313. `test-backend-ops -o MUL_MAT`: 2611 pass, 0 fail.
 
 Perplexity (12 KB of text, `-c 256`): 36.739 and 25.327, the same with early
 submission off. macOS: 36.738 and 25.343.

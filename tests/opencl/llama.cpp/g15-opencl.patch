@@ -1,5 +1,5 @@
 diff --git a/ggml/src/ggml-opencl/cl-common.cpp b/ggml/src/ggml-opencl/cl-common.cpp
-index 0d661e2..54ec1bf 100644
+index 0d661e2..bf755a8 100644
 --- a/ggml/src/ggml-opencl/cl-common.cpp
 +++ b/ggml/src/ggml-opencl/cl-common.cpp
 @@ -160,7 +160,7 @@ static void transpose_2d(
@@ -19,7 +19,7 @@ index 0d661e2..54ec1bf 100644
 +    // Intel kernel variants; their 16-wide work-groups run as partial
 +    // subgroups on 32-wide hardware.
 +    if (getenv("GGML_OPENCL_ALLOW_UNKNOWN") && !getenv("GGML_OPENCL_NO_INTEL_DEFS")) {
-+        compile_opts += " -DINTEL_GPU=1 -DREQD_SUBGROUP_SIZE_16= -DREQD_SUBGROUP_SIZE_32= -DGGML_OPENCL_SG32_EMU16=1 ";
++        compile_opts += " -DINTEL_GPU=1 -DREQD_SUBGROUP_SIZE_16= -DREQD_SUBGROUP_SIZE_32= -DGGML_OPENCL_SG32_EMU16=1 -DGGML_OPENCL_MM_TILE_4X8=1 ";
 +        if (!getenv("GGML_OPENCL_NO_SG32")) {
 +            compile_opts += " -DGGML_OPENCL_SG32=1 -DGGML_CL_NO_PRINTF_WA=1 ";
 +        }
@@ -39,7 +39,7 @@ index 0d661e2..54ec1bf 100644
      backend_ctx->kernels_loaded = true;
  }
 diff --git a/ggml/src/ggml-opencl/cl-common.h b/ggml/src/ggml-opencl/cl-common.h
-index e9acafd..e662dd5 100644
+index e9acafd..d34f47a 100644
 --- a/ggml/src/ggml-opencl/cl-common.h
 +++ b/ggml/src/ggml-opencl/cl-common.h
 @@ -10,6 +10,136 @@
@@ -179,16 +179,17 @@ index e9acafd..e662dd5 100644
  
  #include "ggml-opencl.h"
  #include "ggml-backend.h"
-@@ -499,6 +629,8 @@ struct ggml_backend_opencl_context {
+@@ -499,6 +629,9 @@ struct ggml_backend_opencl_context {
  
      bool adreno_has_large_buffer;
      bool adreno_use_large_buffer;
 +    bool image_support = true; // CL_DEVICE_IMAGE_SUPPORT (rusticl on G15: none)
++    bool mm_tile_4x8 = false; // tiled matmul with 4x8 outputs per thread although gpu_family is INTEL (GGML_OPENCL_ALLOW_UNKNOWN)
 +    bool sg32 = false; // Intel kernel variants on 32-wide subgroups (GGML_OPENCL_ALLOW_UNKNOWN)
      bool adreno_use_bin_kernels;
      get_adreno_bin_kernel_func_t get_adreno_bin_kernel_func = nullptr;
      ggml_cl_compiler_version adreno_cl_compiler_version;
-@@ -812,7 +944,7 @@ struct ggml_backend_opencl_context {
+@@ -812,7 +945,7 @@ struct ggml_backend_opencl_context {
          }
  #ifdef GGML_OPENCL_PROFILING
          cl_event evt;
@@ -197,7 +198,7 @@ index e9acafd..e662dd5 100644
  
          profiling_info.emplace_back();
          populateProfilingInfo(profiling_info.back(), evt, kernel, work_dim, global_work_size, local_work_size, tensor);
-@@ -821,7 +953,7 @@ struct ggml_backend_opencl_context {
+@@ -821,7 +954,7 @@ struct ggml_backend_opencl_context {
          }
  #else
          GGML_UNUSED(tensor);
@@ -207,7 +208,7 @@ index e9acafd..e662dd5 100644
      }
  
 diff --git a/ggml/src/ggml-opencl/ggml-opencl.cpp b/ggml/src/ggml-opencl/ggml-opencl.cpp
-index 52a0192..5a95b95 100644
+index 52a0192..98168b1 100644
 --- a/ggml/src/ggml-opencl/ggml-opencl.cpp
 +++ b/ggml/src/ggml-opencl/ggml-opencl.cpp
 @@ -648,6 +648,9 @@ static bool ggml_opencl_is_device_supported(ggml_backend_dev_t dev) {
@@ -243,7 +244,7 @@ index 52a0192..5a95b95 100644
          backend_ctx->adreno_cl_compiler_version.type == E031 &&
          !backend_ctx->adreno_cl_compiler_version.newer_than_or_same(E031, 45, 0, 0);
  
-@@ -827,6 +836,14 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
+@@ -827,6 +836,15 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
          CL_CHECK(clGetDeviceInfo(device, CL_DEVICE_NON_UNIFORM_WORK_GROUP_SUPPORT, sizeof(cl_bool),
                                   &backend_ctx->non_uniform_workgroups, 0));
  #endif
@@ -254,11 +255,12 @@ index 52a0192..5a95b95 100644
 +        if (getenv("GGML_OPENCL_ALLOW_UNKNOWN")) {
 +            backend_ctx->non_uniform_workgroups = true;
 +            backend_ctx->sg32 = !getenv("GGML_OPENCL_NO_SG32");
++            backend_ctx->mm_tile_4x8 = !getenv("GGML_OPENCL_NO_INTEL_DEFS"); // must match GGML_OPENCL_MM_TILE_4X8 in the kernels
 +        }
      } else {
          GGML_ASSERT(opencl_c_version.major == 2);
          // Non-uniform workgroup sizes is mandatory feature in v2.x.
-@@ -847,6 +864,12 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
+@@ -847,6 +865,12 @@ static ggml_backend_opencl_context * ggml_cl_init(ggml_backend_dev_t dev) {
      backend_ctx->adreno_use_large_buffer = getenv("GGML_OPENCL_ADRENO_USE_LARGE_BUFFER") != nullptr &&
                                             backend_ctx->gpu_family == GPU_FAMILY::ADRENO;
  
@@ -271,7 +273,7 @@ index 52a0192..5a95b95 100644
      backend_ctx->kernel_compile_opts = ggml_opencl_make_compile_opts(backend_ctx.get());
      CL_CHECK(clGetDeviceInfo(device, CL_DEVICE_MAX_COMPUTE_UNITS,
                              sizeof(backend_ctx->fa.compute_units), &backend_ctx->fa.compute_units, NULL));
-@@ -1998,6 +2021,10 @@ static bool ggml_opencl_supports_op(ggml_backend_dev_t dev, const struct ggml_te
+@@ -1998,6 +2022,10 @@ static bool ggml_opencl_supports_op(ggml_backend_dev_t dev, const struct ggml_te
              if (op->src[5] != nullptr || ggml_flash_attn_ext_has_bias(op)) {
                  return false;
              }
@@ -297,11 +299,212 @@ index af4adc7..75fbdf9 100644
  
      global float * x_row = src0 + row * ne00;
  
+diff --git a/ggml/src/ggml-opencl/kernels/mul_mm_iq1_m_f32_l4_lm.cl b/ggml/src/ggml-opencl/kernels/mul_mm_iq1_m_f32_l4_lm.cl
+index 192a6c6..d2abdfa 100644
+--- a/ggml/src/ggml-opencl/kernels/mul_mm_iq1_m_f32_l4_lm.cl
++++ b/ggml/src/ggml-opencl/kernels/mul_mm_iq1_m_f32_l4_lm.cl
+@@ -18,7 +18,7 @@ struct block_iq1_m {
+ #define BM 64
+ #define BN 64
+ #define BK 32
+-#ifdef INTEL_GPU
++#if defined(INTEL_GPU) && !defined(GGML_OPENCL_MM_TILE_4X8)
+ #define TM 8
+ #define TN 8
+ #else
+diff --git a/ggml/src/ggml-opencl/kernels/mul_mm_iq1_s_f32_l4_lm.cl b/ggml/src/ggml-opencl/kernels/mul_mm_iq1_s_f32_l4_lm.cl
+index fca4eea..abd9610 100644
+--- a/ggml/src/ggml-opencl/kernels/mul_mm_iq1_s_f32_l4_lm.cl
++++ b/ggml/src/ggml-opencl/kernels/mul_mm_iq1_s_f32_l4_lm.cl
+@@ -18,7 +18,7 @@ struct block_iq1_s {
+ #define BM 64
+ #define BN 64
+ #define BK 32
+-#ifdef INTEL_GPU
++#if defined(INTEL_GPU) && !defined(GGML_OPENCL_MM_TILE_4X8)
+ #define TM 8
+ #define TN 8
+ #else
+diff --git a/ggml/src/ggml-opencl/kernels/mul_mm_iq2_s_f32_l4_lm.cl b/ggml/src/ggml-opencl/kernels/mul_mm_iq2_s_f32_l4_lm.cl
+index f33f500..d4bae99 100644
+--- a/ggml/src/ggml-opencl/kernels/mul_mm_iq2_s_f32_l4_lm.cl
++++ b/ggml/src/ggml-opencl/kernels/mul_mm_iq2_s_f32_l4_lm.cl
+@@ -19,7 +19,7 @@ struct block_iq2_s {
+ #define BM 64
+ #define BN 64
+ #define BK 32
+-#ifdef INTEL_GPU
++#if defined(INTEL_GPU) && !defined(GGML_OPENCL_MM_TILE_4X8)
+ #define TM 8
+ #define TN 8
+ #else
+diff --git a/ggml/src/ggml-opencl/kernels/mul_mm_iq2_xs_f32_l4_lm.cl b/ggml/src/ggml-opencl/kernels/mul_mm_iq2_xs_f32_l4_lm.cl
+index cdff38b..09f5ea3 100644
+--- a/ggml/src/ggml-opencl/kernels/mul_mm_iq2_xs_f32_l4_lm.cl
++++ b/ggml/src/ggml-opencl/kernels/mul_mm_iq2_xs_f32_l4_lm.cl
+@@ -18,7 +18,7 @@ struct block_iq2_xs {
+ #define BM 64
+ #define BN 64
+ #define BK 32
+-#ifdef INTEL_GPU
++#if defined(INTEL_GPU) && !defined(GGML_OPENCL_MM_TILE_4X8)
+ #define TM 8
+ #define TN 8
+ #else
+diff --git a/ggml/src/ggml-opencl/kernels/mul_mm_iq2_xxs_f32_l4_lm.cl b/ggml/src/ggml-opencl/kernels/mul_mm_iq2_xxs_f32_l4_lm.cl
+index 7a44038..d510271 100644
+--- a/ggml/src/ggml-opencl/kernels/mul_mm_iq2_xxs_f32_l4_lm.cl
++++ b/ggml/src/ggml-opencl/kernels/mul_mm_iq2_xxs_f32_l4_lm.cl
+@@ -17,7 +17,7 @@ struct block_iq2_xxs {
+ #define BM 64
+ #define BN 64
+ #define BK 32
+-#ifdef INTEL_GPU
++#if defined(INTEL_GPU) && !defined(GGML_OPENCL_MM_TILE_4X8)
+ #define TM 8
+ #define TN 8
+ #else
+diff --git a/ggml/src/ggml-opencl/kernels/mul_mm_iq3_s_f32_l4_lm.cl b/ggml/src/ggml-opencl/kernels/mul_mm_iq3_s_f32_l4_lm.cl
+index e75c296..7e5038d 100644
+--- a/ggml/src/ggml-opencl/kernels/mul_mm_iq3_s_f32_l4_lm.cl
++++ b/ggml/src/ggml-opencl/kernels/mul_mm_iq3_s_f32_l4_lm.cl
+@@ -20,7 +20,7 @@ struct block_iq3_s {
+ #define BM 64
+ #define BN 64
+ #define BK 32
+-#ifdef INTEL_GPU
++#if defined(INTEL_GPU) && !defined(GGML_OPENCL_MM_TILE_4X8)
+ #define TM 8
+ #define TN 8
+ #else
+diff --git a/ggml/src/ggml-opencl/kernels/mul_mm_iq3_xxs_f32_l4_lm.cl b/ggml/src/ggml-opencl/kernels/mul_mm_iq3_xxs_f32_l4_lm.cl
+index 3c50d62..1bf8159 100644
+--- a/ggml/src/ggml-opencl/kernels/mul_mm_iq3_xxs_f32_l4_lm.cl
++++ b/ggml/src/ggml-opencl/kernels/mul_mm_iq3_xxs_f32_l4_lm.cl
+@@ -17,7 +17,7 @@ struct block_iq3_xxs {
+ #define BM 64
+ #define BN 64
+ #define BK 32
+-#ifdef INTEL_GPU
++#if defined(INTEL_GPU) && !defined(GGML_OPENCL_MM_TILE_4X8)
+ #define TM 8
+ #define TN 8
+ #else
+diff --git a/ggml/src/ggml-opencl/kernels/mul_mm_iq4_xs_f32_l4_lm.cl b/ggml/src/ggml-opencl/kernels/mul_mm_iq4_xs_f32_l4_lm.cl
+index f127bd9..362c434 100644
+--- a/ggml/src/ggml-opencl/kernels/mul_mm_iq4_xs_f32_l4_lm.cl
++++ b/ggml/src/ggml-opencl/kernels/mul_mm_iq4_xs_f32_l4_lm.cl
+@@ -19,7 +19,7 @@ struct block_iq4_xs {
+ #define BM 64
+ #define BN 64
+ #define BK 32
+-#ifdef INTEL_GPU
++#if defined(INTEL_GPU) && !defined(GGML_OPENCL_MM_TILE_4X8)
+ #define TM 8
+ #define TN 8
+ #else
+diff --git a/ggml/src/ggml-opencl/kernels/mul_mm_q2_0_f32_l4_lm.cl b/ggml/src/ggml-opencl/kernels/mul_mm_q2_0_f32_l4_lm.cl
+index 673b706..2342a63 100644
+--- a/ggml/src/ggml-opencl/kernels/mul_mm_q2_0_f32_l4_lm.cl
++++ b/ggml/src/ggml-opencl/kernels/mul_mm_q2_0_f32_l4_lm.cl
+@@ -17,7 +17,7 @@ struct block_q2_0 {
+ #define BM 64
+ #define BN 64
+ #define BK 32
+-#ifdef INTEL_GPU
++#if defined(INTEL_GPU) && !defined(GGML_OPENCL_MM_TILE_4X8)
+ #define TM 8
+ #define TN 8
+ #else
+diff --git a/ggml/src/ggml-opencl/kernels/mul_mm_q2_k_f32_l4_lm.cl b/ggml/src/ggml-opencl/kernels/mul_mm_q2_k_f32_l4_lm.cl
+index e192bde..66ca5ca 100644
+--- a/ggml/src/ggml-opencl/kernels/mul_mm_q2_k_f32_l4_lm.cl
++++ b/ggml/src/ggml-opencl/kernels/mul_mm_q2_k_f32_l4_lm.cl
+@@ -21,7 +21,7 @@ struct block_q2_K {
+ #ifndef BK
+ #define BK 32
+ #endif
+-#ifdef INTEL_GPU
++#if defined(INTEL_GPU) && !defined(GGML_OPENCL_MM_TILE_4X8)
+ #define TM 8
+ #else
+ #define TM 4
+diff --git a/ggml/src/ggml-opencl/kernels/mul_mm_q3_k_f32_l4_lm.cl b/ggml/src/ggml-opencl/kernels/mul_mm_q3_k_f32_l4_lm.cl
+index da39974..ea3238b 100644
+--- a/ggml/src/ggml-opencl/kernels/mul_mm_q3_k_f32_l4_lm.cl
++++ b/ggml/src/ggml-opencl/kernels/mul_mm_q3_k_f32_l4_lm.cl
+@@ -21,7 +21,7 @@ struct block_q3_K {
+ #ifndef BK
+ #define BK 32
+ #endif
+-#ifdef INTEL_GPU
++#if defined(INTEL_GPU) && !defined(GGML_OPENCL_MM_TILE_4X8)
+ #define TM 8
+ #else
+ #define TM 4
 diff --git a/ggml/src/ggml-opencl/kernels/mul_mm_q4_k_f32_l4_lm.cl b/ggml/src/ggml-opencl/kernels/mul_mm_q4_k_f32_l4_lm.cl
-index a9c649a..13f2d90 100644
+index a9c649a..fc72781 100644
 --- a/ggml/src/ggml-opencl/kernels/mul_mm_q4_k_f32_l4_lm.cl
 +++ b/ggml/src/ggml-opencl/kernels/mul_mm_q4_k_f32_l4_lm.cl
-@@ -100,7 +100,7 @@ kernel void kernel_mul_mm_q4_k_f32_l4_lm(
+@@ -10,7 +10,7 @@
+ #define BM 64
+ #define BN 64
+ #define BK 32
+-#ifdef INTEL_GPU
++#if defined(INTEL_GPU) && !defined(GGML_OPENCL_MM_TILE_4X8)
+ // Intel Xe iGPU: 8x8 microtile (WG = BM*BN/(TM*TN) = 64) — ~+12% pp512 vs 4x8
+ #define TM 8
+ #define TN 8
+@@ -89,6 +89,48 @@ kernel void kernel_mul_mm_q4_k_f32_l4_lm(
+     }
+ 
+     for (int block = 0; block < ne00; block += BK) {
++#if defined(GGML_OPENCL_MM_TILE_4X8)
++        // A tile is BK = 32 columns wide, which is exactly one q4_K sub-block:
++        // scale and min are the same for a whole tile row. With 128 threads,
++        // two threads share a row and each unpacks 16 weights, so the scale
++        // is read once per 16 weights instead of once per 4.
++        {
++            const int row  = get_local_id(0) % BM;
++            const int hf = get_local_id(0) / BM;
++            if (ir*BM + row < ne01) {
++                const int idx = pos_a + row * stride_a / LOAD_VEC_A;
++                const int ib  = idx / 64;
++                const int is  = (idx % 64) / 8;   // sub-block 0..7
++                const int n   = is / 2;
++                const uint nib = (is % 2) * 4;
++
++                global uint * sp = (global uint *)(src0_s + ib * 12);
++                const uint sh = (is % 4) * 8;
++                const uint s0 = sp[0] >> sh, s1 = sp[1] >> sh, s2 = sp[2] >> sh;
++                const uint sc    = is < 4 ? (s0 & 0x3F) : ((s2 & 0x0F) | ((s0 & 0xC0) >> 2));
++                const uint mbyte = is < 4 ? (s1 & 0x3F) : (((s2 & 0xF0) >> 4) | ((s1 & 0xC0) >> 2));
++
++                const float d =  (float)src0_d[ib]  * (float)sc;
++                const float m = -(float)src0_dm[ib] * (float)mbyte;
++
++                const uint4 q = (vload4(0, (global uint *)(src0_q + ib*32 + n*8 + hf*4)) >> nib) & 0x0F0F0F0Fu;
++                const float4 v0 = convert_float4((q      ) & 0xFF) * d + m;
++                const float4 v1 = convert_float4((q >>  8) & 0xFF) * d + m;
++                const float4 v2 = convert_float4((q >> 16) & 0xFF) * d + m;
++                const float4 v3 = convert_float4((q >> 24)       ) * d + m;
++
++                local float * o = buf_a + hf * 16 * BM + row;
++                o[ 0*BM] = v0.s0; o[ 1*BM] = v1.s0; o[ 2*BM] = v2.s0; o[ 3*BM] = v3.s0;
++                o[ 4*BM] = v0.s1; o[ 5*BM] = v1.s1; o[ 6*BM] = v2.s1; o[ 7*BM] = v3.s1;
++                o[ 8*BM] = v0.s2; o[ 9*BM] = v1.s2; o[10*BM] = v2.s2; o[11*BM] = v3.s2;
++                o[12*BM] = v0.s3; o[13*BM] = v1.s3; o[14*BM] = v2.s3; o[15*BM] = v3.s3;
++            } else {
++                for (int k = 0; k < 16; k++) {
++                    buf_a[(hf * 16 + k) * BM + row] = 0.0f;
++                }
++            }
++        }
++#else
+         for (int l = 0; l < BM; l += loadstride_a) {
+             if (ir*BM + loadc_a + l < ne01) {
+                 int idx = pos_a + (loadc_a + l) * stride_a / LOAD_VEC_A + loadr_a;
+@@ -100,7 +142,7 @@ kernel void kernel_mul_mm_q4_k_f32_l4_lm(
                  int is = 2 * n + b;
                  int qsi = n * 32 + (iqs % 16) * 2;
  
@@ -310,6 +513,27 @@ index a9c649a..13f2d90 100644
  
                  int scidx0 = (is < 4) ? is : (is + 4);
                  int scidx1 = (is < 4) ? is : (is - 4);
+@@ -134,6 +176,7 @@ kernel void kernel_mul_mm_q4_k_f32_l4_lm(
+                 buf_a[(loadr_a * LOAD_VEC_A + 3) * BM + loadc_a + l] = 0.0f;
+             }
+         }
++#endif
+ 
+         for (int l = 0; l < BN; l += loadstride_b) {
+             if (ic*BN + loadc_b + l < ne11) {
+diff --git a/ggml/src/ggml-opencl/kernels/mul_mm_q5_k_f32_l4_lm.cl b/ggml/src/ggml-opencl/kernels/mul_mm_q5_k_f32_l4_lm.cl
+index a343b5c..4208991 100644
+--- a/ggml/src/ggml-opencl/kernels/mul_mm_q5_k_f32_l4_lm.cl
++++ b/ggml/src/ggml-opencl/kernels/mul_mm_q5_k_f32_l4_lm.cl
+@@ -10,7 +10,7 @@
+ #define BM 64
+ #define BN 64
+ #define BK 32
+-#ifdef INTEL_GPU
++#if defined(INTEL_GPU) && !defined(GGML_OPENCL_MM_TILE_4X8)
+ // Intel Xe iGPU: 8x8 microtile (WG=64)
+ #define TM 8
+ #define TN 8
 diff --git a/ggml/src/ggml-opencl/kernels/mul_mv_id_mxfp4_f32.cl b/ggml/src/ggml-opencl/kernels/mul_mv_id_mxfp4_f32.cl
 index 4c0755e..d64c1e5 100644
 --- a/ggml/src/ggml-opencl/kernels/mul_mv_id_mxfp4_f32.cl
@@ -775,7 +999,7 @@ index 1244cd8..f8ebfee 100644
  
      out_buf    = temp.data;
 diff --git a/ggml/src/ggml-opencl/ops/mul_mat.cpp b/ggml/src/ggml-opencl/ops/mul_mat.cpp
-index dbbd9ba..59bbd01 100644
+index dbbd9ba..d61bbad 100644
 --- a/ggml/src/ggml-opencl/ops/mul_mat.cpp
 +++ b/ggml/src/ggml-opencl/ops/mul_mat.cpp
 @@ -1573,7 +1573,7 @@ static cl_mem ggml_cl_mul_mat_dequant_quant_to_f16(
@@ -814,6 +1038,123 @@ index dbbd9ba..59bbd01 100644
  
      // release the reconstructed aos if
      //  1. it was actually reconstructed
+@@ -2142,7 +2142,7 @@ if (ne11 < 32) {
+     }
+ 
+     kernel = backend_ctx->mul_mat.kernel_mul_mm_q2_0_f32_l4_lm;
+-    nth0 = (backend_ctx->gpu_family == INTEL) ? 64 : 128;
++    nth0 = (backend_ctx->gpu_family == INTEL && !backend_ctx->mm_tile_4x8) ? 64 : 128;
+     offset0 = src0->view_offs;
+ 
+     int batch_stride_a = ne00*ne01;
+@@ -2203,7 +2203,7 @@ static bool ggml_cl_mm_iq3_s_f32(ggml_backend_t backend, const ggml_tensor * src
+     }
+ 
+     kernel = backend_ctx->mul_mat.kernel_mul_mm_iq3_s_f32_l4_lm;
+-    nth0 = (backend_ctx->gpu_family == INTEL) ? 64 : 128;
++    nth0 = (backend_ctx->gpu_family == INTEL && !backend_ctx->mm_tile_4x8) ? 64 : 128;
+     offset0 = src0->view_offs;
+ 
+     int batch_stride_a = ne00*ne01;
+@@ -2267,7 +2267,7 @@ static bool ggml_cl_mm_iq3_xxs_f32(ggml_backend_t backend, const ggml_tensor * s
+     }
+ 
+     kernel = backend_ctx->mul_mat.kernel_mul_mm_iq3_xxs_f32_l4_lm;
+-    nth0 = (backend_ctx->gpu_family == INTEL) ? 64 : 128;
++    nth0 = (backend_ctx->gpu_family == INTEL && !backend_ctx->mm_tile_4x8) ? 64 : 128;
+     offset0 = src0->view_offs;
+ 
+     int batch_stride_a = ne00*ne01;
+@@ -2329,7 +2329,7 @@ static bool ggml_cl_mm_iq4_xs_f32(ggml_backend_t backend, const ggml_tensor * sr
+     }
+ 
+     kernel = backend_ctx->mul_mat.kernel_mul_mm_iq4_xs_f32_l4_lm;
+-    nth0 = (backend_ctx->gpu_family == INTEL) ? 64 : 128;
++    nth0 = (backend_ctx->gpu_family == INTEL && !backend_ctx->mm_tile_4x8) ? 64 : 128;
+     offset0 = src0->view_offs;
+ 
+     int batch_stride_a = ne00*ne01;
+@@ -2392,7 +2392,7 @@ static bool ggml_cl_mm_iq1_m_f32(ggml_backend_t backend, const ggml_tensor * src
+     }
+ 
+     kernel = backend_ctx->mul_mat.kernel_mul_mm_iq1_m_f32_l4_lm;
+-    nth0 = (backend_ctx->gpu_family == INTEL) ? 64 : 128;
++    nth0 = (backend_ctx->gpu_family == INTEL && !backend_ctx->mm_tile_4x8) ? 64 : 128;
+     offset0 = src0->view_offs;
+ 
+     int batch_stride_a = ne00*ne01;
+@@ -2454,7 +2454,7 @@ static bool ggml_cl_mm_iq1_s_f32(ggml_backend_t backend, const ggml_tensor * src
+     }
+ 
+     kernel = backend_ctx->mul_mat.kernel_mul_mm_iq1_s_f32_l4_lm;
+-    nth0 = (backend_ctx->gpu_family == INTEL) ? 64 : 128;
++    nth0 = (backend_ctx->gpu_family == INTEL && !backend_ctx->mm_tile_4x8) ? 64 : 128;
+     offset0 = src0->view_offs;
+ 
+     int batch_stride_a = ne00*ne01;
+@@ -2516,7 +2516,7 @@ if (ne11 < 32) {
+     }
+ 
+     kernel = backend_ctx->mul_mat.kernel_mul_mm_iq2_s_f32_l4_lm;
+-    nth0 = (backend_ctx->gpu_family == INTEL) ? 64 : 128;
++    nth0 = (backend_ctx->gpu_family == INTEL && !backend_ctx->mm_tile_4x8) ? 64 : 128;
+     offset0 = src0->view_offs;
+ 
+     int batch_stride_a = ne00*ne01;
+@@ -2580,7 +2580,7 @@ if (ne11 < 32) {
+     }
+ 
+     kernel = backend_ctx->mul_mat.kernel_mul_mm_iq2_xs_f32_l4_lm;
+-    nth0 = (backend_ctx->gpu_family == INTEL) ? 64 : 128;
++    nth0 = (backend_ctx->gpu_family == INTEL && !backend_ctx->mm_tile_4x8) ? 64 : 128;
+     offset0 = src0->view_offs;
+ 
+     int batch_stride_a = ne00*ne01;
+@@ -2642,7 +2642,7 @@ if (ne11 < 32) {
+     }
+ 
+     kernel = backend_ctx->mul_mat.kernel_mul_mm_iq2_xxs_f32_l4_lm;
+-    nth0 = (backend_ctx->gpu_family == INTEL) ? 64 : 128;
++    nth0 = (backend_ctx->gpu_family == INTEL && !backend_ctx->mm_tile_4x8) ? 64 : 128;
+     offset0 = src0->view_offs;
+ 
+     int batch_stride_a = ne00*ne01;
+@@ -3070,7 +3070,7 @@ static bool ggml_cl_mm_q2_k_f32(ggml_backend_t backend, const ggml_tensor * src0
+     int r3 = ne13/ne03;
+ 
+     cl_kernel kernel = backend_ctx->mul_mat.kernel_mul_mm_q2_k_f32_l4_lm;
+-    const int nth0 = (backend_ctx->gpu_family == INTEL) ? 64 : 128;
++    const int nth0 = (backend_ctx->gpu_family == INTEL && !backend_ctx->mm_tile_4x8) ? 64 : 128;
+ 
+     int batch_stride_a = ne00*ne01;
+     int batch_stride_b = ne10*ne11;
+@@ -3129,7 +3129,7 @@ static bool ggml_cl_mm_q3_k_f32(ggml_backend_t backend, const ggml_tensor * src0
+     int r2 = ne12/ne02;
+     int r3 = ne13/ne03;
+     cl_kernel kernel = backend_ctx->mul_mat.kernel_mul_mm_q3_k_f32_l4_lm;
+-    const int nth0 = (backend_ctx->gpu_family == GPU_FAMILY::INTEL) ? 64 : 128;
++    const int nth0 = (backend_ctx->gpu_family == GPU_FAMILY::INTEL && !backend_ctx->mm_tile_4x8) ? 64 : 128;
+     int batch_stride_a = ne00*ne01;
+     int batch_stride_b = ne10*ne11;
+     int batch_stride_d = ne0*ne1;
+@@ -3190,7 +3190,7 @@ static bool ggml_cl_mm_q4_k_f32(ggml_backend_t backend, const ggml_tensor * src0
+ 
+     cl_kernel kernel = backend_ctx->mul_mat.kernel_mul_mm_q4_k_f32_l4_lm;
+     // (BM*BN)/(TM*TN): Intel uses an 8x8 microtile (WG=64), others 4x8 (WG=128)
+-    const int nth0 = (backend_ctx->gpu_family == INTEL) ? 64 : 128;
++    const int nth0 = (backend_ctx->gpu_family == INTEL && !backend_ctx->mm_tile_4x8) ? 64 : 128;
+ 
+     int batch_stride_a = ne00*ne01;
+     int batch_stride_b = ne10*ne11;
+@@ -3252,7 +3252,7 @@ static bool ggml_cl_mm_q5_k_f32(ggml_backend_t backend, const ggml_tensor * src0
+     int r3 = ne13/ne03;
+ 
+     cl_kernel kernel = backend_ctx->mul_mat.kernel_mul_mm_q5_k_f32_l4_lm;
+-    const int nth0 = (backend_ctx->gpu_family == INTEL) ? 64 : 128; // Intel 8x8 microtile
++    const int nth0 = (backend_ctx->gpu_family == INTEL && !backend_ctx->mm_tile_4x8) ? 64 : 128; // Intel 8x8 microtile
+ 
+     int batch_stride_a = ne00*ne01;
+     int batch_stride_b = ne10*ne11;
 @@ -4798,7 +4798,7 @@ static void ggml_cl_mv_q4_0_f32(ggml_backend_t backend, const ggml_tensor * src0
  
  #ifdef GGML_OPENCL_SOA_Q
