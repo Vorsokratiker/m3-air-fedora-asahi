@@ -97,6 +97,12 @@ thread. With 4x8, as in the `q4_0` kernel, it is 258 t/s; unpacking `q4_K`
 one tile row at a time (one scale lookup per 16 weights instead of per 4)
 gives 313. `test-backend-ops -o MUL_MAT`: 2611 pass, 0 fail.
 
+With mesa-0061 to mesa-0064 and two new `q4_K` kernels, 1.5B Q4_K_M reaches
+399 t/s (pp128), 437 t/s (pp512) and 28 t/s (tg64), so generation is now
+faster than on the CPU (24.8). The matrix-vector kernel uses vector loads and
+converts the weights in place; the prompt kernel uses the matrix instruction
+(`cl_mesa_simdgroup_matrix`). Perplexity is unchanged.
+
 Perplexity (12 KB of text, `-c 256`): 36.739 and 25.327, the same with early
 submission off. macOS: 36.738 and 25.343.
 

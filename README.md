@@ -107,6 +107,10 @@ fetch them. The other changes are files in this repository.
 | Mesa mesa-0058 | Compute loops are unrolled up to 64 iterations, so tiled OpenCL matmul kernels keep their accumulator arrays in registers instead of scratch memory (llama.cpp Q4_K_M prompt 3x faster; GL tiled matmul -1%). `ASAHI_G15_COMPUTE_UNROLL=32` restores the old limit. |
 | Mesa mesa-0059 | Subgroup reductions (add, min, max) and float scans use single GPU instructions, decoded from macOS code, instead of unrolled 32-lane loops: 3.8x on a reduction benchmark; llama.cpp 1.5B Q4_K_M generation 14.8 to 17.8 t/s. `ASAHI_G15_NATIVE_REDUCE=0` restores the loops. |
 | Mesa mesa-0060 | rusticl submits work once 32 commands are pending instead of waiting for the application to flush. The GPU no longer idles while llama.cpp queues a token, and the firmware no longer drops the clock to 338 MHz after about 600 tokens: 0.5B generation over 512 tokens 31 to 48 t/s. `RUSTICL_FLUSH_EVERY` changes the number, 0 turns it off. |
+| Mesa mesa-0061 | `rotate()` and `mul_hi()` on 8/16-bit integers returned wrong values; kernels that mix integer division and bitfield extracts were rejected. OpenCL-CTS `integer_ops`: 67 of 67 pass. Test: `tests/opencl/narrow.c`. |
+| Mesa mesa-0062 | 64-bit integer divisions: by constants they become multiplies, otherwise a 32-bit division runs when both values fit in 32 bits, instead of a loop over 64 quotient bits. |
+| Mesa mesa-0063 | Global memory accesses in OpenCL use vector loads and the index operand of the load and store instructions instead of computing each 64-bit address. The llama.cpp `q4_K` matrix-vector loop drops from 2272 to 1712 instructions. `ASAHI_G15_GLOBAL_INDEX=0` turns the indexing off. Test: `tests/opencl/gidx.c`. |
+| Mesa mesa-0064 | `cl_mesa_simdgroup_matrix`: the GPU's 8x8 matrix multiply-add in OpenCL C, `float2 simdgroup_matrix_fma_mesa(float2 a, float2 b, float2 c)`. 3041 GFLOPS peak. Test: `tests/opencl/smat.c`. |
 | Mesa mesa-0045 | OpenCL conformance fixes: conversions to 8/16-bit integers and 16-bit packing compile, and half to int no longer gives 0 (a folded conversion read the half as a 32-bit float). OpenCL-CTS `test_basic`: 68 pass, 0 fail, 38 skip (images, fp64, optional). `ASAHI_G15_REJECT_DEBUG=1` names the instruction a rejected shader stopped at. |
 | Mesa mesa-0040 | Alpha-to-one (`GL_SAMPLE_ALPHA_TO_ONE`): the G15 gate no longer refuses it; the shader epilogue already supported it. 5 piglit tests fixed. |
 | Mesa mesa-0039 | RGBA32F colour targets (GPU-tiled, four tile words), and 4x MSAA with up to 16 bytes per sample (with kernel 0022), so 4x RGBA32F renders. piglit: the `gl_rgba32f-*` render tests, float fast clears and large float multisample textures now pass. |
@@ -151,7 +155,7 @@ First tested 2026-11-29, last updated 2026-12-11, on a MacBook Air M3 13",
   19.6 ms (876 GFLOPS), 16.7 ms (1030 GFLOPS) with 8x8 outputs per
   thread (both measured before 0025), or 6.3 ms (2712 GFLOPS) with the
   GPU's matrix multiply-add instruction (`GL_MESA_simdgroup_matrix`). OpenCL 3.1 through rusticl runs
-  (mesa-0043 to mesa-0060, optional build, step 5), and llama.cpp's OpenCL
+  (mesa-0043 to mesa-0064, optional build, step 5), and llama.cpp's OpenCL
   backend runs models on the GPU with a small patch
   (`tests/opencl/llama.cpp`); no Vulkan yet.
 - **Camera:** works in Kamoso with the camera patch. The kernel log says
