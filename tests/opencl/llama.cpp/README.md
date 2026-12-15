@@ -103,6 +103,19 @@ faster than on the CPU (24.8). The matrix-vector kernel uses vector loads and
 converts the weights in place; the prompt kernel uses the matrix instruction
 (`cl_mesa_simdgroup_matrix`). Perplexity is unchanged.
 
+With mesa-0065 to mesa-0067, matrix kernels for `q6_K`, `q8_0` and `q4_0`,
+and rewritten matrix-vector kernels for `q4_0`, `q4_K`, `q6_K` and `q8_0`
+(2026-12-15, on the charger, median of 8 runs; generation varies by about
+15% between runs):
+
+| | pp128 | pp512 | tg64 | tg256 |
+|---|---|---|---|---|
+| 0.5B Q4_0 | 1201 | 1444 | 62 | 62 |
+| 1.5B Q4_K_M | 470 | 507 | 34 | 39 |
+
+The matrix-vector kernels read 74 to 85 GB/s on large matrices; a plain read
+loop reaches 85. `test-backend-ops -o MUL_MAT`: 2609 pass, 0 fail.
+
 Perplexity (12 KB of text, `-c 256`): 36.739 and 25.327, the same with early
 submission off. macOS: 36.738 and 25.343.
 
@@ -111,6 +124,10 @@ for 0.5B, 909 and 76 t/s for 1.5B.
 
 `GGML_CL_TIME=2` prints the GPU time per kernel without the submit round
 trip. It repeats each launch, so the model's output is wrong in this mode.
+It overstates short launches a lot (`add_row`: 20 us, in place 2 to 6 us).
+For the cost in place, use `GGML_CL_TWICE=name,name` with `GGML_CL_TIMES=8`:
+the kernels are launched 8 more times, and the added token time divided by 8
+is their cost. `GGML_CL_SKIP=name,name` leaves them out.
 
 Open: `__local` atomics (a few kernels, e.g. MoE paths, are refused), flash
 attention (needs images), and generation speed. Launch overhead is small

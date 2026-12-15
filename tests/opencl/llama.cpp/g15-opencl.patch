@@ -39,7 +39,7 @@ index 0d661e2..bf755a8 100644
      backend_ctx->kernels_loaded = true;
  }
 diff --git a/ggml/src/ggml-opencl/cl-common.h b/ggml/src/ggml-opencl/cl-common.h
-index e9acafd..d34f47a 100644
+index e9acafd..6620d26 100644
 --- a/ggml/src/ggml-opencl/cl-common.h
 +++ b/ggml/src/ggml-opencl/cl-common.h
 @@ -10,6 +10,136 @@
@@ -189,8 +189,46 @@ index e9acafd..d34f47a 100644
      bool adreno_use_bin_kernels;
      get_adreno_bin_kernel_func_t get_adreno_bin_kernel_func = nullptr;
      ggml_cl_compiler_version adreno_cl_compiler_version;
-@@ -812,7 +945,7 @@ struct ggml_backend_opencl_context {
+@@ -810,9 +943,45 @@ struct ggml_backend_opencl_context {
+                 return;
+             }
          }
++        // GGML_CL_SKIP=name,name: do not launch kernels whose name contains one
++        // of the strings ("kernel" = all). GGML_CL_TWICE=name,name: launch them
++        // twice. The change of the token time is the cost of these kernels in
++        // place. The model output can be wrong in both modes.
++        static const char * skip = getenv("GGML_CL_SKIP");
++        static const char * twice = getenv("GGML_CL_TWICE");
++        if (skip || twice) {
++            static std::map<cl_kernel, int> modes;
++            auto it = modes.find(kernel);
++            if (it == modes.end()) {
++                char name[256] = "";
++                clGetKernelInfo(kernel, CL_KERNEL_FUNCTION_NAME, sizeof(name), name, NULL);
++                auto hit = [&](const char * names) {
++                    std::string list = std::string(names ? names : "") + ",";
++                    for (size_t b = 0, e; (e = list.find(',', b)) != std::string::npos; b = e + 1) {
++                        if (e > b && strstr(name, list.substr(b, e - b).c_str())) {
++                            return true;
++                        }
++                    }
++                    return false;
++                };
++                it = modes.emplace(kernel, hit(skip) ? 1 : hit(twice) ? 2 : 0).first;
++            }
++            if (it->second == 1) {
++                return;
++            }
++            if (it->second == 2) {
++                // GGML_CL_TIMES=n: n extra launches instead of one
++                static const int extra = getenv("GGML_CL_TIMES") ? atoi(getenv("GGML_CL_TIMES")) : 1;
++                static struct counter { long n = 0; ~counter() { fprintf(stderr, "GGML_CL_TWICE: %ld launches repeated\n", n); } } count;
++                count.n++;
++                for (int i = 0; i < extra; i++) {
++                    CL_CHECK(ggml_cl_enqueue_nd_range(queue, kernel, work_dim, NULL, global_work_size, local_work_size, 0, NULL, NULL));
++                }
++            }
++        }
  #ifdef GGML_OPENCL_PROFILING
          cl_event evt;
 -        CL_CHECK(clEnqueueNDRangeKernel(queue, kernel, work_dim, NULL, global_work_size, local_work_size, 0, NULL, &evt));
@@ -198,7 +236,7 @@ index e9acafd..d34f47a 100644
  
          profiling_info.emplace_back();
          populateProfilingInfo(profiling_info.back(), evt, kernel, work_dim, global_work_size, local_work_size, tensor);
-@@ -821,7 +954,7 @@ struct ggml_backend_opencl_context {
+@@ -821,7 +990,7 @@ struct ggml_backend_opencl_context {
          }
  #else
          GGML_UNUSED(tensor);
@@ -442,6 +480,148 @@ index da39974..ea3238b 100644
  #define TM 8
  #else
  #define TM 4
+diff --git a/ggml/src/ggml-opencl/kernels/mul_mm_q4_0_f32_l4_lm.cl b/ggml/src/ggml-opencl/kernels/mul_mm_q4_0_f32_l4_lm.cl
+index 4100e30..32bf6d0 100644
+--- a/ggml/src/ggml-opencl/kernels/mul_mm_q4_0_f32_l4_lm.cl
++++ b/ggml/src/ggml-opencl/kernels/mul_mm_q4_0_f32_l4_lm.cl
+@@ -9,6 +9,131 @@
+ #define TM 4
+ #define TN 8
+ 
++#ifdef cl_mesa_simdgroup_matrix
++// Apple G15: the subgroup matrix instruction, 8x8 d = a * b + c. Every lane
++// holds two neighbouring elements of a row. The 4 subgroups of a 64x64 tile
++// compute 32x32 outputs each, as 4x4 blocks.
++float2 simdgroup_matrix_fma_mesa(float2 a, float2 b, float2 c);
++
++kernel void kernel_mul_mm_q4_0_f32_l4_lm(
++    global uchar4 * src0_q,
++    global half   * src0_d,
++    global float4 * src1,
++    ulong offset1,
++    global float  * dst,
++    ulong offsetd,
++
++    int ne00,
++    int ne01,
++    int ne02,
++    int ne11,
++    int ne12,
++
++    int stride_a,
++    int stride_b,
++    int stride_d,
++
++    int batch_stride_a,
++    int batch_stride_b,
++    int batch_stride_d,
++
++    int r2,
++    int r3
++) {
++    src1 = (global float4*)((global char*)src1 + offset1);
++    dst  = (global float *)((global char*)dst  + offsetd);
++
++    local float buf_a[BM * BK]; // [row][k]
++    local float buf_b[BK * BN]; // [k][column]
++
++    const int batch_idx = get_group_id(2);
++    const int i13 = batch_idx / ne12;
++    const int i12 = batch_idx % ne12;
++    const int batch_idx_a = (i13 / r3) * ne02 + i12 / r2;
++
++    const int ir = get_group_id(0);
++    const int ic = get_group_id(1);
++    const int tid = get_local_id(0);
++
++    const uint lane = get_sub_group_local_id();
++    const uint sg   = get_sub_group_id();
++    const uint mrow = ((lane >> 1) & 3) | ((lane >> 4) << 2);
++    const uint mcol = ((lane & 1) << 1) | (((lane >> 3) & 1) << 2);
++    const uint r0 = (sg & 1) * 32 + mrow; // first weight row of this lane
++    const uint c0 = (sg >> 1) * 32 + mcol; // first src1 column of this lane
++
++    const int row = tid % BM, hf = tid / BM;         // weights: 16 of one row
++    const int col = (tid % (BN/2)) * 2, kq = tid / (BN/2); // src1: 8 of two columns
++
++    int pos_a = (batch_idx_a * batch_stride_a + (ir * BM + row) * stride_a) / 4;
++    const int pos_b = (batch_idx * batch_stride_b + (ic * BN + col) * stride_b) / 4 + kq * 2;
++    const bool has_a = ir*BM + row < ne01;
++    const bool has_b0 = ic*BN + col < ne11, has_b1 = ic*BN + col + 1 < ne11;
++
++    float2 acc[16];
++    for (int i = 0; i < 16; i++) {
++        acc[i] = 0.0f;
++    }
++
++    for (int block = 0; block < ne00; block += BK) {
++        local float * oa = buf_a + row * BK + hf * 16;
++        if (has_a) {
++            // a block is 32 weights: low nibbles, then high nibbles
++            const int ib = (pos_a + block / 4) / 8;
++            const float d = (float)src0_d[ib];
++            const uint4 q = vload4(0, (global uint *)src0_q + ib*4) >> (uint)(hf * 4);
++            for (int w = 0; w < 4; w++) {
++                const uint4 b = ((uint4)(q[w]) >> (uint4)(0, 8, 16, 24)) & 0x0Fu;
++                vstore4((convert_float4(b) - 8.0f) * d, w, oa);
++            }
++        } else {
++            for (int w = 0; w < 4; w++) {
++                vstore4((float4)(0.0f), w, oa);
++            }
++        }
++        {
++            global float4 * x = src1 + pos_b + block / 4;
++            const int s1 = stride_b / 4;
++            const float4 u0 = has_b0 ? x[0]      : (float4)(0.0f), u1 = has_b0 ? x[1]      : (float4)(0.0f);
++            const float4 v0 = has_b1 ? x[s1 + 0] : (float4)(0.0f), v1 = has_b1 ? x[s1 + 1] : (float4)(0.0f);
++            for (int k = 0; k < 4; k++) {
++                vstore2((float2)(u0[k], v0[k]), 0, buf_b + (kq * 8 + k    ) * BN + col);
++                vstore2((float2)(u1[k], v1[k]), 0, buf_b + (kq * 8 + k + 4) * BN + col);
++            }
++        }
++
++        barrier(CLK_LOCAL_MEM_FENCE);
++
++        for (int kb = 0; kb < BK; kb += 8) {
++            float2 a[4], b[4];
++            for (int i = 0; i < 4; i++) {
++                a[i] = vload2(0, buf_a + (r0 + i * 8) * BK + kb + mcol);
++                b[i] = vload2(0, buf_b + (kb + mrow) * BN + c0 + i * 8);
++            }
++            for (int i = 0; i < 4; i++) {
++                for (int j = 0; j < 4; j++) {
++                    acc[i*4 + j] = simdgroup_matrix_fma_mesa(a[i], b[j], acc[i*4 + j]);
++                }
++            }
++        }
++
++        barrier(CLK_LOCAL_MEM_FENCE);
++    }
++
++    const int offsets = batch_idx * batch_stride_d;
++    for (int i = 0; i < 4; i++) {
++        for (int j = 0; j < 4; j++) {
++            const int dr = ir*BM + r0 + i*8, dc = ic*BN + c0 + j*8;
++            if (dr < ne01) {
++                if (dc     < ne11) dst[offsets + (dc    ) * stride_d + dr] = acc[i*4 + j].s0;
++                if (dc + 1 < ne11) dst[offsets + (dc + 1) * stride_d + dr] = acc[i*4 + j].s1;
++            }
++        }
++    }
++}
++
++#else // !cl_mesa_simdgroup_matrix
++
+ kernel void kernel_mul_mm_q4_0_f32_l4_lm(
+     global uchar4 * src0_q,
+     global half   * src0_d,
+@@ -161,3 +286,5 @@ kernel void kernel_mul_mm_q4_0_f32_l4_lm(
+         }
+     }
+ }
++
++#endif // cl_mesa_simdgroup_matrix
 diff --git a/ggml/src/ggml-opencl/kernels/mul_mm_q4_k_f32_l4_lm.cl b/ggml/src/ggml-opencl/kernels/mul_mm_q4_k_f32_l4_lm.cl
 index a9c649a..1132f94 100644
 --- a/ggml/src/ggml-opencl/kernels/mul_mm_q4_k_f32_l4_lm.cl
@@ -685,6 +865,295 @@ index a343b5c..4208991 100644
  // Intel Xe iGPU: 8x8 microtile (WG=64)
  #define TM 8
  #define TN 8
+diff --git a/ggml/src/ggml-opencl/kernels/mul_mm_q6_k_f32_l4_lm.cl b/ggml/src/ggml-opencl/kernels/mul_mm_q6_k_f32_l4_lm.cl
+index 3602c92..965dd24 100644
+--- a/ggml/src/ggml-opencl/kernels/mul_mm_q6_k_f32_l4_lm.cl
++++ b/ggml/src/ggml-opencl/kernels/mul_mm_q6_k_f32_l4_lm.cl
+@@ -9,6 +9,139 @@
+ #define TM 4
+ #define TN 8
+ 
++#ifdef cl_mesa_simdgroup_matrix
++// Apple G15: the subgroup matrix instruction, 8x8 d = a * b + c. Every lane
++// holds two neighbouring elements of a row. The 4 subgroups of a 64x64 tile
++// compute 32x32 outputs each, as 4x4 blocks.
++float2 simdgroup_matrix_fma_mesa(float2 a, float2 b, float2 c);
++
++kernel void kernel_mul_mm_q6_k_f32_l4_lm(
++    global uchar * src0_ql,
++    global uchar * src0_qh,
++    global char  * src0_s,
++    global half  * src0_d,
++    global float4 * src1,
++    ulong offset1,
++    global float  * dst,
++    ulong offsetd,
++
++    int ne00,
++    int ne01,
++    int ne02,
++    int ne11,
++    int ne12,
++
++    int stride_a,
++    int stride_b,
++    int stride_d,
++
++    int batch_stride_a,
++    int batch_stride_b,
++    int batch_stride_d,
++
++    int r2,
++    int r3
++) {
++    src1 = (global float4*)((global char*)src1 + offset1);
++    dst  = (global float *)((global char*)dst  + offsetd);
++
++    local float buf_a[BM * BK]; // [row][k]
++    local float buf_b[BK * BN]; // [k][column]
++
++    const int batch_idx = get_group_id(2);
++    const int i13 = batch_idx / ne12;
++    const int i12 = batch_idx % ne12;
++    const int batch_idx_a = (i13 / r3) * ne02 + i12 / r2;
++
++    const int ir = get_group_id(0);
++    const int ic = get_group_id(1);
++    const int tid = get_local_id(0);
++
++    const uint lane = get_sub_group_local_id();
++    const uint sg   = get_sub_group_id();
++    const uint mrow = ((lane >> 1) & 3) | ((lane >> 4) << 2);
++    const uint mcol = ((lane & 1) << 1) | (((lane >> 3) & 1) << 2);
++    const uint r0 = (sg & 1) * 32 + mrow; // first weight row of this lane
++    const uint c0 = (sg >> 1) * 32 + mcol; // first src1 column of this lane
++
++    const int row = tid % BM, hf = tid / BM;         // weights: 16 of one row
++    const int col = (tid % (BN/2)) * 2, kq = tid / (BN/2); // src1: 8 of two columns
++
++    int pos_a = (batch_idx_a * batch_stride_a + (ir * BM + row) * stride_a) / 4;
++    const int pos_b = (batch_idx * batch_stride_b + (ic * BN + col) * stride_b) / 4 + kq * 2;
++    const bool has_a = ir*BM + row < ne01;
++    const bool has_b0 = ic*BN + col < ne11, has_b1 = ic*BN + col + 1 < ne11;
++
++    float2 acc[16];
++    for (int i = 0; i < 16; i++) {
++        acc[i] = 0.0f;
++    }
++
++    for (int block = 0; block < ne00; block += BK) {
++        local float * oa = buf_a + row * BK + hf * 16;
++        if (has_a) {
++            // every 16 weights have their own scale
++            const int idx = pos_a + block / 4 + hf * 4;
++            const int ib  = idx / 64;
++            const int k   = (idx % 64) * 4;   // 0, 16 .. 240
++            const int n   = k / 128;
++            const uint lsh = ((k % 128) / 64) * 4, hsh = ((k % 128) / 32) * 2;
++            const float d = (float)src0_d[ib] * (float)src0_s[ib*16 + k/16];
++            const uint4 ql = (vload4(0, (global uint *)(src0_ql + ib*128 + n*64 + k%64)) >> lsh) & 0x0F0F0F0Fu;
++            const uint4 qh = (vload4(0, (global uint *)(src0_qh + ib*64  + n*32 + k%32)) >> hsh) & 0x03030303u;
++            const uint4 q  = ql | (qh << 4);
++            for (int w = 0; w < 4; w++) {
++                const uint4 b = ((uint4)(q[w]) >> (uint4)(0, 8, 16, 24)) & 0xFFu;
++                vstore4((convert_float4(b) - 32.0f) * d, w, oa);
++            }
++        } else {
++            for (int w = 0; w < 4; w++) {
++                vstore4((float4)(0.0f), w, oa);
++            }
++        }
++        {
++            global float4 * x = src1 + pos_b + block / 4;
++            const int s1 = stride_b / 4;
++            const float4 u0 = has_b0 ? x[0]      : (float4)(0.0f), u1 = has_b0 ? x[1]      : (float4)(0.0f);
++            const float4 v0 = has_b1 ? x[s1 + 0] : (float4)(0.0f), v1 = has_b1 ? x[s1 + 1] : (float4)(0.0f);
++            for (int k = 0; k < 4; k++) {
++                vstore2((float2)(u0[k], v0[k]), 0, buf_b + (kq * 8 + k    ) * BN + col);
++                vstore2((float2)(u1[k], v1[k]), 0, buf_b + (kq * 8 + k + 4) * BN + col);
++            }
++        }
++
++        barrier(CLK_LOCAL_MEM_FENCE);
++
++        for (int kb = 0; kb < BK; kb += 8) {
++            float2 a[4], b[4];
++            for (int i = 0; i < 4; i++) {
++                a[i] = vload2(0, buf_a + (r0 + i * 8) * BK + kb + mcol);
++                b[i] = vload2(0, buf_b + (kb + mrow) * BN + c0 + i * 8);
++            }
++            for (int i = 0; i < 4; i++) {
++                for (int j = 0; j < 4; j++) {
++                    acc[i*4 + j] = simdgroup_matrix_fma_mesa(a[i], b[j], acc[i*4 + j]);
++                }
++            }
++        }
++
++        barrier(CLK_LOCAL_MEM_FENCE);
++    }
++
++    const int offsets = batch_idx * batch_stride_d;
++    for (int i = 0; i < 4; i++) {
++        for (int j = 0; j < 4; j++) {
++            const int dr = ir*BM + r0 + i*8, dc = ic*BN + c0 + j*8;
++            if (dr < ne01) {
++                if (dc     < ne11) dst[offsets + (dc    ) * stride_d + dr] = acc[i*4 + j].s0;
++                if (dc + 1 < ne11) dst[offsets + (dc + 1) * stride_d + dr] = acc[i*4 + j].s1;
++            }
++        }
++    }
++}
++
++#else // !cl_mesa_simdgroup_matrix
++
+ kernel void kernel_mul_mm_q6_k_f32_l4_lm(
+     global uchar * src0_ql,
+     global uchar * src0_qh,
+@@ -156,3 +289,5 @@ kernel void kernel_mul_mm_q6_k_f32_l4_lm(
+         }
+     }
+ }
++
++#endif // cl_mesa_simdgroup_matrix
+diff --git a/ggml/src/ggml-opencl/kernels/mul_mm_q8_0_f32_l4_lm.cl b/ggml/src/ggml-opencl/kernels/mul_mm_q8_0_f32_l4_lm.cl
+index 147b66f..6825e27 100644
+--- a/ggml/src/ggml-opencl/kernels/mul_mm_q8_0_f32_l4_lm.cl
++++ b/ggml/src/ggml-opencl/kernels/mul_mm_q8_0_f32_l4_lm.cl
+@@ -9,6 +9,128 @@
+ #define TM 4
+ #define TN 8
+ 
++#ifdef cl_mesa_simdgroup_matrix
++// Apple G15: the subgroup matrix instruction, 8x8 d = a * b + c. Every lane
++// holds two neighbouring elements of a row. The 4 subgroups of a 64x64 tile
++// compute 32x32 outputs each, as 4x4 blocks.
++float2 simdgroup_matrix_fma_mesa(float2 a, float2 b, float2 c);
++
++kernel void kernel_mul_mm_q8_0_f32_l4_lm(
++    global char4  * src0_q,
++    global half   * src0_d,
++    global float4 * src1,
++    ulong offset1,
++    global float  * dst,
++    ulong offsetd,
++
++    int ne00,
++    int ne01,
++    int ne02,
++    int ne11,
++    int ne12,
++
++    int stride_a,
++    int stride_b,
++    int stride_d,
++
++    int batch_stride_a,
++    int batch_stride_b,
++    int batch_stride_d,
++
++    int r2,
++    int r3
++) {
++    src1 = (global float4*)((global char*)src1 + offset1);
++    dst  = (global float *)((global char*)dst  + offsetd);
++
++    local float buf_a[BM * BK]; // [row][k]
++    local float buf_b[BK * BN]; // [k][column]
++
++    const int batch_idx = get_group_id(2);
++    const int i13 = batch_idx / ne12;
++    const int i12 = batch_idx % ne12;
++    const int batch_idx_a = (i13 / r3) * ne02 + i12 / r2;
++
++    const int ir = get_group_id(0);
++    const int ic = get_group_id(1);
++    const int tid = get_local_id(0);
++
++    const uint lane = get_sub_group_local_id();
++    const uint sg   = get_sub_group_id();
++    const uint mrow = ((lane >> 1) & 3) | ((lane >> 4) << 2);
++    const uint mcol = ((lane & 1) << 1) | (((lane >> 3) & 1) << 2);
++    const uint r0 = (sg & 1) * 32 + mrow; // first weight row of this lane
++    const uint c0 = (sg >> 1) * 32 + mcol; // first src1 column of this lane
++
++    const int row = tid % BM, hf = tid / BM;         // weights: 16 of one row
++    const int col = (tid % (BN/2)) * 2, kq = tid / (BN/2); // src1: 8 of two columns
++
++    int pos_a = (batch_idx_a * batch_stride_a + (ir * BM + row) * stride_a) / 4;
++    const int pos_b = (batch_idx * batch_stride_b + (ic * BN + col) * stride_b) / 4 + kq * 2;
++    const bool has_a = ir*BM + row < ne01;
++    const bool has_b0 = ic*BN + col < ne11, has_b1 = ic*BN + col + 1 < ne11;
++
++    float2 acc[16];
++    for (int i = 0; i < 16; i++) {
++        acc[i] = 0.0f;
++    }
++
++    for (int block = 0; block < ne00; block += BK) {
++        local float * oa = buf_a + row * BK + hf * 16;
++        if (has_a) {
++            const int ib = (pos_a + block / 4) / 8;
++            const float d = (float)src0_d[ib];
++            for (int w = 0; w < 4; w++) {
++                vstore4(convert_float4(src0_q[ib*8 + hf*4 + w]) * d, w, oa);
++            }
++        } else {
++            for (int w = 0; w < 4; w++) {
++                vstore4((float4)(0.0f), w, oa);
++            }
++        }
++        {
++            global float4 * x = src1 + pos_b + block / 4;
++            const int s1 = stride_b / 4;
++            const float4 u0 = has_b0 ? x[0]      : (float4)(0.0f), u1 = has_b0 ? x[1]      : (float4)(0.0f);
++            const float4 v0 = has_b1 ? x[s1 + 0] : (float4)(0.0f), v1 = has_b1 ? x[s1 + 1] : (float4)(0.0f);
++            for (int k = 0; k < 4; k++) {
++                vstore2((float2)(u0[k], v0[k]), 0, buf_b + (kq * 8 + k    ) * BN + col);
++                vstore2((float2)(u1[k], v1[k]), 0, buf_b + (kq * 8 + k + 4) * BN + col);
++            }
++        }
++
++        barrier(CLK_LOCAL_MEM_FENCE);
++
++        for (int kb = 0; kb < BK; kb += 8) {
++            float2 a[4], b[4];
++            for (int i = 0; i < 4; i++) {
++                a[i] = vload2(0, buf_a + (r0 + i * 8) * BK + kb + mcol);
++                b[i] = vload2(0, buf_b + (kb + mrow) * BN + c0 + i * 8);
++            }
++            for (int i = 0; i < 4; i++) {
++                for (int j = 0; j < 4; j++) {
++                    acc[i*4 + j] = simdgroup_matrix_fma_mesa(a[i], b[j], acc[i*4 + j]);
++                }
++            }
++        }
++
++        barrier(CLK_LOCAL_MEM_FENCE);
++    }
++
++    const int offsets = batch_idx * batch_stride_d;
++    for (int i = 0; i < 4; i++) {
++        for (int j = 0; j < 4; j++) {
++            const int dr = ir*BM + r0 + i*8, dc = ic*BN + c0 + j*8;
++            if (dr < ne01) {
++                if (dc     < ne11) dst[offsets + (dc    ) * stride_d + dr] = acc[i*4 + j].s0;
++                if (dc + 1 < ne11) dst[offsets + (dc + 1) * stride_d + dr] = acc[i*4 + j].s1;
++            }
++        }
++    }
++}
++
++#else // !cl_mesa_simdgroup_matrix
++
+ kernel void kernel_mul_mm_q8_0_f32_l4_lm(
+     global char4  * src0_q,
+     global half   * src0_d,
+@@ -152,3 +274,5 @@ kernel void kernel_mul_mm_q8_0_f32_l4_lm(
+         }
+     }
+ }
++
++#endif // cl_mesa_simdgroup_matrix
 diff --git a/ggml/src/ggml-opencl/kernels/mul_mv_id_mxfp4_f32.cl b/ggml/src/ggml-opencl/kernels/mul_mv_id_mxfp4_f32.cl
 index 4c0755e..d64c1e5 100644
 --- a/ggml/src/ggml-opencl/kernels/mul_mv_id_mxfp4_f32.cl
@@ -929,10 +1398,68 @@ index 870e36d..a9ae18b 100644
      global char * src0_q,
      global half * src0_d,
 diff --git a/ggml/src/ggml-opencl/kernels/mul_mv_q4_0_f32_8x_flat.cl b/ggml/src/ggml-opencl/kernels/mul_mv_q4_0_f32_8x_flat.cl
-index aed1ce7..d427003 100644
+index aed1ce7..1e5f48a 100644
 --- a/ggml/src/ggml-opencl/kernels/mul_mv_q4_0_f32_8x_flat.cl
 +++ b/ggml/src/ggml-opencl/kernels/mul_mv_q4_0_f32_8x_flat.cl
-@@ -94,7 +94,11 @@ inline float block_q_4_0_dot_y_flat(
+@@ -18,6 +18,57 @@
+ #define REQD_SUBGROUP_SIZE_128 __attribute__((qcom_reqd_sub_group_size("full")))
+ #endif
+ 
++#ifdef GGML_OPENCL_SG32
++#define QK4_0 32
++// 32-wide subgroups (Apple G15). Each lane takes one block with a 16-byte load.
++// The nibbles are converted in place: their position in the word is folded into
++// the activations once per block.
++#define SG32_ROWS 8 // rows per subgroup, matches ndst in ggml_cl_mul_mat
++
++kernel void kernel_mul_mat_q4_0_f32_8x_flat(
++    global uchar * src0_q, global half * src0_d, global char * src1, ulong offset1, global char * dst, ulong offsetd,
++    int ne00, int ne01, int ne02, int ne10, int ne12, int ne0, int ne1, int r2, int r3)
++{
++    src1 += offset1; dst += offsetd;
++    const int lane = get_sub_group_local_id();
++    const int nb = ne00 / 32;
++    const int r1 = get_group_id(1), im = get_group_id(2);
++    const int i12 = im % ne12, i13 = im / ne12;
++    const int first_row = get_group_id(0) * SG32_ROWS;
++    const uint b0 = first_row*nb + (i12/r2)*(nb*ne01) + (i13/r3)*(nb*ne01*ne02);
++    global float * y = (global float *)src1 + r1*ne10 + im*ne00*ne1;
++    global uint4 * Q = (global uint4 *)src0_q;
++
++    float sumf[SG32_ROWS];
++    for (int r = 0; r < SG32_ROWS; r++) sumf[r] = 0.0f;
++
++    for (int ib = lane; ib < nb; ib += 32) {
++        global float * yb = y + ib*32;
++        float4 l0 = vload4(0, yb), l1 = vload4(1, yb), l2 = vload4(2, yb), l3 = vload4(3, yb);
++        float4 h0 = vload4(4, yb), h1 = vload4(5, yb), h2 = vload4(6, yb), h3 = vload4(7, yb);
++        const float bias = 8.0f * dot(l0 + l1 + l2 + l3 + h0 + h1 + h2 + h3, (float4)(1.0f));
++        const float4 kl = (float4)(1.0f, 1.0f/256, 1.0f/65536, 1.0f/16777216), kh = kl * (1.0f/16);
++        l0 *= kl; l1 *= kl; l2 *= kl; l3 *= kl; h0 *= kh; h1 *= kh; h2 *= kh; h3 *= kh;
++        const uint4 ml = (uint4)(0x0F, 0x0F00, 0x0F0000, 0x0F000000), mh = ml << 4;
++
++#pragma unroll
++        for (int r = 0; r < SG32_ROWS; r++) {
++            const uint bi = b0 + min(r, ne01 - 1 - first_row)*nb + ib;
++            const uint4 q = Q[bi];
++            const float d = src0_d[bi];
++            sumf[r] += d * (dot(l0, convert_float4(q.s0 & ml)) + dot(l1, convert_float4(q.s1 & ml)) + dot(l2, convert_float4(q.s2 & ml)) + dot(l3, convert_float4(q.s3 & ml)) +
++                            dot(h0, convert_float4(q.s0 & mh)) + dot(h1, convert_float4(q.s1 & mh)) + dot(h2, convert_float4(q.s2 & mh)) + dot(h3, convert_float4(q.s3 & mh)) - bias);
++        }
++    }
++    global float * o = (global float *)dst + im*ne0*ne1 + r1*ne0 + first_row;
++    for (int r = 0; r < SG32_ROWS; r++) {
++        const float t = sub_group_reduce_add(sumf[r]);
++        if (lane == 0 && first_row + r < ne01) o[r] = t;
++    }
++}
++#undef SG32_ROWS
++
++#else // !GGML_OPENCL_SG32
+ #define QK4_0                   32
+ #define QR4_0                   2
+ #define QK4_1                   32
+@@ -94,7 +145,11 @@ inline float block_q_4_0_dot_y_flat(
  #ifdef INTEL_GPU
  #define N_DST 8 // each SIMD group works on 8 rows
  #define N_SIMDGROUP 1 // number of SIMD groups in a thread group
@@ -944,11 +1471,16 @@ index aed1ce7..d427003 100644
  #elif defined (ADRENO_GPU)
  #define N_DST 8
  #define N_SIMDGROUP 1
+@@ -270,3 +325,4 @@ kernel void kernel_mul_mat_q4_0_f32_8x_flat(
+ 
+     mul_vec_q_n_f32_8x_flat(src0_q, src0_d, src1, dst, ne00, ne01, ne02, ne10, ne12, ne0, ne1, r2, r3);
+ }
++#endif // GGML_OPENCL_SG32
 diff --git a/ggml/src/ggml-opencl/kernels/mul_mv_q4_k_f32_flat.cl b/ggml/src/ggml-opencl/kernels/mul_mv_q4_k_f32_flat.cl
-index 1c191f2..27aa056 100644
+index 1c191f2..29f1747 100644
 --- a/ggml/src/ggml-opencl/kernels/mul_mv_q4_k_f32_flat.cl
 +++ b/ggml/src/ggml-opencl/kernels/mul_mv_q4_k_f32_flat.cl
-@@ -35,6 +35,74 @@ typedef struct {
+@@ -35,6 +35,83 @@ typedef struct {
      uchar qs[QK_K/2];           // 4-bit quants
  } block_q4_K;
  
@@ -956,8 +1488,11 @@ index 1c191f2..27aa056 100644
 +// 32-wide subgroups (Apple G15). Each lane takes 2x16 weights of a pair of
 +// sub-blocks with 32-bit vector loads, and the nibbles are converted in place:
 +// their position in the word is folded into the activations once per block.
-+#define N_DST 4 // rows per subgroup, matches ndst in ggml_cl_mul_mat
-+#define SG32_STRIDE 4
++// Each half of the subgroup works on its own rows, two blocks at a time. Rows
++// of 6 blocks (1536 weights) then leave no lane idle.
++#define SG32_ROWS 4   // rows per half
++#define N_DST 8       // rows per subgroup, matches ndst in ggml_cl_mul_mat
++#define SG32_STRIDE 2
 +
 +kernel void kernel_mul_mv_q4_K_f32_flat(
 +    global uchar * src0_q, global uchar * src0_s, global half * src0_d, global half * src0_dm,
@@ -967,12 +1502,14 @@ index 1c191f2..27aa056 100644
 +{
 +    src1 += offset1; dst += offsetd;
 +    const int lane = get_sub_group_local_id();
-+    const int ix = lane / 8, it = lane % 8;
++    const int hl = lane / 16;     // half
++    const int ix = (lane / 8) % 2, it = lane % 8;
 +    const int n  = it / 2;      // pair of sub-blocks 2n, 2n+1 (low and high nibbles)
 +    const int hf = it % 2;      // first or second 16 weights of both
 +    const int nb = ne00 / QK_K;
 +    const int r1 = get_group_id(1), im = get_group_id(2);
-+    const int first_row = get_group_id(0) * N_DST;
++    const int group_row = get_group_id(0) * N_DST;
++    const int first_row = group_row + hl * SG32_ROWS;
 +    const int i12 = im % ne12, i13 = im / ne12;
 +    const uint blk = nb01 / 144;
 +    const uint b0 = (first_row*nb01 + (i12/r2)*nb02 + (i13/r3)*nb03) / 144;
@@ -981,8 +1518,8 @@ index 1c191f2..27aa056 100644
 +    global uint * SC = (global uint *)src0_s;
 +
 +    const uint sh0 = ((2*n) % 4) * 8;       // byte of sub-block 2n in its scale word; 2n+1 is the next byte
-+    float sumf[N_DST];
-+    for (int r = 0; r < N_DST; r++) sumf[r] = 0.0f;
++    float sumf[SG32_ROWS];
++    for (int r = 0; r < SG32_ROWS; r++) sumf[r] = 0.0f;
 +
 +    for (int ib = ix; ib < nb; ib += SG32_STRIDE) {
 +        global float * yb = y + ib*QK_K;
@@ -995,7 +1532,7 @@ index 1c191f2..27aa056 100644
 +        l0 *= kl; l1 *= kl; l2 *= kl; l3 *= kl; h0 *= kh; h1 *= kh; h2 *= kh; h3 *= kh;
 +
 +#pragma unroll
-+        for (int r = 0; r < N_DST; r++) {
++        for (int r = 0; r < SG32_ROWS; r++) {
 +            if (first_row + r < ne01) {
 +            const uint bi = b0 + r*blk + ib;
 +            const uint4 q = vload4(0, Q + bi*32);
@@ -1011,10 +1548,14 @@ index 1c191f2..27aa056 100644
 +            }
 +        }
 +    }
-+    global float * o = (global float *)dst + im*ne0*ne1 + r1*ne0 + first_row;
-+    for (int r = 0; r < N_DST; r++) {
-+        const float t = sub_group_reduce_add(sumf[r]);
-+        if (lane == 0 && first_row + r < ne01) o[r] = t;
++    global float * o = (global float *)dst + im*ne0*ne1 + r1*ne0 + group_row;
++    for (int r = 0; r < SG32_ROWS; r++) {
++        const float t0 = sub_group_reduce_add(hl == 0 ? sumf[r] : 0.0f);
++        const float t1 = sub_group_reduce_add(hl == 1 ? sumf[r] : 0.0f);
++        if (lane == 0) {
++            if (group_row + r < ne01) o[r] = t0;
++            if (group_row + SG32_ROWS + r < ne01) o[SG32_ROWS + r] = t1;
++        }
 +    }
 +}
 +
@@ -1023,7 +1564,7 @@ index 1c191f2..27aa056 100644
  #undef N_DST
  #undef N_SIMDGROUP
  #undef N_SIMDWIDTH
-@@ -42,7 +110,11 @@ typedef struct {
+@@ -42,7 +119,11 @@ typedef struct {
  #ifdef INTEL_GPU
  #define N_DST 16 // number of rows each SIMD group works on (Intel: 8->16, 2x further activation reuse; 32 spills registers)
  #define N_SIMDGROUP 1 // number of SIMD groups in a thread group
@@ -1035,7 +1576,7 @@ index 1c191f2..27aa056 100644
  #elif defined (ADRENO_GPU)
  #define N_DST 16
  #define N_SIMDGROUP 2
-@@ -203,3 +275,5 @@ kernel void kernel_mul_mv_q4_K_f32_flat(
+@@ -203,3 +284,5 @@ kernel void kernel_mul_mv_q4_K_f32_flat(
          }
      }
  }
@@ -1064,10 +1605,124 @@ index 819e519..e4b8632 100644
          global void * src0,
          ulong offset0,
 diff --git a/ggml/src/ggml-opencl/kernels/mul_mv_q6_k_f32_flat.cl b/ggml/src/ggml-opencl/kernels/mul_mv_q6_k_f32_flat.cl
-index 2cca533..0d52f69 100644
+index 2cca533..c22d27a 100644
 --- a/ggml/src/ggml-opencl/kernels/mul_mv_q6_k_f32_flat.cl
 +++ b/ggml/src/ggml-opencl/kernels/mul_mv_q6_k_f32_flat.cl
-@@ -122,7 +122,11 @@ inline float block_q_6_K_dot_y_flat(
+@@ -28,6 +28,113 @@
+ 
+ #define QK_K       256
+ 
++#ifdef GGML_OPENCL_SG32
++// 32-wide subgroups (Apple G15). Eight lanes share a block, each takes 4x8
++// weights with 32-bit loads. The bytes are converted in place: their position
++// in the word is folded into the activations once per block.
++// Each half of the subgroup works on its own rows, two blocks at a time. Rows
++// of 6 blocks (1536 weights) then leave no lane idle.
++#define SG32_ROWS 4   // rows per half
++#define N_DST 8       // rows per subgroup, matches ndst in ggml_cl_mul_mat
++#define SG32_STRIDE 2
++
++kernel void kernel_mul_mv_q6_K_f32_flat(
++        global uchar * src0_ql,
++        global uchar * src0_qh,
++        global char  * src0_s,
++        global half  * src0_d,
++        global float * src1,
++        ulong offset1,
++        global float * dst,
++        ulong offsetd,
++        int ne00,
++        int ne01,
++        int ne02,
++        int ne10,
++        int ne12,
++        int ne0,
++        int ne1,
++        int r2,
++        int r3
++) {
++    src1 = (global float*)((global char*)src1 + offset1);
++    dst = (global float*)((global char*)dst + offsetd);
++
++    const int nb = ne00/QK_K;
++    const int r1 = get_group_id(1), im = get_group_id(2);
++    const int i12 = im%ne12, i13 = im/ne12;
++    const int lane = get_sub_group_local_id();
++    const int hl = lane / 16;       // half
++    const int group_row = get_group_id(0) * N_DST;
++    const int first_row = group_row + hl * SG32_ROWS;
++    const int ix = (lane / 8) % 2;  // block
++    const int ip = (lane % 8) / 4;  // half of the block
++    const int il = lane % 4;        // 8 neighbouring positions in each 32 of the half
++    const uint sh = (il / 2) * 8;   // byte of the first scale in its word
++
++    const uint b0 = first_row*nb + (i12/r2)*(nb*ne01) + (i13/r3)*(nb*ne01*ne02);
++    global uint * QL = (global uint *)src0_ql + ip*16 + il*2;
++    global uint * QH = (global uint *)src0_qh + ip*8  + il*2;
++    global uint * SC = (global uint *)src0_s  + ip*2;
++    global float * y = src1 + r1*ne10 + im*ne00*ne1 + ip*128 + il*8;
++
++    float sumf[SG32_ROWS];
++    for (int r = 0; r < SG32_ROWS; r++) sumf[r] = 0.0f;
++
++    for (int ib = ix; ib < nb; ib += SG32_STRIDE) {
++        global float * yb = y + ib*QK_K;
++        float4 a0 = vload4(0, yb),  a1 = vload4(1, yb);
++        float4 b0_ = vload4(8, yb), b1 = vload4(9, yb);
++        float4 c0 = vload4(16, yb), c1 = vload4(17, yb);
++        float4 d0 = vload4(24, yb), d1 = vload4(25, yb);
++        const float4 one = (float4)(1.0f);
++        const float4 bias = 32.0f * (float4)(dot(a0 + a1, one), dot(b0_ + b1, one), dot(c0 + c1, one), dot(d0 + d1, one));
++        const float4 k = (float4)(1.0f, 1.0f/256, 1.0f/65536, 1.0f/16777216);
++        a0 *= k; a1 *= k; b0_ *= k; b1 *= k; c0 *= k; c1 *= k; d0 *= k; d1 *= k;
++
++#pragma unroll
++        for (int r = 0; r < SG32_ROWS; r++) {
++            if (first_row + r < ne01) {
++                const uint bi = b0 + r*nb + ib;
++                const uint2 q1 = vload2(0, QL + bi*32);
++                const uint2 q2 = vload2(0, QL + bi*32 + 8);
++                const uint2 qh = vload2(0, QH + bi*16);
++                const uint2 sc = vload2(0, SC + bi*4);
++                const float d = src0_d[bi];
++
++                const uint2 w0 = (q1 & 0x0F0F0F0F)        | ((qh & 0x03030303) << 4);
++                const uint2 w1 = (q2 & 0x0F0F0F0F)        | ((qh & 0x0C0C0C0C) << 2);
++                const uint2 w2 = ((q1 >> 4) & 0x0F0F0F0F) | (qh & 0x30303030);
++                const uint2 w3 = ((q2 >> 4) & 0x0F0F0F0F) | ((qh & 0xC0C0C0C0) >> 2);
++                const uint4 m = (uint4)(0xFF, 0xFF00, 0xFF0000, 0xFF000000);
++
++                const float4 v = (float4)(
++                    dot(a0,  convert_float4(w0.s0 & m)) + dot(a1, convert_float4(w0.s1 & m)),
++                    dot(b0_, convert_float4(w1.s0 & m)) + dot(b1, convert_float4(w1.s1 & m)),
++                    dot(c0,  convert_float4(w2.s0 & m)) + dot(c1, convert_float4(w2.s1 & m)),
++                    dot(d0,  convert_float4(w3.s0 & m)) + dot(d1, convert_float4(w3.s1 & m))) - bias;
++
++                // signed scales of the four groups
++                const int2 s02 = as_int2(sc << (24 - sh)) >> 24;
++                const int2 s13 = as_int2(sc << (8 - sh)) >> 24;
++                sumf[r] += d * dot(v, (float4)(s02.s0, s13.s0, s02.s1, s13.s1));
++            }
++        }
++    }
++
++    global float * o = dst + r1*ne0 + im*ne0*ne1 + group_row;
++    for (int r = 0; r < SG32_ROWS; r++) {
++        const float t0 = sub_group_reduce_add(hl == 0 ? sumf[r] : 0.0f);
++        const float t1 = sub_group_reduce_add(hl == 1 ? sumf[r] : 0.0f);
++        if (lane == 0) {
++            if (group_row + r < ne01) o[r] = t0;
++            if (group_row + SG32_ROWS + r < ne01) o[SG32_ROWS + r] = t1;
++        }
++    }
++}
++
++#else // !GGML_OPENCL_SG32
++
+ // ADRENO_OLD_COMPILER is defined by the host (-D) only for the Adreno E031
+ // compilers older than E031.45, which miscompile several constructs this kernel
+ // used (confirmed on E031.38 and E031.41; E031.45 is clean). Every other
+@@ -122,7 +229,11 @@ inline float block_q_6_K_dot_y_flat(
  #ifdef INTEL_GPU
  #define N_DST 4
  #define N_SIMDGROUP 2
@@ -1079,7 +1734,7 @@ index 2cca533..0d52f69 100644
  #elif defined (ADRENO_GPU)
  #define N_DST 16
  #define N_SIMDGROUP 2
-@@ -136,6 +140,17 @@ REQD_SUBGROUP_SIZE_16
+@@ -136,6 +247,17 @@ REQD_SUBGROUP_SIZE_16
  #elif defined (ADRENO_GPU)
  REQD_SUBGROUP_SIZE_64
  #endif
@@ -1097,6 +1752,11 @@ index 2cca533..0d52f69 100644
  kernel void kernel_mul_mv_q6_K_f32_flat(
          global uchar * src0_ql,
          global uchar * src0_qh,
+@@ -270,3 +392,4 @@ kernel void kernel_mul_mv_q6_K_f32_flat(
+         }
+     }
+ }
++#endif // GGML_OPENCL_SG32
 diff --git a/ggml/src/ggml-opencl/kernels/mul_mv_q8_0_f32.cl b/ggml/src/ggml-opencl/kernels/mul_mv_q8_0_f32.cl
 index 7e88c74..aad8506 100644
 --- a/ggml/src/ggml-opencl/kernels/mul_mv_q8_0_f32.cl
@@ -1132,10 +1792,68 @@ index 7e88c74..aad8506 100644
      global char * src0,
      ulong         offset0,
 diff --git a/ggml/src/ggml-opencl/kernels/mul_mv_q8_0_f32_flat.cl b/ggml/src/ggml-opencl/kernels/mul_mv_q8_0_f32_flat.cl
-index 71d159f..6700ce2 100644
+index 71d159f..938c3c8 100644
 --- a/ggml/src/ggml-opencl/kernels/mul_mv_q8_0_f32_flat.cl
 +++ b/ggml/src/ggml-opencl/kernels/mul_mv_q8_0_f32_flat.cl
-@@ -29,7 +29,11 @@ typedef struct {
+@@ -18,6 +18,57 @@
+ #define REQD_SUBGROUP_SIZE_128 __attribute__((qcom_reqd_sub_group_size("full")))
+ #endif
+ 
++#ifdef GGML_OPENCL_SG32
++// 32-wide subgroups (Apple G15). Each lane takes 16 weights (half a block) with
++// one 16-byte load. They are made unsigned and converted in place: their
++// position in the word is folded into the activations once per block.
++#define SG32_ROWS 8 // rows per subgroup, matches ndst in ggml_cl_mul_mat
++
++kernel void kernel_mul_mv_q8_0_f32_flat(
++    global char * src0_q, global half * src0_d, global char * src1, ulong offset1, global char * dst, ulong offsetd,
++    int ne00, int ne01, ulong nb01, ulong nb02, ulong nb03, int ne12, ulong nb11, ulong nb12, ulong nb13,
++    int ne0, int ne1, int r2, int r3)
++{
++    src1 += offset1; dst += offsetd;
++    const int lane = get_sub_group_local_id();
++    const int nb = ne00 / 32;
++    const int r1 = get_group_id(1), im = get_group_id(2);
++    const int i12 = im % ne12, i13 = im / ne12;
++    const int first_row = get_group_id(0) * SG32_ROWS;
++    const int hf = lane % 2;
++    const uint blk = nb01 / 34;
++    const uint b0 = (first_row*nb01 + (i12/r2)*nb02 + (i13/r3)*nb03) / 34;
++    global float * y = (global float *)(src1 + r1*nb11 + i12*nb12 + i13*nb13) + hf*16;
++    global uint4 * Q = (global uint4 *)src0_q + hf;
++
++    float sumf[SG32_ROWS];
++    for (int r = 0; r < SG32_ROWS; r++) sumf[r] = 0.0f;
++
++    for (int ib = lane / 2; ib < nb; ib += 16) {
++        global float * yb = y + ib*32;
++        float4 y0 = vload4(0, yb), y1 = vload4(1, yb), y2 = vload4(2, yb), y3 = vload4(3, yb);
++        const float bias = 128.0f * dot(y0 + y1 + y2 + y3, (float4)(1.0f));
++        const float4 k = (float4)(1.0f, 1.0f/256, 1.0f/65536, 1.0f/16777216);
++        y0 *= k; y1 *= k; y2 *= k; y3 *= k;
++        const uint4 m = (uint4)(0xFF, 0xFF00, 0xFF0000, 0xFF000000);
++
++#pragma unroll
++        for (int r = 0; r < SG32_ROWS; r++) {
++            const uint bi = b0 + min(r, ne01 - 1 - first_row)*blk + ib;
++            const uint4 q = Q[bi*2] ^ 0x80808080;
++            const float d = src0_d[bi];
++            sumf[r] += d * (dot(y0, convert_float4(q.s0 & m)) + dot(y1, convert_float4(q.s1 & m)) + dot(y2, convert_float4(q.s2 & m)) + dot(y3, convert_float4(q.s3 & m)) - bias);
++        }
++    }
++    global float * o = (global float *)dst + im*ne0*ne1 + r1*ne0 + first_row;
++    for (int r = 0; r < SG32_ROWS; r++) {
++        const float t = sub_group_reduce_add(sumf[r]);
++        if (lane == 0 && first_row + r < ne01) o[r] = t;
++    }
++}
++#undef SG32_ROWS
++
++#else // !GGML_OPENCL_SG32
+ #define QK8_0 32
+ typedef struct {
+     half d;       // delta
+@@ -29,7 +80,11 @@ typedef struct {
  #ifdef INTEL_GPU
  #define N_R0_Q8_0 4 // number of rows each subgroup works on
  #define N_SG_Q8_0 2 // number of subgroups in a work group
@@ -1147,7 +1865,7 @@ index 71d159f..6700ce2 100644
  #elif defined (ADRENO_GPU)
  #define N_R0_Q8_0 4
  #define N_SG_Q8_0 2
-@@ -41,6 +45,24 @@ REQD_SUBGROUP_SIZE_16
+@@ -41,6 +96,24 @@ REQD_SUBGROUP_SIZE_16
  #elif defined (ADRENO_GPU)
  REQD_SUBGROUP_SIZE_64
  #endif
@@ -1172,7 +1890,7 @@ index 71d159f..6700ce2 100644
  kernel void kernel_mul_mv_q8_0_f32_flat(
      global char * src0_q,
      global half * src0_d,
-@@ -122,7 +144,7 @@ kernel void kernel_mul_mv_q8_0_f32_flat(
+@@ -122,7 +195,7 @@ kernel void kernel_mul_mv_q8_0_f32_flat(
          yl = vload8(0, yb);
  
          qs = ax0 + ib*sizeof(char)*QK8_0 + il*NB_Q8_0;
@@ -1181,7 +1899,7 @@ index 71d159f..6700ce2 100644
          sumq = 0;
          sumq += qv.s0*yl.s0;
          sumq += qv.s1*yl.s1;
-@@ -135,7 +157,7 @@ kernel void kernel_mul_mv_q8_0_f32_flat(
+@@ -135,7 +208,7 @@ kernel void kernel_mul_mv_q8_0_f32_flat(
          sumf.s0 += sumq*ad0[ib];
  
          qs = ax1 + ib*sizeof(char)*QK8_0 + il*NB_Q8_0;
@@ -1190,7 +1908,7 @@ index 71d159f..6700ce2 100644
          sumq = 0;
          sumq += qv.s0*yl.s0;
          sumq += qv.s1*yl.s1;
-@@ -148,7 +170,7 @@ kernel void kernel_mul_mv_q8_0_f32_flat(
+@@ -148,7 +221,7 @@ kernel void kernel_mul_mv_q8_0_f32_flat(
          sumf.s1 += sumq*ad1[ib];
  
          qs = ax2 + ib*sizeof(char)*QK8_0 + il*NB_Q8_0;
@@ -1199,7 +1917,7 @@ index 71d159f..6700ce2 100644
          sumq = 0;
          sumq += qv.s0*yl.s0;
          sumq += qv.s1*yl.s1;
-@@ -161,7 +183,7 @@ kernel void kernel_mul_mv_q8_0_f32_flat(
+@@ -161,7 +234,7 @@ kernel void kernel_mul_mv_q8_0_f32_flat(
          sumf.s2 += sumq*ad2[ib];
  
          qs = ax3 + ib*sizeof(char)*QK8_0 + il*NB_Q8_0;
@@ -1208,6 +1926,11 @@ index 71d159f..6700ce2 100644
          sumq = 0;
          sumq += qv.s0*yl.s0;
          sumq += qv.s1*yl.s1;
+@@ -200,3 +273,4 @@ kernel void kernel_mul_mv_q8_0_f32_flat(
+         }
+     }
+ }
++#endif // GGML_OPENCL_SG32
 diff --git a/ggml/src/ggml-opencl/ops/flash_attn.cpp b/ggml/src/ggml-opencl/ops/flash_attn.cpp
 index 1244cd8..f8ebfee 100644
 --- a/ggml/src/ggml-opencl/ops/flash_attn.cpp
@@ -1231,7 +1954,7 @@ index 1244cd8..f8ebfee 100644
  
      out_buf    = temp.data;
 diff --git a/ggml/src/ggml-opencl/ops/mul_mat.cpp b/ggml/src/ggml-opencl/ops/mul_mat.cpp
-index dbbd9ba..12439c4 100644
+index dbbd9ba..b402c01 100644
 --- a/ggml/src/ggml-opencl/ops/mul_mat.cpp
 +++ b/ggml/src/ggml-opencl/ops/mul_mat.cpp
 @@ -1573,7 +1573,7 @@ static cl_mem ggml_cl_mul_mat_dequant_quant_to_f16(
@@ -1396,15 +2119,19 @@ index dbbd9ba..12439c4 100644
          nth1 = 1;
  
          kernel = backend_ctx->mul_mat.kernel_mul_mat_q4_0_f32_8x_flat;
-@@ -5223,7 +5223,7 @@ static void ggml_cl_mv_q8_0_f32(ggml_backend_t backend, const ggml_tensor * src0
+@@ -5223,9 +5223,9 @@ static void ggml_cl_mv_q8_0_f32(ggml_backend_t backend, const ggml_tensor * src0
      // nth1 - number of subgroups per workgroup
      // ndst - number of output values per workgroup = output per subgroup * number of subgroups
      if (backend_ctx->gpu_family == INTEL) {
 -        nth0 = 16;
+-        nth1 = 2;
+-        ndst = nth1*4;
 +        nth0 = backend_ctx->sg32 ? 32 : 16;
-         nth1 = 2;
-         ndst = nth1*4;
++        nth1 = backend_ctx->sg32 ? 1 : 2;
++        ndst = backend_ctx->sg32 ? 8 : nth1*4; // SG32_ROWS in mul_mv_q8_0_f32_flat.cl
      } else if (backend_ctx->gpu_family == ADRENO) {
+         nth0 = 64;
+         nth1 = 2;
 @@ -5260,7 +5260,7 @@ static void ggml_cl_mv_q8_0_f32(ggml_backend_t backend, const ggml_tensor * src0
      // nth1 - number of subgroups per workgroup
      // ndst - number of output values per workgroup = output per subgroup * number of subgroups
@@ -1422,19 +2149,23 @@ index dbbd9ba..12439c4 100644
 +        nth0 = backend_ctx->sg32 ? 32 : 16;
          nth1 = 1;
 -        ndst = 16; // 8->16 rows per subgroup - matches N_DST in mul_mv_q4_k_f32_flat.cl (32 spills)
-+        ndst = backend_ctx->sg32 ? 4 : 16; // matches N_DST in mul_mv_q4_k_f32_flat.cl (16: 2x activation reuse, 32 spills)
++        ndst = backend_ctx->sg32 ? 8 : 16; // matches N_DST in mul_mv_q4_k_f32_flat.cl (16: 2x activation reuse, 32 spills)
      } else if (backend_ctx->gpu_family == ADRENO) {
          nth0 = 64;
          nth1 = 2;
-@@ -5853,7 +5853,7 @@ static void ggml_cl_mv_q6_k_f32(ggml_backend_t backend, const ggml_tensor * src0
+@@ -5853,9 +5853,9 @@ static void ggml_cl_mv_q6_k_f32(ggml_backend_t backend, const ggml_tensor * src0
      kernel = backend_ctx->mul_mat.kernel_mul_mv_q6_K_f32_flat;
  
      if (backend_ctx->gpu_family == INTEL) {
 -        nth0 = 16;
+-        nth1 = 2;
+-        ndst = 4;
 +        nth0 = backend_ctx->sg32 ? 32 : 16;
-         nth1 = 2;
-         ndst = 4;
++        nth1 = backend_ctx->sg32 ? 1 : 2;
++        ndst = backend_ctx->sg32 ? 8 : 4; // matches N_DST in mul_mv_q6_k_f32_flat.cl
      } else if (backend_ctx->gpu_family == ADRENO) {
+         nth0 = 64;
+         nth1 = 2;
 diff --git a/ggml/src/ggml-opencl/ops/mul_mat_adreno.cpp b/ggml/src/ggml-opencl/ops/mul_mat_adreno.cpp
 index d0372d6..c4da18a 100644
 --- a/ggml/src/ggml-opencl/ops/mul_mat_adreno.cpp
