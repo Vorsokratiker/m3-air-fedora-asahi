@@ -48,10 +48,10 @@ index 0d661e2..9c489cb 100644
      backend_ctx->kernels_loaded = true;
  }
 diff --git a/ggml/src/ggml-opencl/cl-common.h b/ggml/src/ggml-opencl/cl-common.h
-index e9acafd..9780c9e 100644
+index e9acafd..8035b0e 100644
 --- a/ggml/src/ggml-opencl/cl-common.h
 +++ b/ggml/src/ggml-opencl/cl-common.h
-@@ -10,6 +10,172 @@
+@@ -10,6 +10,209 @@
  #endif
  
  #include <CL/cl.h>
@@ -59,6 +59,7 @@ index e9acafd..9780c9e 100644
 +#include <cstdio>
 +#include <cstring>
 +#include <ctime>
++#include <vector>
 +
 +// Concurrent launches on an out-of-order queue (GGML_OPENCL_CONCURRENT).
 +//
@@ -73,11 +74,47 @@ index e9acafd..9780c9e 100644
 +    bool conflict = true;          // the node has to wait
 +    int  launches = 0;             // commands of this node so far
 +
++    // Blocking calls cost two thread wake-ups each. They are avoided when
++    // nothing is pending, and for small writes, whose data is kept here until
++    // the queue is known to be empty.
++    static constexpr size_t small_write = 64*1024;
++    bool   pending = true;         // commands since the queue was last empty
++    std::vector<char> staging;
++    size_t staged = 0;
++
++    void is_empty() {
++        pending = false;
++        staged  = 0;
++    }
++
++    // Returns false if the write has to be done the normal way.
++    bool write(cl_command_queue q, cl_mem mem, size_t offset, size_t size, const void * data, cl_int * err) {
++        if (!queue || q != queue || size > small_write) {
++            return false;
++        }
++        if (staging.empty()) {
++            staging.resize(16*small_write);
++        }
++        if (staged + size > staging.size()) {
++            clFinish(q);
++            is_empty();
++        }
++        char * copy = staging.data() + staged;
++        memcpy(copy, data, size);
++        staged += size;
++        // The caller is done once the data is copied: this does not count as pending.
++        clEnqueueBarrierWithWaitList(q, 0, NULL, NULL);
++        *err = clEnqueueWriteBuffer(q, mem, CL_FALSE, offset, size, copy, 0, NULL, NULL);
++        in_node = false;
++        return true;
++    }
++
 +    // before every command
 +    void command(cl_command_queue q, bool launch) {
 +        if (!queue || q != queue) {
 +            return;
 +        }
++        pending = true;
 +        if (!in_node || conflict || launches > 0 || !launch) {
 +            clEnqueueBarrierWithWaitList(q, 0, NULL, NULL);
 +        }
@@ -224,7 +261,7 @@ index e9acafd..9780c9e 100644
  
  #include "ggml-opencl.h"
  #include "ggml-backend.h"
-@@ -499,6 +665,9 @@ struct ggml_backend_opencl_context {
+@@ -499,6 +702,9 @@ struct ggml_backend_opencl_context {
  
      bool adreno_has_large_buffer;
      bool adreno_use_large_buffer;
@@ -234,7 +271,7 @@ index e9acafd..9780c9e 100644
      bool adreno_use_bin_kernels;
      get_adreno_bin_kernel_func_t get_adreno_bin_kernel_func = nullptr;
      ggml_cl_compiler_version adreno_cl_compiler_version;
-@@ -810,9 +979,45 @@ struct ggml_backend_opencl_context {
+@@ -810,9 +1016,45 @@ struct ggml_backend_opencl_context {
                  return;
              }
          }
@@ -281,7 +318,7 @@ index e9acafd..9780c9e 100644
  
          profiling_info.emplace_back();
          populateProfilingInfo(profiling_info.back(), evt, kernel, work_dim, global_work_size, local_work_size, tensor);
-@@ -821,7 +1026,7 @@ struct ggml_backend_opencl_context {
+@@ -821,7 +1063,7 @@ struct ggml_backend_opencl_context {
          }
  #else
          GGML_UNUSED(tensor);
@@ -291,7 +328,7 @@ index e9acafd..9780c9e 100644
      }
  
 diff --git a/ggml/src/ggml-opencl/ggml-opencl.cpp b/ggml/src/ggml-opencl/ggml-opencl.cpp
-index 52a0192..3839833 100644
+index 52a0192..56cff59 100644
 --- a/ggml/src/ggml-opencl/ggml-opencl.cpp
 +++ b/ggml/src/ggml-opencl/ggml-opencl.cpp
 @@ -648,6 +648,9 @@ static bool ggml_opencl_is_device_supported(ggml_backend_dev_t dev) {
@@ -373,7 +410,27 @@ index 52a0192..3839833 100644
  
      // delay kernel loading until the first buffer is created
      // load_cl_kernels(backend_ctx.get());
-@@ -1402,11 +1435,180 @@ static bool ggml_opencl_can_fuse(const ggml_backend_opencl_context * backend_ctx
+@@ -1008,10 +1041,19 @@ static bool ggml_backend_opencl_cpy_tensor_async(ggml_backend_t backend, const g
+ static void ggml_backend_opencl_synchronize(ggml_backend_t backend) {
+     auto * backend_ctx = static_cast<ggml_backend_opencl_context *>(backend->context);
+ 
++    const bool tracked = g_ggml_cl_order.queue == backend_ctx->queue;
++    if (tracked && !g_ggml_cl_order.pending) {
++        return;
++    }
++
+     cl_event evt;
+     CL_CHECK(clEnqueueBarrierWithWaitList(backend_ctx->queue, 0, nullptr, &evt));
+     CL_CHECK(clWaitForEvents(1, &evt));
+     CL_CHECK(clReleaseEvent(evt));
++
++    if (tracked) {
++        g_ggml_cl_order.is_empty();
++    }
+ }
+ 
+ // True if two tensors share a device buffer with overlapping byte ranges. The pool
+@@ -1402,11 +1444,180 @@ static bool ggml_opencl_can_fuse(const ggml_backend_opencl_context * backend_ctx
      return true;
  }
  
@@ -554,7 +611,7 @@ index 52a0192..3839833 100644
      for (int i = 0; i < cgraph->n_nodes; i++) {
          ggml_tensor * node = cgraph->nodes[i];
  
-@@ -1424,11 +1626,13 @@ static ggml_status ggml_backend_opencl_graph_compute(ggml_backend_t backend, ggm
+@@ -1424,11 +1635,13 @@ static ggml_status ggml_backend_opencl_graph_compute(ggml_backend_t backend, ggm
          }
  
          if (!backend_ctx->disable_fusion && ggml_opencl_can_fuse(backend_ctx, cgraph, i, { GGML_OP_NORM, GGML_OP_MUL, GGML_OP_ADD })) {
@@ -568,7 +625,7 @@ index 52a0192..3839833 100644
              ggml_opencl_op_group_norm_fused(backend, node, cgraph->nodes[i+1], cgraph->nodes[i+2]);
              i += 2;
              continue;
-@@ -1441,6 +1645,7 @@ static ggml_status ggml_backend_opencl_graph_compute(ggml_backend_t backend, ggm
+@@ -1441,6 +1654,7 @@ static ggml_status ggml_backend_opencl_graph_compute(ggml_backend_t backend, ggm
          // drops two full read+write passes per layer. Opt out GGML_OPENCL_FUSE_MOE_BIAS_GLU=0.
          if (backend_ctx->fuse_moe_bias_glu && !backend_ctx->disable_fusion &&
              ggml_opencl_can_fuse_moe_bias_glu(cgraph, i)) {
@@ -576,7 +633,7 @@ index 52a0192..3839833 100644
              ggml_cl_moe_bias_glu_fused(backend, node, cgraph->nodes[i+1], cgraph->nodes[i+2],
                                         cgraph->nodes[i+3], cgraph->nodes[i+4]);
              i += 4;
-@@ -1454,6 +1659,7 @@ static ggml_status ggml_backend_opencl_graph_compute(ggml_backend_t backend, ggm
+@@ -1454,6 +1668,7 @@ static ggml_status ggml_backend_opencl_graph_compute(ggml_backend_t backend, ggm
              !backend_ctx->disable_fusion) {
              const ggml_tensor * bias_combine_out = nullptr;
              if (ggml_opencl_can_fuse_moe_bias_combine(cgraph, i, &bias_combine_out)) {
@@ -584,7 +641,7 @@ index 52a0192..3839833 100644
                  ggml_cl_moe_bias_combine_fused(backend, node, cgraph->nodes[i+1], bias_combine_out);
                  i += 2 * (int)node->ne[1];   // ADD_ID + MUL + k VIEWs + (k-1) ADDs
                  continue;
-@@ -1463,6 +1669,7 @@ static ggml_status ggml_backend_opencl_graph_compute(ggml_backend_t backend, ggm
+@@ -1463,6 +1678,7 @@ static ggml_status ggml_backend_opencl_graph_compute(ggml_backend_t backend, ggm
          if (backend_ctx->fuse_moe_combine && !backend_ctx->disable_fusion) {
              const ggml_tensor * combine_out = nullptr;
              if (ggml_opencl_can_fuse_moe_combine(cgraph, i, &combine_out)) {
@@ -592,7 +649,7 @@ index 52a0192..3839833 100644
                  ggml_cl_moe_combine_fused(backend, node, combine_out);
                  i += 2 * (int)node->ne[1] - 1;   // skip the k VIEWs + (k-1) ADDs
                  continue;
-@@ -1474,11 +1681,13 @@ static ggml_status ggml_backend_opencl_graph_compute(ggml_backend_t backend, ggm
+@@ -1474,11 +1690,13 @@ static ggml_status ggml_backend_opencl_graph_compute(ggml_backend_t backend, ggm
          // Default on, opt-out GGML_OPENCL_FUSE_RMS_ADD=0.
          if (!backend_ctx->disable_fusion && backend_ctx->fuse_rms_add &&
              ggml_opencl_can_fuse(backend_ctx, cgraph, i, { GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ADD })) {
@@ -606,7 +663,7 @@ index 52a0192..3839833 100644
              ggml_opencl_op_rms_norm_fused(backend, node, cgraph->nodes[i+1]);
              i++;
              continue;
-@@ -1493,12 +1702,14 @@ static ggml_status ggml_backend_opencl_graph_compute(ggml_backend_t backend, ggm
+@@ -1493,12 +1711,14 @@ static ggml_status ggml_backend_opencl_graph_compute(ggml_backend_t backend, ggm
          // match so the FFN GLU subgraph stays dormant on Intel/other drivers.
          if (backend_ctx->fuse_mm_glu && !backend_ctx->disable_fusion &&
              ggml_opencl_can_fuse(backend_ctx, cgraph, i, { GGML_OP_MUL_MAT, GGML_OP_MUL_MAT, GGML_OP_GLU })) {
@@ -621,7 +678,7 @@ index 52a0192..3839833 100644
          bool ok = ggml_cl_compute_forward(backend, node);
          if (!ok) {
              GGML_LOG_ERROR("%s: error: op not supported %s (%s)\n", __func__, node->name, ggml_op_name(node->op));
-@@ -1998,6 +2209,10 @@ static bool ggml_opencl_supports_op(ggml_backend_dev_t dev, const struct ggml_te
+@@ -1998,6 +2218,10 @@ static bool ggml_opencl_supports_op(ggml_backend_dev_t dev, const struct ggml_te
              if (op->src[5] != nullptr || ggml_flash_attn_ext_has_bias(op)) {
                  return false;
              }
@@ -632,7 +689,7 @@ index 52a0192..3839833 100644
  #ifdef GGML_OPENCL_USE_ADRENO_KERNELS
              if (use_fa_bin_kernels_prefill(backend_ctx, op->src[0], op->src[1], op->src[2])) {
                  return true;
-@@ -2138,7 +2353,7 @@ static ggml_backend_i ggml_backend_opencl_i = {
+@@ -2138,7 +2362,7 @@ static ggml_backend_i ggml_backend_opencl_i = {
      /* .graph_compute           = */ ggml_backend_opencl_graph_compute,
      /* .event_record            = */ NULL,
      /* .event_wait              = */ NULL,
@@ -2566,7 +2623,7 @@ index 57e30fd..96c9f7a 100644
                  ndst = 4;
              } else if (backend_ctx->gpu_family == ADRENO) {
 diff --git a/ggml/src/ggml-opencl/repack.cpp b/ggml/src/ggml-opencl/repack.cpp
-index ffa34be..c240d60 100644
+index ffa34be..fa1b8cd 100644
 --- a/ggml/src/ggml-opencl/repack.cpp
 +++ b/ggml/src/ggml-opencl/repack.cpp
 @@ -239,7 +239,7 @@ void ggml_backend_opencl_buffer_set_tensor(ggml_backend_buffer_t buffer, ggml_te
@@ -2911,8 +2968,21 @@ index ffa34be..c240d60 100644
          CL_CHECK(clWaitForEvents(1, &evt));
          CL_CHECK(clReleaseMemObject(data_device));
          CL_CHECK(clReleaseEvent(evt));
+@@ -2706,6 +2706,12 @@ void ggml_backend_opencl_buffer_set_tensor(ggml_backend_buffer_t buffer, ggml_te
+     ggml_tensor_extra_cl * extra = (ggml_tensor_extra_cl *) tensor->extra;
+     GGML_ASSERT(extra);
+ 
++    cl_int err = CL_SUCCESS;
++    if (g_ggml_cl_order.write(queue, extra->data_device, extra->offset + tensor->view_offs + offset, size, data, &err)) {
++        CL_CHECK(err);
++        return;
++    }
++
+     // a view reuses its parent's extra, whose offset does not include view_offs
+     CL_CHECK(clEnqueueWriteBuffer(
+         queue, extra->data_device, CL_TRUE, extra->offset + tensor->view_offs + offset,
 diff --git a/ggml/src/ggml-opencl/unpack.cpp b/ggml/src/ggml-opencl/unpack.cpp
-index 8499901..b442a43 100644
+index 8499901..c1552d3 100644
 --- a/ggml/src/ggml-opencl/unpack.cpp
 +++ b/ggml/src/ggml-opencl/unpack.cpp
 @@ -78,7 +78,7 @@ void ggml_backend_opencl_buffer_get_tensor(ggml_backend_buffer_t buffer, const g
@@ -3284,3 +3354,13 @@ index 8499901..b442a43 100644
          CL_CHECK(clWaitForEvents(1, &evt));
          CL_CHECK(clReleaseEvent(evt));
  
+@@ -1784,6 +1784,9 @@ void ggml_backend_opencl_buffer_get_tensor(ggml_backend_buffer_t buffer, const g
+     CL_CHECK(clEnqueueReadBuffer(
+         queue, extra->data_device, CL_TRUE, extra->offset + tensor->view_offs + offset,
+         size, data, 0, NULL, NULL));
++    if (g_ggml_cl_order.queue == queue) {
++        g_ggml_cl_order.is_empty(); // the read waited for everything before it
++    }
+ 
+     GGML_UNUSED(buffer);
+ }

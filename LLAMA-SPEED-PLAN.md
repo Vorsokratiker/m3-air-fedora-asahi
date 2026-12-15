@@ -10,9 +10,9 @@ Tokens per second, Qwen2.5:
 | | before the plan | now | macOS | CPU |
 |---|---|---|---|---|
 | 0.5B Q4_0 prompt (pp128 / pp512) | 920 | 1350 / 1473 | 3010 | 446 |
-| 0.5B Q4_0 generation | 42 to 54 | 91 | 179 | 21.6 |
+| 0.5B Q4_0 generation | 42 to 54 | 96 | 179 | 21.6 |
 | 1.5B Q4_K_M prompt (pp128 / pp512) | 399 / 437 | 494 / 511 | 909 | 102 |
-| 1.5B Q4_K_M generation | 28 | 49 | 76 | 24.8 |
+| 1.5B Q4_K_M generation | 28 | 50 | 76 | 24.8 |
 
 Start with a filled cache: 4 s (before: 20 to 50 s).
 
@@ -35,9 +35,9 @@ less CPU work per launch (mesa-0068), and independent launches side by side
 
 Next, in this order:
 
-1. The 1.3 ms between tokens in which the GPU is idle (0.5B). 0.3 ms of it was
-   reading the result from uncached memory (fixed, mesa-0070). The rest is
-   rusticl and llama.cpp preparing the first launches of the next token.
+1. Done: the time between tokens in which the GPU is idle (0.5B) went from 1.3
+   to 0.5 ms (cached buffers in mesa-0070, no needless blocking calls in
+   llama.cpp).
 2. The small kernels that remain expensive (`cpy`, `rope`, `mul_mat_f16`), and
    `f16` with the matrix instruction.
 3. B2.
