@@ -9,9 +9,9 @@ Tokens per second, Qwen2.5:
 
 | | before the plan | now | macOS | CPU |
 |---|---|---|---|---|
-| 0.5B Q4_0 prompt (pp128 / pp512) | 920 | 1350 / 1473 | 3010 | 446 |
+| 0.5B Q4_0 prompt (pp128 / pp512) | 920 | 2200 / 2412 | 3010 | 446 |
 | 0.5B Q4_0 generation | 42 to 54 | 102 | 179 | 21.6 |
-| 1.5B Q4_K_M prompt (pp128 / pp512) | 399 / 437 | 494 / 511 | 909 | 102 |
+| 1.5B Q4_K_M prompt (pp128 / pp512) | 399 / 437 | 708 / 739 | 909 | 102 |
 | 1.5B Q4_K_M generation | 28 | 54 | 76 | 24.8 |
 
 Start with a filled cache: 4 s (before: 20 to 50 s).
@@ -29,7 +29,7 @@ cost of 20 to 40 us per launch. That was wrong: timing launches alone
 | GPU idle between tokens (CPU work) | 1.4 |
 
 Done: A1, A2 (mesa-0067), A4 (all four matrix-vector kernels, now close to the
-85 GB/s a plain read loop reaches), B1 except `f16`, B3 (mesa-0065, 0066),
+85 GB/s a plain read loop reaches), B1, B3 (mesa-0065, 0066),
 less CPU work per launch (mesa-0068), and independent launches side by side
 (mesa-0069 and the llama.cpp patch). Dropped: fusing `add_row`.
 
@@ -52,7 +52,17 @@ Next, in this order:
    token.
 4. Small kernels left: `add` 1.0 ms, `rope` 0.7 ms (1.5B, measured one after
    another; part of it already runs side by side).
-5. B2, the prompt speed. It is now the largest gap to macOS (511 against 909).
+5. B2, the prompt speed: 1.5B pp512 went from 507 to 739 (macOS 909), 0.5B
+   from 1447 to 2412 (macOS 3010).
+   - The matrix kernels lost time to register moves: our compiler loaded each
+     value from local memory alone (fixed in mesa-0072). 16-bit floats and a
+     4-wide local layout are not needed; the latter is slower (1209 against
+     2190 GFLOPS).
+   - `f16` uses the matrix instruction and reads K and Q in place.
+   - `cpy` and `rope` cost almost nothing now.
+   Left on 1.5B (about 690 ms for 512 tokens): `q4_K` about 526 ms, `q6_K` 100,
+   `f16` 24, `swiglu` 20 (at the memory limit), `soft_max` 11. Only the matrix
+   kernels are worth more work: they run at 2190 of 3041 GFLOPS.
 
 The rest of this file is the plan as first written.
 

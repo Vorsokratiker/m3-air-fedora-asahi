@@ -192,3 +192,27 @@ attention (needs images), and generation speed. Launch overhead is small
 (6-7 us per dependent dispatch, one submit per token); per token most time
 goes to the `q8_0` output projection (151936 x 896, about 11 ms, 13 GB/s)
 and, before mesa-0059, the subgroup reductions.
+
+**Faster prompts (2026-12-16).** Tokens per second, `-fa off`, on the charger,
+medians:
+
+| | 0.5B pp128 | 0.5B pp512 | 1.5B pp128 | 1.5B pp512 |
+|---|---|---|---|---|
+| before | 1331 | 1447 | 491 | 507 |
+| mesa-0071 and 0072 (local memory accesses joined) | 1679 | 1777 | 628 | 643 |
+| `f16` with the matrix instruction, K and Q not copied | 1953 | 2117 | 678 | 706 |
+| faster `cpy` and `rope` | 2200 | 2412 | 708 | 739 |
+
+- The `f16` prompt kernel (attention) used to copy permuted K and Q into
+  contiguous buffers first. Their rows are only apart, and the kernel takes
+  strides.
+- `kernel_cpy_f32_f32_rows` moves contiguous rows in vectors. The old kernel
+  moved one float at a time: 728 us per launch, now 34 (1.5B).
+- `kernel_rope_neox_f32_heads` computes pow, sin and cos once per position
+  instead of once per head: 311 us, now 57 (1.5B). It is used for more than
+  one position; for a single token the old kernel is 1 to 2% faster.
+
+Generation is unchanged (about 107 and 54). Perplexity is unchanged with
+batches and with one token per step. `test-backend-ops`: `MUL_MAT` 2777 pass
+(150 new cases with permuted inputs and tiles that are not full), `ROPE` 690,
+`CPY` 149, `CONT` 85, 0 fail. Over all ops the known failures above remain.
