@@ -137,8 +137,8 @@ would reach 124 and 61 t/s; that measurement was made before mesa-0070.
 
 `test-backend-ops` over all ops does not finish: it crashes in `TOP_K`, whose
 kernel our compiler refuses (`__local` atomics). Up to there the failures are
-the same kinds with and without concurrent launches: `MUL_MAT_ID` with `q4_0`
-(which cases fail changes from run to run), one to four `f16` `ADD` just above
+the same kinds with and without concurrent launches: three `bf16` `MUL_MAT_ID`
+(the CPU result is NaN as well), one to four `f16` `ADD` just above
 the limit (random inputs), and one `RMS_NORM_MUL_ROPE` case
 (`reuse=MUL`): `rope.cl` takes `src2 == src0` to mean that there are no
 frequency factors, and this test passes the input itself as factors. That is
@@ -162,6 +162,12 @@ show it. One token per step (`-c 512 -ub 1`) does:
 
 The patch also adds these shapes to `test-backend-ops` (`MUL_MAT`: 2627 pass).
 Speed did not change.
+
+**Fixed on 2026-12-16: `q4_0` mixture-of-experts models.** The upstream kernel
+`kernel_mul_mv_id_q4_0_f32_8x_flat` divides by `r2 = ne12/ne02`, which is 0 for
+fewer tokens than experts, so every generated token used wrong weights. The
+division is not needed. The `mxfp4` kernel had the same line. `MUL_MAT_ID` goes
+from 641 to 693 of 696.
 
 **Use `-fa off`.** With `auto`, llama.cpp lays out the V cache for flash
 attention, then finds that the device has none, and copies the whole V cache

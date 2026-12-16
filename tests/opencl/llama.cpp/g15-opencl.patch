@@ -1806,10 +1806,20 @@ index 5cde55c..7b7d70b 100644
      barrier(CLK_LOCAL_MEM_FENCE);
  
 diff --git a/ggml/src/ggml-opencl/kernels/mul_mv_id_mxfp4_f32.cl b/ggml/src/ggml-opencl/kernels/mul_mv_id_mxfp4_f32.cl
-index 4c0755e..d64c1e5 100644
+index 4c0755e..bc5f5da 100644
 --- a/ggml/src/ggml-opencl/kernels/mul_mv_id_mxfp4_f32.cl
 +++ b/ggml/src/ggml-opencl/kernels/mul_mv_id_mxfp4_f32.cl
-@@ -136,6 +136,17 @@ REQD_SUBGROUP_SIZE_16
+@@ -80,7 +80,8 @@ inline void mul_mv_mxfp4_f32(
+     uint i12 = im%ne12;
+     uint i13 = im/ne12;
+ 
+-    ulong offset_src0 = first_row*nb01 + (i12/r2)*nb02 + (i13/r3)*nb03;
++    // src0 already points to the expert's matrix; r2 is 0 for fewer tokens than experts.
++    ulong offset_src0 = first_row*nb01;
+     ulong offset_src1 =        r1*nb11 + (i12   )*nb12 + (i13   )*nb13;
+ 
+     global block_mxfp4 * x = (global block_mxfp4 *) (src0 + offset_src0);
+@@ -136,6 +137,17 @@ REQD_SUBGROUP_SIZE_16
  #elif defined (ADRENO_GPU)
  REQD_SUBGROUP_SIZE_64
  #endif
@@ -1849,6 +1859,28 @@ index 962ddd7..99e3f44 100644
  kernel void kernel_mul_mv_id_mxfp4_f32_flat(
  #ifdef SRC0Q_IMG
      __read_only image1d_buffer_t src0_q,
+diff --git a/ggml/src/ggml-opencl/kernels/mul_mv_id_q4_0_f32_8x_flat.cl b/ggml/src/ggml-opencl/kernels/mul_mv_id_q4_0_f32_8x_flat.cl
+index 1331468..1d85e64 100644
+--- a/ggml/src/ggml-opencl/kernels/mul_mv_id_q4_0_f32_8x_flat.cl
++++ b/ggml/src/ggml-opencl/kernels/mul_mv_id_q4_0_f32_8x_flat.cl
+@@ -113,13 +113,13 @@ inline void mul_vec_q_n_f32_8x_flat(
+ 
+     int first_row = (r0 * N_SIMDGROUP + get_sub_group_id()) * N_DST;
+ 
+-    int i12 = im%ne12;
+-    int i13 = im/ne12;
++    // src0_q and src0_d already point to the expert's matrix. r2 = ne12/ne02 is 0
++    // when there are fewer tokens than experts, so do not divide by it.
+ 
+     // The number of scales is the same as the number of blocks.
+-    ulong offset0_d = first_row * nb + (i12/r2)*(nb*ne01) + (i13/r3)*(nb*ne01*ne02);
++    ulong offset0_d = first_row * nb;
+     // Each block contains QK4_0/2 uchars, hence offset for qs is as follows.
+-    ulong offset0_q = (first_row * nb + (i12/r2)*(nb*ne01) + (i13/r3)*(nb*ne01*ne02)) * QK4_0/2;
++    ulong offset0_q = first_row * nb * QK4_0/2;
+ 
+     global uchar * x = (global uchar *) src0_q + offset0_q;
+     global half  * d = (global half  *) src0_d + offset0_d;
 diff --git a/ggml/src/ggml-opencl/kernels/mul_mv_id_q8_0_f32.cl b/ggml/src/ggml-opencl/kernels/mul_mv_id_q8_0_f32.cl
 index 2c40a43..4e43492 100644
 --- a/ggml/src/ggml-opencl/kernels/mul_mv_id_q8_0_f32.cl
