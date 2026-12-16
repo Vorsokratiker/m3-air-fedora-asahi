@@ -16,6 +16,10 @@ Tokens per second, Qwen2.5:
 
 Start with a filled cache: 4 s (before: 20 to 50 s).
 
+Mesa up to mesa-0072 is on the desktop since 2026-12-16: 5920 piglit tests give
+the same results as with mesa-0060. Occlusion query tests were left out because
+they can hang the GPU with any version (a late counter write, still open).
+
 **Correction.** The plan below assumed that generation is bound by a fixed
 cost of 20 to 40 us per launch. That was wrong: timing launches alone
 (`GGML_CL_TIME=2`) inflates them. Measured in place, `add_row` costs 2 us on
@@ -66,7 +70,9 @@ Next, in this order:
      and shared weight words once instead of in every tile saves 4 to 6%.
    - No gain: larger tiles (64x128 1832, 128x128 1518 GFLOPS against 2130 for
      64x64), smaller depth (64x64x16 1761). Reading B ahead of the
-     multiplication falls to 1387, probably because of register pressure.
+     multiplication falls to 1387 because the registers run out. It is not
+     worth fixing: with enough registers (parameters as constants) the best
+     variant reaches 2224, the plain kernel 2274.
    Left on 1.5B: `q4_K` about three quarters of the time, `q6_K` 14%, `f16` 3%,
    `swiglu` 3% (at the memory limit), `soft_max` 2%.
 
