@@ -135,11 +135,9 @@ empty, and small tensor writes are copied and queued instead of blocking: 14
 blocking calls between two tokens cost 0.7 ms. Without any waiting, which gives wrong results, generation
 would reach 124 and 61 t/s; that measurement was made before mesa-0070.
 
-`test-backend-ops` over all ops does not finish: it crashes in `TOP_K`, whose
-kernel our compiler refuses (`__local` atomics). Up to there the failures are
-the same kinds with and without concurrent launches: three `bf16` `MUL_MAT_ID`
-(the CPU result is NaN as well), one to four `f16` `ADD` just above
-the limit (random inputs), and one `RMS_NORM_MUL_ROPE` case
+`test-backend-ops` over all ops finishes since mesa-0073 (`TOP_K` needs
+`__local` atomics): 14660 of 14664 pass. The four failures are three `bf16`
+`MUL_MAT_ID` (the CPU result is NaN as well) and one `RMS_NORM_MUL_ROPE` case
 (`reuse=MUL`): `rope.cl` takes `src2 == src0` to mean that there are no
 frequency factors, and this test passes the input itself as factors. That is
 in upstream llama.cpp and no model does it.
@@ -193,8 +191,7 @@ For the cost in place, use `GGML_CL_TWICE=name,name` with `GGML_CL_TIMES=8`:
 the kernels are launched 8 more times, and the added token time divided by 8
 is their cost. `GGML_CL_SKIP=name,name` leaves them out.
 
-Open: `__local` atomics (a few kernels, e.g. MoE paths, are refused), flash
-attention (needs images), and generation speed. Launch overhead is small
+Open: flash attention (needs images), and generation speed. Launch overhead is small
 (6-7 us per dependent dispatch, one submit per token); per token most time
 goes to the `q8_0` output projection (151936 x 896, about 11 ms, 13 GB/s)
 and, before mesa-0059, the subgroup reductions.

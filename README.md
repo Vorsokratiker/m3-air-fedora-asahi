@@ -53,6 +53,7 @@ fetch them. The other changes are files in this repository.
 | Kernel 0017 | The GPU clock ioctl (`DRM_IOCTL_ASAHI_GET_TIME`) converted the CPU counter with the GPU's 24 MHz base clock, but the M3's counter runs at 1 GHz (`CNTFRQ_EL0`), so every timestamp was 41.67 times too large (94,643 s instead of 2,271 s). It now uses the counter's own frequency. The G15 timer queries of mesa-0016 don't need it. |
 | Kernel 0018 | The tile-buffer size per tile (3D register `0x10051`) was fixed at the single-target value and the command's sample size was ignored, so renders with more than 8 bytes per pixel (three or more colour targets) would overrun their tile memory. It now follows the command, as ten macOS render captures show (4, 8 or 16 blocks for 8, 16 or 32 bytes per pixel). Today's single-target renders are unchanged. Mesa uses several targets by default since mesa-0031. |
 | Kernel 0026 | Turns the firmware's UT engagement back on by default (macOS's value, reverting 0012's default). Its clock check passes now that the GPU runs at its full clock (0025): the GPU reaches its top state within about 40 ms of a load, and an ALU test job takes 63 ms with 1 as with 0. `asahi.g15_ut_engagement=0` still turns the check off. |
+| Kernel 0027 | Parameter buffer slots are handed out in rotation. Before, a new program got the slot of the one that had just exited, and if other work had kept the GPU awake in between, its first render could fault; such a fault can crash the GPU firmware and with it the desktop. With rotation 80 of 80 programs in a row pass where every second one failed. |
 | Kernel 0025 | Device tree: keeps the PMGR power domain `pms_c1ppt` on (`apple,always-on`), as macOS does. Linux turned it off after boot as unused, and with it off the GPU clock generator skipped one cycle in four at every clock state: the GPU ran at 0.74x of its nominal clock (993 instead of 1338 MHz at the top state). An ALU test job takes 63 ms instead of 85 ms; a 2048 matrix multiply with the matrix instruction runs at 2712 GFLOPS instead of 2167. Needs the device trees rebuilt and installed (step 12). |
 | Kernel 0024 | Small non-square depth/stencil buffers are no longer rejected: the 0021 size check now follows Mesa's layout for images smaller than one tile, which uses less memory than whole pages. Before, a 4x MSAA 32x128 stencil buffer (16 KiB) was checked against 32 KiB, the submit failed, and Chrome's GPU process aborted (YouTube). |
 | Kernel 0023 | Occlusion queries no longer fault the GPU: the query result base register (3D 0x15311) is taken from the command; the built-in profile had it at 0, so every draw counted by a query updated address 0 (ZLS fault, draw lost; piglit `occlusion-query-discard` crashed the GPU firmware and the desktop). Single queries count exactly; several queries per render or across renders still return 0 for some (4 piglit tests). |
@@ -119,6 +120,12 @@ fetch them. The other changes are files in this repository.
 | Mesa mesa-0070 | OpenCL buffers are CPU-cached, so reading results back is faster: llama.cpp 1.5B generation 47.9 to 48.9 t/s. |
 | Mesa mesa-0071 | Register allocator: a stale table entry could make it move a dead value on top of a live vector. Such shaders failed to compile. |
 | Mesa mesa-0072 | Neighbouring local memory accesses in OpenCL kernels are joined into vector loads and stores. The 64-bit index arithmetic of OpenCL C hid that they are neighbours. The llama.cpp matrix kernel goes from 1650 to 2190 GFLOPS, prompt processing from 507 to 643 t/s (1.5B) and 1447 to 1777 t/s (0.5B). |
+| Mesa mesa-0073 | Atomics on shared memory (`__local` in OpenCL C): add, sub, min, max, and, or, xor, exchange and compare-exchange. OpenCL CTS atomics 13/13, c11_atomics 33 of 34 (1 skipped). Does not build without mesa-0074. |
+| Mesa mesa-0074 | Accesses to volatile buffers are accepted. |
+| Mesa mesa-0075 | Launching a kernel that the driver could not compile returns `CL_OUT_OF_RESOURCES` and names the kernel. Before, it silently did nothing. |
+| Mesa mesa-0076 | `mem_fence(CLK_LOCAL_MEM_FENCE)` is accepted. |
+| Mesa mesa-0077 | `sign(-0.0)` keeps its sign. |
+| Mesa mesa-0078 | OpenCL `printf` prints vectors of signed 8 and 16-bit and of 64-bit integers correctly. |
 | Mesa mesa-0045 | OpenCL conformance fixes: conversions to 8/16-bit integers and 16-bit packing compile, and half to int no longer gives 0 (a folded conversion read the half as a 32-bit float). OpenCL-CTS `test_basic`: 68 pass, 0 fail, 38 skip (images, fp64, optional). `ASAHI_G15_REJECT_DEBUG=1` names the instruction a rejected shader stopped at. |
 | Mesa mesa-0040 | Alpha-to-one (`GL_SAMPLE_ALPHA_TO_ONE`): the G15 gate no longer refuses it; the shader epilogue already supported it. 5 piglit tests fixed. |
 | Mesa mesa-0039 | RGBA32F colour targets (GPU-tiled, four tile words), and 4x MSAA with up to 16 bytes per sample (with kernel 0022), so 4x RGBA32F renders. piglit: the `gl_rgba32f-*` render tests, float fast clears and large float multisample textures now pass. |
@@ -163,7 +170,7 @@ First tested 2026-11-29, last updated 2026-12-11, on a MacBook Air M3 13",
   19.6 ms (876 GFLOPS), 16.7 ms (1030 GFLOPS) with 8x8 outputs per
   thread (both measured before 0025), or 6.3 ms (2712 GFLOPS) with the
   GPU's matrix multiply-add instruction (`GL_MESA_simdgroup_matrix`). OpenCL 3.1 through rusticl runs
-  (mesa-0043 to mesa-0072, optional build, step 5), and llama.cpp's OpenCL
+  (mesa-0043 to mesa-0078, optional build, step 5), and llama.cpp's OpenCL
   backend runs models on the GPU with a small patch
   (`tests/opencl/llama.cpp`); no Vulkan yet.
 - **Camera:** works in Kamoso with the camera patch. The kernel log says
