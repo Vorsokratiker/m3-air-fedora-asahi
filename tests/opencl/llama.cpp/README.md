@@ -144,6 +144,36 @@ limit, and one `RMS_NORM_MUL_ROPE` case
 frequency factors, and this test passes the input itself as factors. That is
 in upstream llama.cpp and no model does it.
 
+**Fixed on 2026-12-16: wrong attention while generating.** The upstream kernel
+`kernel_mul_mat_f16_f32_l4_x8` copies the query to local memory with one lane
+per entry and assumes 64-wide subgroups. With 32 lanes, rows of more than 128
+values were computed with garbage. This hit the V cache with 192 or 256 cells,
+so generated text was bad from token 129 on until the cache window grew past
+256. All generation before this fix had the error; prompt processing uses
+other kernels and was right, which is why the usual perplexity run did not
+show it. One token per step (`-c 512 -ub 1`) does:
+
+| | 0.5B | 1.5B |
+|---|---|---|
+| GPU, batches of 512 | 29.557 | 20.271 |
+| GPU, one token per step, before | 48.225 | not measured |
+| GPU, one token per step, fixed | 29.557 | 20.271 |
+| CPU, batches | 29.547 | not measured |
+
+The patch also adds these shapes to `test-backend-ops` (`MUL_MAT`: 2627 pass).
+Speed did not change.
+
+**Use `-fa off`.** With `auto`, llama.cpp lays out the V cache for flash
+attention, then finds that the device has none, and copies the whole V cache
+in every layer of every token. Generation (tg64) on battery, with the fix:
+
+| | auto | off |
+|---|---|---|
+| 0.5B Q4_0 | 98 | 102 |
+| 1.5B Q4_K_M | 50 | 54 |
+
+The `auto` values were measured before the fix.
+
 Perplexity (12 KB of text, `-c 256`): 36.739 and 25.327, the same with early
 submission off. macOS: 36.738 and 25.343.
 

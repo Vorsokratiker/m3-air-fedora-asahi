@@ -1530,6 +1530,36 @@ index 147b66f..6825e27 100644
  }
 +
 +#endif // cl_mesa_simdgroup_matrix
+diff --git a/ggml/src/ggml-opencl/kernels/mul_mv_f16_f32_l4.cl b/ggml/src/ggml-opencl/kernels/mul_mv_f16_f32_l4.cl
+index 5cde55c..7b7d70b 100644
+--- a/ggml/src/ggml-opencl/kernels/mul_mv_f16_f32_l4.cl
++++ b/ggml/src/ggml-opencl/kernels/mul_mv_f16_f32_l4.cl
+@@ -439,9 +439,9 @@ kernel void kernel_mul_mat_f16_f32_l4_x8(
+     const ulong offset_src1 = (i12) * nb12 + (i13) * nb13;
+     global float4 * y4 = (global float4 *)(src1 + offset_src1);
+ 
+-    __local float4 q_loc[64];   // ne00/4 max for sub_group_size 64
+-    if (sgs_lid < ne00 / 4) {
+-        q_loc[sgs_lid] = y4[sgs_lid];
++    __local float4 q_loc[64];   // ne00 <= 256
++    for (int i = sgs_lid; i < ne00 / 4; i += sgs_sz) {
++        q_loc[i] = y4[i];
+     }
+     barrier(CLK_LOCAL_MEM_FENCE);
+ 
+@@ -597,9 +597,9 @@ kernel void kernel_mul_mat_f16_f32_l4_x8_pair(
+     const ulong offset_src1 = (i12) * nb12 + (i13) * nb13;
+     global float4 * y4 = (global float4 *)(src1 + offset_src1);
+ 
+-    __local float4 q_loc[64];   // ne00/4 max for sub_group_size 64
+-    if (sgs_lid < ne00 / 4) {
+-        q_loc[sgs_lid] = y4[sgs_lid];
++    __local float4 q_loc[64];   // ne00 <= 256
++    for (int i = sgs_lid; i < ne00 / 4; i += (int) get_max_sub_group_size()) {
++        q_loc[i] = y4[i];
+     }
+     barrier(CLK_LOCAL_MEM_FENCE);
+ 
 diff --git a/ggml/src/ggml-opencl/kernels/mul_mv_id_mxfp4_f32.cl b/ggml/src/ggml-opencl/kernels/mul_mv_id_mxfp4_f32.cl
 index 4c0755e..d64c1e5 100644
 --- a/ggml/src/ggml-opencl/kernels/mul_mv_id_mxfp4_f32.cl
@@ -3364,3 +3394,20 @@ index 8499901..c1552d3 100644
  
      GGML_UNUSED(buffer);
  }
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index b7566e7..26495c2 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -15127,6 +15127,12 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 128, 43, 4096, {1, 1}, {1, 1}));
+     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, 128, 43, 4096, {1, 1}, {1, 1}));
+ 
++    // K and V of one generated token: many rows, one column, row length = head size or KV cells
++    for (int k : {32, 64, 128, 192, 256, 512}) {
++        for (int m : {64, 128, 256}) {
++            test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F16, GGML_TYPE_F32, m, 1, k, {2, 1}, {7, 1}));
++        }
++    }
+     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F16, GGML_TYPE_F32,  64, 2,  128, { 8,  1}, {1, 1}));
+     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F16, GGML_TYPE_F32,  83, 2,  128, { 8,  1}, {4, 1}));
+     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F16, GGML_TYPE_F32,  64, 2,   64, { 8,  1}, {4, 1}));

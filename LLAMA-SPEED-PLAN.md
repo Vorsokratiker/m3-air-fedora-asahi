@@ -3,16 +3,16 @@
 Written 2026-12-15. Goal: bring llama.cpp (OpenCL through rusticl) on the
 G15 GPU close to macOS (Metal) on the same laptop.
 
-## Status, night of 2026-12-15
+## Status, 2026-12-16
 
 Tokens per second, Qwen2.5:
 
 | | before the plan | now | macOS | CPU |
 |---|---|---|---|---|
 | 0.5B Q4_0 prompt (pp128 / pp512) | 920 | 1350 / 1473 | 3010 | 446 |
-| 0.5B Q4_0 generation | 42 to 54 | 96 | 179 | 21.6 |
+| 0.5B Q4_0 generation | 42 to 54 | 102 | 179 | 21.6 |
 | 1.5B Q4_K_M prompt (pp128 / pp512) | 399 / 437 | 494 / 511 | 909 | 102 |
-| 1.5B Q4_K_M generation | 28 | 50 | 76 | 24.8 |
+| 1.5B Q4_K_M generation | 28 | 54 | 76 | 24.8 |
 
 Start with a filled cache: 4 s (before: 20 to 50 s).
 
@@ -38,9 +38,14 @@ Next, in this order:
 1. Done: the time between tokens in which the GPU is idle (0.5B) went from 1.3
    to 0.5 ms (cached buffers in mesa-0070, no needless blocking calls in
    llama.cpp).
-2. The small kernels that remain expensive (`cpy`, `rope`, `mul_mat_f16`), and
+   `-fa off` avoids a copy of the V cache per layer. A wrong attention kernel
+   was found and fixed on the way (generated text was bad after 128 tokens);
+   check every change with one token per step as well (`-ub 1`).
+2. The matrix-vector kernels are again the largest part: about 15 of 18.4 ms
+   per token on 1.5B (`q4_K` 10.2, `q6_K` 5.1).
+3. The small kernels that remain expensive (`cpy`, `rope`, `mul_mat_f16`), and
    `f16` with the matrix instruction.
-3. B2.
+4. B2.
 
 The rest of this file is the plan as first written.
 
