@@ -41,11 +41,18 @@ Next, in this order:
    `-fa off` avoids a copy of the V cache per layer. A wrong attention kernel
    was found and fixed on the way (generated text was bad after 128 tokens);
    check every change with one token per step as well (`-ub 1`).
-2. The matrix-vector kernels are again the largest part: about 15 of 18.4 ms
-   per token on 1.5B (`q4_K` 10.2, `q6_K` 5.1).
-3. The small kernels that remain expensive (`cpy`, `rope`, `mul_mat_f16`), and
-   `f16` with the matrix instruction.
-4. B2.
+2. Done as far as it goes: the matrix-vector kernels, about 15 of 18.4 ms per
+   token on 1.5B. A fit over row counts gives 80 GB/s plus a fixed 17 to 18 us
+   per launch (a plain read loop: 85 GB/s plus about 7 us). Writing the eight
+   sums at once saved 4 us on 8960 x 1536. No gain from: fewer or more rows per
+   group, no bounds checks, smaller code.
+   The 85 GB/s do not depend on CPU load (tested with idle and busy cores). One
+   1.5B token reads 980 MB of weights, so 11.5 ms or 85 t/s is the ceiling.
+3. Done: `mul_mat_f16` for 64-wide heads (0.5B) 23.6 -> 15.5 us, 0.4 ms per
+   token.
+4. Small kernels left: `add` 1.0 ms, `rope` 0.7 ms (1.5B, measured one after
+   another; part of it already runs side by side).
+5. B2, the prompt speed. It is now the largest gap to macOS (511 against 909).
 
 The rest of this file is the plan as first written.
 
