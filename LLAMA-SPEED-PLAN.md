@@ -52,6 +52,21 @@ Next, in this order:
    group, no bounds checks, smaller code.
    The 85 GB/s do not depend on CPU load (tested with idle and busy cores). One
    1.5B token reads 980 MB of weights, so 11.5 ms or 85 t/s is the ceiling.
+   Looked at again in the night of 2026-12-16, no speedup found. One 1.5B
+   token (18.05 ms): leaving out all matrix-vector kernels saves 14.8 ms, all
+   others 3.0 ms. The GPU alone reads at most 84 to 86 GB/s with any access
+   pattern. CPU and GPU together reach about 100, so the memory itself is not
+   the limit. One `q4_K` launch of 8960 x 1536: 111 to 115 us. With all loads
+   but no arithmetic it takes 99, at 85 GB/s it would take 91. So at most 10 to
+   20% of these launches can be gained. What did not help: integer constants in
+   uniform registers, decoding the scales without shifts, no divisions or
+   bounds checks at the start, loading 2 to 4 rows ahead (slower, up to 144 us),
+   `unpack_unorm_4x8` instead of and + convert (slower). Not the cause: code
+   fetch, work group size, number of registers. `ffn_gate` and `ffn_up` already
+   overlap, as do Q, K and V.
+   Per clock and core the GPU does about 3.5 multiply-adds, logic operations or
+   additions and 3 conversions (each for 32 lanes), but only 1 shift or integer
+   multiplication.
 3. Done: `mul_mat_f16` for 64-wide heads (0.5B) 23.6 -> 15.5 us, 0.4 ms per
    token.
 4. Done: the small kernels. `rope` 12 -> 6 us per launch (cheaper sine, cosine
