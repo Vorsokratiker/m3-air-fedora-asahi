@@ -1189,7 +1189,7 @@ index 4100e30..32bf6d0 100644
 +
 +#endif // cl_mesa_simdgroup_matrix
 diff --git a/ggml/src/ggml-opencl/kernels/mul_mm_q4_k_f32_l4_lm.cl b/ggml/src/ggml-opencl/kernels/mul_mm_q4_k_f32_l4_lm.cl
-index a9c649a..1132f94 100644
+index a9c649a..87b9787 100644
 --- a/ggml/src/ggml-opencl/kernels/mul_mm_q4_k_f32_l4_lm.cl
 +++ b/ggml/src/ggml-opencl/kernels/mul_mm_q4_k_f32_l4_lm.cl
 @@ -10,7 +10,7 @@
@@ -1201,7 +1201,7 @@ index a9c649a..1132f94 100644
  // Intel Xe iGPU: 8x8 microtile (WG = BM*BN/(TM*TN) = 64) — ~+12% pp512 vs 4x8
  #define TM 8
  #define TN 8
-@@ -19,6 +19,144 @@
+@@ -19,6 +19,158 @@
  #define TN 8
  #endif
  
@@ -1273,6 +1273,12 @@ index a9c649a..1132f94 100644
 +        acc[i] = 0.0f;
 +    }
 +
++    // Scales and mins of 256 weights, and the weight words (two tiles share
++    // them as low and high nibbles) stay in registers until they change.
++    uint3 s3w = 0;
++    uint4 qw = 0;
++    float dd = 0.0f, dm = 0.0f;
++
 +    for (int block = 0; block < ne00; block += BK) {
 +        local float * oa = buf_a + row * BK + hf * 16;
 +        if (has_a) {
@@ -1283,14 +1289,22 @@ index a9c649a..1132f94 100644
 +            const uint nib = (is % 2) * 4;
 +
 +            global uint * sp = (global uint *)(src0_s) + ib * 3;
-+            const uint3 s3 = vload3(0, sp) >> (uint)((is % 4) * 8);
++            if (is == 0) {
++                s3w = vload3(0, sp);
++                dd  =  (float)src0_d[ib];
++                dm  = -(float)src0_dm[ib];
++            }
++            const uint3 s3 = s3w >> (uint)((is % 4) * 8);
 +            const uint sc    = is < 4 ? (s3.s0 & 0x3F) : ((s3.s2 & 0x0F) | ((s3.s0 & 0xC0) >> 2));
 +            const uint mbyte = is < 4 ? (s3.s1 & 0x3F) : (((s3.s2 & 0xF0) >> 4) | ((s3.s1 & 0xC0) >> 2));
 +
-+            const float d =  (float)src0_d[ib]  * (float)sc;
-+            const float m = -(float)src0_dm[ib] * (float)mbyte;
++            const float d = dd * (float)sc;
++            const float m = dm * (float)mbyte;
 +
-+            const uint4 q = vload4(0, (global uint *)src0_q + ib*32 + n*8 + hf*4) >> nib;
++            if (is % 2 == 0) {
++                qw = vload4(0, (global uint *)src0_q + ib*32 + n*8 + hf*4);
++            }
++            const uint4 q = qw >> nib;
 +            for (int w = 0; w < 4; w++) {
 +                const uint4 b = ((uint4)(q[w]) >> (uint4)(0, 8, 16, 24)) & 0x0Fu;
 +                vstore4(convert_float4(b) * d + m, w, oa);
@@ -1346,7 +1360,7 @@ index a9c649a..1132f94 100644
  kernel void kernel_mul_mm_q4_k_f32_l4_lm(
      global uchar4 * src0_q,
      global uchar  * src0_s,
-@@ -89,6 +227,48 @@ kernel void kernel_mul_mm_q4_k_f32_l4_lm(
+@@ -89,6 +241,48 @@ kernel void kernel_mul_mm_q4_k_f32_l4_lm(
      }
  
      for (int block = 0; block < ne00; block += BK) {
@@ -1395,7 +1409,7 @@ index a9c649a..1132f94 100644
          for (int l = 0; l < BM; l += loadstride_a) {
              if (ir*BM + loadc_a + l < ne01) {
                  int idx = pos_a + (loadc_a + l) * stride_a / LOAD_VEC_A + loadr_a;
-@@ -100,7 +280,7 @@ kernel void kernel_mul_mm_q4_k_f32_l4_lm(
+@@ -100,7 +294,7 @@ kernel void kernel_mul_mm_q4_k_f32_l4_lm(
                  int is = 2 * n + b;
                  int qsi = n * 32 + (iqs % 16) * 2;
  
@@ -1404,7 +1418,7 @@ index a9c649a..1132f94 100644
  
                  int scidx0 = (is < 4) ? is : (is + 4);
                  int scidx1 = (is < 4) ? is : (is - 4);
-@@ -134,6 +314,7 @@ kernel void kernel_mul_mm_q4_k_f32_l4_lm(
+@@ -134,6 +328,7 @@ kernel void kernel_mul_mm_q4_k_f32_l4_lm(
                  buf_a[(loadr_a * LOAD_VEC_A + 3) * BM + loadc_a + l] = 0.0f;
              }
          }
@@ -1412,7 +1426,7 @@ index a9c649a..1132f94 100644
  
          for (int l = 0; l < BN; l += loadstride_b) {
              if (ic*BN + loadc_b + l < ne11) {
-@@ -187,3 +368,5 @@ kernel void kernel_mul_mm_q4_k_f32_l4_lm(
+@@ -187,3 +382,5 @@ kernel void kernel_mul_mm_q4_k_f32_l4_lm(
          }
      }
  }
@@ -1432,10 +1446,10 @@ index a343b5c..4208991 100644
  #define TM 8
  #define TN 8
 diff --git a/ggml/src/ggml-opencl/kernels/mul_mm_q6_k_f32_l4_lm.cl b/ggml/src/ggml-opencl/kernels/mul_mm_q6_k_f32_l4_lm.cl
-index 3602c92..965dd24 100644
+index 3602c92..d1ebe65 100644
 --- a/ggml/src/ggml-opencl/kernels/mul_mm_q6_k_f32_l4_lm.cl
 +++ b/ggml/src/ggml-opencl/kernels/mul_mm_q6_k_f32_l4_lm.cl
-@@ -9,6 +9,139 @@
+@@ -9,6 +9,150 @@
  #define TM 4
  #define TN 8
  
@@ -1507,6 +1521,11 @@ index 3602c92..965dd24 100644
 +        acc[i] = 0.0f;
 +    }
 +
++    // The scale of 256 weights and the high bits (four tiles share their words)
++    // stay in registers until they change.
++    uint4 qhw = 0;
++    float dd = 0.0f;
++
 +    for (int block = 0; block < ne00; block += BK) {
 +        local float * oa = buf_a + row * BK + hf * 16;
 +        if (has_a) {
@@ -1516,9 +1535,15 @@ index 3602c92..965dd24 100644
 +            const int k   = (idx % 64) * 4;   // 0, 16 .. 240
 +            const int n   = k / 128;
 +            const uint lsh = ((k % 128) / 64) * 4, hsh = ((k % 128) / 32) * 2;
-+            const float d = (float)src0_d[ib] * (float)src0_s[ib*16 + k/16];
++            if (k < 32) {
++                dd = (float)src0_d[ib];
++            }
++            if (k % 128 < 32) {
++                qhw = vload4(0, (global uint *)(src0_qh + ib*64  + n*32 + k%32));
++            }
++            const float d = dd * (float)src0_s[ib*16 + k/16];
 +            const uint4 ql = (vload4(0, (global uint *)(src0_ql + ib*128 + n*64 + k%64)) >> lsh) & 0x0F0F0F0Fu;
-+            const uint4 qh = (vload4(0, (global uint *)(src0_qh + ib*64  + n*32 + k%32)) >> hsh) & 0x03030303u;
++            const uint4 qh = (qhw >> hsh) & 0x03030303u;
 +            const uint4 q  = ql | (qh << 4);
 +            for (int w = 0; w < 4; w++) {
 +                const uint4 b = ((uint4)(q[w]) >> (uint4)(0, 8, 16, 24)) & 0xFFu;
@@ -1575,7 +1600,7 @@ index 3602c92..965dd24 100644
  kernel void kernel_mul_mm_q6_k_f32_l4_lm(
      global uchar * src0_ql,
      global uchar * src0_qh,
-@@ -156,3 +289,5 @@ kernel void kernel_mul_mm_q6_k_f32_l4_lm(
+@@ -156,3 +300,5 @@ kernel void kernel_mul_mm_q6_k_f32_l4_lm(
          }
      }
  }

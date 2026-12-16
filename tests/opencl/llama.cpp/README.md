@@ -202,6 +202,7 @@ medians:
 | mesa-0071 and 0072 (local memory accesses joined) | 1679 | 1777 | 628 | 643 |
 | `f16` with the matrix instruction, K and Q not copied | 1953 | 2117 | 678 | 706 |
 | faster `cpy` and `rope` | 2200 | 2412 | 708 | 739 |
+| `q4_K`, `q6_K`: scales and shared weight words read once (means) | 2200 | 2412 | 741 | 764 |
 
 - The `f16` prompt kernel (attention) used to copy permuted K and Q into
   contiguous buffers first. Their rows are only apart, and the kernel takes

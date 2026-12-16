@@ -11,7 +11,7 @@ Tokens per second, Qwen2.5:
 |---|---|---|---|---|
 | 0.5B Q4_0 prompt (pp128 / pp512) | 920 | 2200 / 2412 | 3010 | 446 |
 | 0.5B Q4_0 generation | 42 to 54 | 102 | 179 | 21.6 |
-| 1.5B Q4_K_M prompt (pp128 / pp512) | 399 / 437 | 708 / 739 | 909 | 102 |
+| 1.5B Q4_K_M prompt (pp128 / pp512) | 399 / 437 | 741 / 764 | 909 | 102 |
 | 1.5B Q4_K_M generation | 28 | 54 | 76 | 24.8 |
 
 Start with a filled cache: 4 s (before: 20 to 50 s).
@@ -52,7 +52,7 @@ Next, in this order:
    token.
 4. Small kernels left: `add` 1.0 ms, `rope` 0.7 ms (1.5B, measured one after
    another; part of it already runs side by side).
-5. B2, the prompt speed: 1.5B pp512 went from 507 to 739 (macOS 909), 0.5B
+5. B2, the prompt speed: 1.5B pp512 went from 507 to 764 (macOS 909), 0.5B
    from 1447 to 2412 (macOS 3010).
    - The matrix kernels lost time to register moves: our compiler loaded each
      value from local memory alone (fixed in mesa-0072). 16-bit floats and a
@@ -60,9 +60,15 @@ Next, in this order:
      2190 GFLOPS).
    - `f16` uses the matrix instruction and reads K and Q in place.
    - `cpy` and `rope` cost almost nothing now.
-   Left on 1.5B (about 690 ms for 512 tokens): `q4_K` about 526 ms, `q6_K` 100,
-   `f16` 24, `swiglu` 20 (at the memory limit), `soft_max` 11. Only the matrix
-   kernels are worth more work: they run at 2190 of 3041 GFLOPS.
+   - Where the `q4_K` kernel's time goes (8960 x 1536, n = 512, 6.4 ms): the
+     multiplication alone runs at 2953 of 3041 GFLOPS. Filling the local tiles
+     costs 25%: about 1.15 ms reading memory, 0.7 ms storing. Reading scales
+     and shared weight words once instead of in every tile saves 4 to 6%.
+   - No gain: larger tiles (64x128 1832, 128x128 1518 GFLOPS against 2130 for
+     64x64), smaller depth (64x64x16 1761). Reading B ahead of the
+     multiplication falls to 1387, probably because of register pressure.
+   Left on 1.5B: `q4_K` about three quarters of the time, `q6_K` 14%, `f16` 3%,
+   `swiglu` 3% (at the memory limit), `soft_max` 2%.
 
 The rest of this file is the plan as first written.
 
