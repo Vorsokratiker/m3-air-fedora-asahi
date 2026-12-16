@@ -698,6 +698,36 @@ index 52a0192..56cff59 100644
  };
  
  ggml_backend_t ggml_backend_opencl_init(void) {
+diff --git a/ggml/src/ggml-opencl/kernels/add.cl b/ggml/src/ggml-opencl/kernels/add.cl
+index 509bf17..97fe458 100644
+--- a/ggml/src/ggml-opencl/kernels/add.cl
++++ b/ggml/src/ggml-opencl/kernels/add.cl
+@@ -76,9 +76,9 @@ kernel void kernel_add_row(
+     src1 = (global float4*)((global char*)src1 + offset1);
+     dst = (global float4*)((global char*)dst + offsetd);
+ 
+-    // This performs better than using %.
+-    uint gid = get_global_id(0);
+-    uint idx1 = gid - (gid/ne)*ne; // get_global_id(0) % ne
++    // Dimension 1 counts the rows, so no division is needed.
++    uint idx1 = get_global_id(0);
++    uint gid = get_global_id(1)*ne + idx1;
+     dst[gid] = src0[gid] + src1[idx1];
+ }
+ 
+@@ -165,9 +165,9 @@ kernel void kernel_add_row_f16(
+ ) {
+     dst = (global half4*)((global char*)dst + offsetd);
+ 
+-    // This performs better than using %.
+-    uint gid = get_global_id(0);
+-    uint idx1 = gid - (gid/ne)*ne; // get_global_id(0) % ne
++    // Dimension 1 counts the rows, so no division is needed.
++    uint idx1 = get_global_id(0);
++    uint gid = get_global_id(1)*ne + idx1;
+ 
+     half4 v0, v1;
+     if (type_src0 == 1) {
 diff --git a/ggml/src/ggml-opencl/kernels/argsort.cl b/ggml/src/ggml-opencl/kernels/argsort.cl
 index af4adc7..75fbdf9 100644
 --- a/ggml/src/ggml-opencl/kernels/argsort.cl
@@ -2565,9 +2595,72 @@ index 71d159f..938c3c8 100644
  }
 +#endif // GGML_OPENCL_SG32
 diff --git a/ggml/src/ggml-opencl/kernels/rope.cl b/ggml/src/ggml-opencl/kernels/rope.cl
-index 5b99d42..fd81199 100644
+index 5b99d42..9330312 100644
 --- a/ggml/src/ggml-opencl/kernels/rope.cl
 +++ b/ggml/src/ggml-opencl/kernels/rope.cl
+@@ -23,7 +23,7 @@ float2 rope_yarn(
+         // Get n-d magnitude scaling corrected for interpolation
+         mscale *= 1.0f + 0.1f * log(1.0f / freq_scale);
+     }
+-    return (float2)(cos(theta) * mscale, sin(theta) * mscale);
++    return (float2)(native_cos(theta) * mscale, native_sin(theta) * mscale);
+ }
+ 
+ // Apparently solving `n_rot = 2pi * x * base^((2 * max_pos_emb) / n_dims)` for x, we get
+@@ -87,7 +87,7 @@ kernel void kernel_rope_norm_f32(
+     int i2 = get_group_id(1);
+     int i1 = get_group_id(0);
+ 
+-    float2 corr_dims = rope_yarn_corr_dims(n_dims, n_ctx_orig, freq_base, beta_fast, beta_slow);
++    float2 corr_dims = ext_factor != 0.0f ? rope_yarn_corr_dims(n_dims, n_ctx_orig, freq_base, beta_fast, beta_slow) : (float2)(0.0f);
+ 
+     global int * pos = src1;
+ 
+@@ -99,7 +99,7 @@ kernel void kernel_rope_norm_f32(
+             int iw = i0 - n_offs; // relative idx
+             int ic = iw/2;
+ 
+-            float theta = theta_base * pow(freq_base, inv_ndims*iw);
++            float theta = theta_base * native_exp2(inv_ndims*iw*native_log2(freq_base));
+ 
+             float freq_factor = src2 != src0 ? src2[ic] : 1.0f;
+ 
+@@ -168,7 +168,7 @@ kernel void kernel_rope_norm_f16(
+     int i2 = get_group_id(1);
+     int i1 = get_group_id(0);
+ 
+-    float2 corr_dims = rope_yarn_corr_dims(n_dims, n_ctx_orig, freq_base, beta_fast, beta_slow);
++    float2 corr_dims = ext_factor != 0.0f ? rope_yarn_corr_dims(n_dims, n_ctx_orig, freq_base, beta_fast, beta_slow) : (float2)(0.0f);
+ 
+     global int * pos = src1;
+ 
+@@ -180,7 +180,7 @@ kernel void kernel_rope_norm_f16(
+             int iw = i0 - n_offs; // relative idx
+             int ic = iw/2;
+ 
+-            float theta = theta_base * pow(freq_base, inv_ndims*iw);
++            float theta = theta_base * native_exp2(inv_ndims*iw*native_log2(freq_base));
+ 
+             float freq_factor = src2 != src0 ? src2[ic] : 1.0f;
+ 
+@@ -249,7 +249,7 @@ kernel void kernel_rope_neox_f32(
+     int i2 = get_group_id(1);
+     int i1 = get_group_id(0);
+ 
+-    float2 corr_dims = rope_yarn_corr_dims(n_dims, n_ctx_orig, freq_base, beta_fast, beta_slow);
++    float2 corr_dims = ext_factor != 0.0f ? rope_yarn_corr_dims(n_dims, n_ctx_orig, freq_base, beta_fast, beta_slow) : (float2)(0.0f);
+ 
+     global int * pos = src1;
+ 
+@@ -261,7 +261,7 @@ kernel void kernel_rope_neox_f32(
+             int iw = i0 - n_offs; // relative idx
+             int ic = iw/2;
+ 
+-            const float theta = theta_base * pow(freq_base, inv_ndims*iw);
++            const float theta = theta_base * native_exp2(inv_ndims*iw*native_log2(freq_base));
+ 
+             const float freq_factor = src2 != src0 ? src2[ic] : 1.0f;
+ 
 @@ -285,6 +285,91 @@ kernel void kernel_rope_neox_f32(
      }
  }
@@ -2617,7 +2710,7 @@ index 5b99d42..fd81199 100644
 +    int i3 = get_group_id(2);
 +    int i2 = get_group_id(1);
 +
-+    float2 corr_dims = rope_yarn_corr_dims(n_dims, n_ctx_orig, freq_base, beta_fast, beta_slow);
++    float2 corr_dims = ext_factor != 0.0f ? rope_yarn_corr_dims(n_dims, n_ctx_orig, freq_base, beta_fast, beta_slow) : (float2)(0.0f);
 +
 +    global int * pos = src1;
 +
@@ -2629,7 +2722,7 @@ index 5b99d42..fd81199 100644
 +            int iw = i0 - n_offs; // relative idx
 +            int ic = iw/2;
 +
-+            const float theta = theta_base * pow(freq_base, inv_ndims*iw);
++            const float theta = theta_base * native_exp2(inv_ndims*iw*native_log2(freq_base));
 +
 +            const float freq_factor = src2 != src0 ? src2[ic] : 1.0f;
 +
@@ -2660,6 +2753,78 @@ index 5b99d42..fd81199 100644
  kernel void kernel_rope_neox_f16(
          global void * src0,
          ulong offset0,
+@@ -330,7 +415,7 @@ kernel void kernel_rope_neox_f16(
+     int i2 = get_group_id(1);
+     int i1 = get_group_id(0);
+ 
+-    float2 corr_dims = rope_yarn_corr_dims(n_dims, n_ctx_orig, freq_base, beta_fast, beta_slow);
++    float2 corr_dims = ext_factor != 0.0f ? rope_yarn_corr_dims(n_dims, n_ctx_orig, freq_base, beta_fast, beta_slow) : (float2)(0.0f);
+ 
+     global int * pos = src1;
+ 
+@@ -342,7 +427,7 @@ kernel void kernel_rope_neox_f16(
+             int iw = i0 - n_offs; // relative idx
+             int ic = iw/2;
+ 
+-            const float theta = theta_base * pow(freq_base, inv_ndims*iw);
++            const float theta = theta_base * native_exp2(inv_ndims*iw*native_log2(freq_base));
+ 
+             const float freq_factor = src2 != src0 ? src2[ic] : 1.0f;
+ 
+@@ -413,7 +498,7 @@ kernel void kernel_rope_multi_f32(
+     int i2 = get_group_id(1);
+     int i1 = get_group_id(0);
+ 
+-    float2 corr_dims = rope_yarn_corr_dims(n_dims, n_ctx_orig, freq_base, beta_fast, beta_slow);
++    float2 corr_dims = ext_factor != 0.0f ? rope_yarn_corr_dims(n_dims, n_ctx_orig, freq_base, beta_fast, beta_slow) : (float2)(0.0f);
+ 
+     global int * pos = src1;
+ 
+@@ -455,7 +540,7 @@ kernel void kernel_rope_multi_f32(
+                 }
+             }
+ 
+-            const float theta = theta_base * pow(freq_base, inv_ndims*iw);
++            const float theta = theta_base * native_exp2(inv_ndims*iw*native_log2(freq_base));
+ 
+             const float freq_factor = src2 != src0 ? src2[ic] : 1.0f;
+ 
+@@ -526,7 +611,7 @@ kernel void kernel_rope_multi_f16(
+     int i2 = get_group_id(1);
+     int i1 = get_group_id(0);
+ 
+-    float2 corr_dims = rope_yarn_corr_dims(n_dims, n_ctx_orig, freq_base, beta_fast, beta_slow);
++    float2 corr_dims = ext_factor != 0.0f ? rope_yarn_corr_dims(n_dims, n_ctx_orig, freq_base, beta_fast, beta_slow) : (float2)(0.0f);
+ 
+     global int * pos = src1;
+ 
+@@ -568,7 +653,7 @@ kernel void kernel_rope_multi_f16(
+                 }
+             }
+ 
+-            const float theta = theta_base * pow(freq_base, inv_ndims*iw);
++            const float theta = theta_base * native_exp2(inv_ndims*iw*native_log2(freq_base));
+ 
+             const float freq_factor = src2 != src0 ? src2[ic] : 1.0f;
+ 
+@@ -637,7 +722,7 @@ kernel void kernel_rope_vision_f32(
+     int i2 = get_group_id(1);
+     int i1 = get_group_id(0);
+ 
+-    float2 corr_dims = rope_yarn_corr_dims(n_dims, n_ctx_orig, freq_base, beta_fast, beta_slow);
++    float2 corr_dims = ext_factor != 0.0f ? rope_yarn_corr_dims(n_dims, n_ctx_orig, freq_base, beta_fast, beta_slow) : (float2)(0.0f);
+ 
+     global int * pos = src1;
+ 
+@@ -720,7 +805,7 @@ kernel void kernel_rope_vision_f16(
+     int i2 = get_group_id(1);
+     int i1 = get_group_id(0);
+ 
+-    float2 corr_dims = rope_yarn_corr_dims(n_dims, n_ctx_orig, freq_base, beta_fast, beta_slow);
++    float2 corr_dims = ext_factor != 0.0f ? rope_yarn_corr_dims(n_dims, n_ctx_orig, freq_base, beta_fast, beta_slow) : (float2)(0.0f);
+ 
+     global int * pos = src1;
+ 
 diff --git a/ggml/src/ggml-opencl/ops.h b/ggml/src/ggml-opencl/ops.h
 index 622d2ca..9f5a8a2 100644
 --- a/ggml/src/ggml-opencl/ops.h
@@ -2680,6 +2845,32 @@ index 622d2ca..9f5a8a2 100644
  };
  
  struct ggml_opencl_solve_tri_kernels {
+diff --git a/ggml/src/ggml-opencl/ops/add.cpp b/ggml/src/ggml-opencl/ops/add.cpp
+index e40269a..c0fc027 100644
+--- a/ggml/src/ggml-opencl/ops/add.cpp
++++ b/ggml/src/ggml-opencl/ops/add.cpp
+@@ -184,16 +184,16 @@ void ggml_cl_add(ggml_backend_t backend, const ggml_tensor * src0, const ggml_te
+     }
+ 
+     if (bcast_row) {
+-        int n = ggml_nelements(dst)/4;
+-        size_t global_work_size[] = {(size_t)n, 1, 1};
+-        size_t local_work_size[] = {64, 1, 1};
++        const size_t n = ne10/4;
++        size_t global_work_size[] = {n, (size_t)(ggml_nelements(dst)/ne10), 1};
++        size_t local_work_size[] = {MIN(64, n), 1, 1};
+ 
+         size_t * local_work_size_ptr = local_work_size;
+-        if (n % 64 != 0 && !backend_ctx->non_uniform_workgroups) {
++        if (n % local_work_size[0] != 0 && !backend_ctx->non_uniform_workgroups) {
+             local_work_size_ptr = nullptr;
+         }
+ 
+-        backend_ctx->enqueue_ndrange_kernel(kernel, 1, global_work_size, local_work_size_ptr, dst);
++        backend_ctx->enqueue_ndrange_kernel(kernel, 2, global_work_size, local_work_size_ptr, dst);
+     } else {
+         unsigned int nth = MIN(64, ne0);
+         size_t global_work_size[] = {(size_t)ne01*nth, (size_t)ne02, (size_t)ne03};
 diff --git a/ggml/src/ggml-opencl/ops/cpy.cpp b/ggml/src/ggml-opencl/ops/cpy.cpp
 index 59c7b23..cebd243 100644
 --- a/ggml/src/ggml-opencl/ops/cpy.cpp

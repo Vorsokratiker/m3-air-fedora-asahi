@@ -138,8 +138,8 @@ would reach 124 and 61 t/s; that measurement was made before mesa-0070.
 `test-backend-ops` over all ops does not finish: it crashes in `TOP_K`, whose
 kernel our compiler refuses (`__local` atomics). Up to there the failures are
 the same kinds with and without concurrent launches: `MUL_MAT_ID` with `q4_0`
-(which cases fail changes from run to run), three `f16` `ADD` just above the
-limit, and one `RMS_NORM_MUL_ROPE` case
+(which cases fail changes from run to run), one to four `f16` `ADD` just above
+the limit (random inputs), and one `RMS_NORM_MUL_ROPE` case
 (`reuse=MUL`): `rope.cl` takes `src2 == src0` to mean that there are no
 frequency factors, and this test passes the input itself as factors. That is
 in upstream llama.cpp and no model does it.
@@ -213,7 +213,16 @@ medians:
   instead of once per head: 311 us, now 57 (1.5B). It is used for more than
   one position; for a single token the old kernel is 1 to 2% faster.
 
-Generation is unchanged (about 107 and 54). Perplexity is unchanged with
+**Cheaper `rope` (2026-12-16).** It now uses `native_cos`, `native_sin` and
+`native_exp2`, and computes the YaRN limits only for YaRN models: 12 us per
+launch, now 6, for 56 launches per token. Measured with `../ropeacc.c` up to
+position 32768, the largest error is the same as with the library functions
+and the mean error is 25% larger. Other OpenCL devices may be less exact.
+`add` no longer divides to find its row, which changed nothing measurable.
+Without any `add` and `rope` a token would take only 3% less time, so the
+small kernels are done.
+
+Generation is about 107 and 55 (54 before `rope`). Perplexity is unchanged with
 batches and with one token per step. `test-backend-ops`: `MUL_MAT` 2777 pass
 (150 new cases with permuted inputs and tiles that are not full), `ROPE` 690,
 `CPY` 149, `CONT` 85, 0 fail. Over all ops the known failures above remain.

@@ -10,9 +10,9 @@ Tokens per second, Qwen2.5:
 | | before the plan | now | macOS | CPU |
 |---|---|---|---|---|
 | 0.5B Q4_0 prompt (pp128 / pp512) | 920 | 2200 / 2412 | 3010 | 446 |
-| 0.5B Q4_0 generation | 42 to 54 | 102 | 179 | 21.6 |
+| 0.5B Q4_0 generation | 42 to 54 | 107 | 179 | 21.6 |
 | 1.5B Q4_K_M prompt (pp128 / pp512) | 399 / 437 | 741 / 764 | 909 | 102 |
-| 1.5B Q4_K_M generation | 28 | 54 | 76 | 24.8 |
+| 1.5B Q4_K_M generation | 28 | 55 | 76 | 24.8 |
 
 Start with a filled cache: 4 s (before: 20 to 50 s).
 
@@ -54,8 +54,10 @@ Next, in this order:
    1.5B token reads 980 MB of weights, so 11.5 ms or 85 t/s is the ceiling.
 3. Done: `mul_mat_f16` for 64-wide heads (0.5B) 23.6 -> 15.5 us, 0.4 ms per
    token.
-4. Small kernels left: `add` 1.0 ms, `rope` 0.7 ms (1.5B, measured one after
-   another; part of it already runs side by side).
+4. Done: the small kernels. `rope` 12 -> 6 us per launch (cheaper sine, cosine
+   and power, same largest error). Leaving out every `add` and `rope` would save
+   only 3% of a token, so there is nothing left to gain here. The rest of the
+   gap to macOS is in the matrix-vector kernels (point 2).
 5. B2, the prompt speed: 1.5B pp512 went from 507 to 764 (macOS 909), 0.5B
    from 1447 to 2412 (macOS 3010).
    - The matrix kernels lost time to register moves: our compiler loaded each
