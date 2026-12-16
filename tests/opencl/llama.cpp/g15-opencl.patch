@@ -1883,10 +1883,10 @@ index aed1ce7..1e5f48a 100644
  }
 +#endif // GGML_OPENCL_SG32
 diff --git a/ggml/src/ggml-opencl/kernels/mul_mv_q4_k_f32_flat.cl b/ggml/src/ggml-opencl/kernels/mul_mv_q4_k_f32_flat.cl
-index 1c191f2..29f1747 100644
+index 1c191f2..f9e9496 100644
 --- a/ggml/src/ggml-opencl/kernels/mul_mv_q4_k_f32_flat.cl
 +++ b/ggml/src/ggml-opencl/kernels/mul_mv_q4_k_f32_flat.cl
-@@ -35,6 +35,83 @@ typedef struct {
+@@ -35,6 +35,89 @@ typedef struct {
      uchar qs[QK_K/2];           // 4-bit quants
  } block_q4_K;
  
@@ -1955,12 +1955,18 @@ index 1c191f2..29f1747 100644
 +        }
 +    }
 +    global float * o = (global float *)dst + im*ne0*ne1 + r1*ne0 + group_row;
++    float t[2*SG32_ROWS];
++#pragma unroll
 +    for (int r = 0; r < SG32_ROWS; r++) {
-+        const float t0 = sub_group_reduce_add(hl == 0 ? sumf[r] : 0.0f);
-+        const float t1 = sub_group_reduce_add(hl == 1 ? sumf[r] : 0.0f);
-+        if (lane == 0) {
-+            if (group_row + r < ne01) o[r] = t0;
-+            if (group_row + SG32_ROWS + r < ne01) o[SG32_ROWS + r] = t1;
++        t[r]             = sub_group_reduce_add(hl == 0 ? sumf[r] : 0.0f);
++        t[r + SG32_ROWS] = sub_group_reduce_add(hl == 1 ? sumf[r] : 0.0f);
++    }
++    if (lane == 0) {
++        if (group_row + N_DST <= ne01) {
++            vstore4((float4)(t[0], t[1], t[2], t[3]), 0, o);
++            vstore4((float4)(t[4], t[5], t[6], t[7]), 1, o);
++        } else {
++            for (int r = 0; group_row + r < ne01; r++) o[r] = t[r];
 +        }
 +    }
 +}
@@ -1970,7 +1976,7 @@ index 1c191f2..29f1747 100644
  #undef N_DST
  #undef N_SIMDGROUP
  #undef N_SIMDWIDTH
-@@ -42,7 +119,11 @@ typedef struct {
+@@ -42,7 +125,11 @@ typedef struct {
  #ifdef INTEL_GPU
  #define N_DST 16 // number of rows each SIMD group works on (Intel: 8->16, 2x further activation reuse; 32 spills registers)
  #define N_SIMDGROUP 1 // number of SIMD groups in a thread group
@@ -1982,7 +1988,7 @@ index 1c191f2..29f1747 100644
  #elif defined (ADRENO_GPU)
  #define N_DST 16
  #define N_SIMDGROUP 2
-@@ -203,3 +284,5 @@ kernel void kernel_mul_mv_q4_K_f32_flat(
+@@ -203,3 +290,5 @@ kernel void kernel_mul_mv_q4_K_f32_flat(
          }
      }
  }
@@ -2011,10 +2017,10 @@ index 819e519..e4b8632 100644
          global void * src0,
          ulong offset0,
 diff --git a/ggml/src/ggml-opencl/kernels/mul_mv_q6_k_f32_flat.cl b/ggml/src/ggml-opencl/kernels/mul_mv_q6_k_f32_flat.cl
-index 2cca533..c22d27a 100644
+index 2cca533..6d92cf4 100644
 --- a/ggml/src/ggml-opencl/kernels/mul_mv_q6_k_f32_flat.cl
 +++ b/ggml/src/ggml-opencl/kernels/mul_mv_q6_k_f32_flat.cl
-@@ -28,6 +28,113 @@
+@@ -28,6 +28,119 @@
  
  #define QK_K       256
  
@@ -2113,12 +2119,18 @@ index 2cca533..c22d27a 100644
 +    }
 +
 +    global float * o = dst + r1*ne0 + im*ne0*ne1 + group_row;
++    float t[2*SG32_ROWS];
++#pragma unroll
 +    for (int r = 0; r < SG32_ROWS; r++) {
-+        const float t0 = sub_group_reduce_add(hl == 0 ? sumf[r] : 0.0f);
-+        const float t1 = sub_group_reduce_add(hl == 1 ? sumf[r] : 0.0f);
-+        if (lane == 0) {
-+            if (group_row + r < ne01) o[r] = t0;
-+            if (group_row + SG32_ROWS + r < ne01) o[SG32_ROWS + r] = t1;
++        t[r]             = sub_group_reduce_add(hl == 0 ? sumf[r] : 0.0f);
++        t[r + SG32_ROWS] = sub_group_reduce_add(hl == 1 ? sumf[r] : 0.0f);
++    }
++    if (lane == 0) {
++        if (group_row + N_DST <= ne01) {
++            vstore4((float4)(t[0], t[1], t[2], t[3]), 0, o);
++            vstore4((float4)(t[4], t[5], t[6], t[7]), 1, o);
++        } else {
++            for (int r = 0; group_row + r < ne01; r++) o[r] = t[r];
 +        }
 +    }
 +}
@@ -2128,7 +2140,7 @@ index 2cca533..c22d27a 100644
  // ADRENO_OLD_COMPILER is defined by the host (-D) only for the Adreno E031
  // compilers older than E031.45, which miscompile several constructs this kernel
  // used (confirmed on E031.38 and E031.41; E031.45 is clean). Every other
-@@ -122,7 +229,11 @@ inline float block_q_6_K_dot_y_flat(
+@@ -122,7 +235,11 @@ inline float block_q_6_K_dot_y_flat(
  #ifdef INTEL_GPU
  #define N_DST 4
  #define N_SIMDGROUP 2
@@ -2140,7 +2152,7 @@ index 2cca533..c22d27a 100644
  #elif defined (ADRENO_GPU)
  #define N_DST 16
  #define N_SIMDGROUP 2
-@@ -136,6 +247,17 @@ REQD_SUBGROUP_SIZE_16
+@@ -136,6 +253,17 @@ REQD_SUBGROUP_SIZE_16
  #elif defined (ADRENO_GPU)
  REQD_SUBGROUP_SIZE_64
  #endif
@@ -2158,7 +2170,7 @@ index 2cca533..c22d27a 100644
  kernel void kernel_mul_mv_q6_K_f32_flat(
          global uchar * src0_ql,
          global uchar * src0_qh,
-@@ -270,3 +392,4 @@ kernel void kernel_mul_mv_q6_K_f32_flat(
+@@ -270,3 +398,4 @@ kernel void kernel_mul_mv_q6_K_f32_flat(
          }
      }
  }
@@ -2360,7 +2372,7 @@ index 1244cd8..f8ebfee 100644
  
      out_buf    = temp.data;
 diff --git a/ggml/src/ggml-opencl/ops/mul_mat.cpp b/ggml/src/ggml-opencl/ops/mul_mat.cpp
-index dbbd9ba..b402c01 100644
+index dbbd9ba..40f27d1 100644
 --- a/ggml/src/ggml-opencl/ops/mul_mat.cpp
 +++ b/ggml/src/ggml-opencl/ops/mul_mat.cpp
 @@ -1573,7 +1573,7 @@ static cl_mem ggml_cl_mul_mat_dequant_quant_to_f16(
@@ -2516,6 +2528,15 @@ index dbbd9ba..b402c01 100644
  
      int batch_stride_a = ne00*ne01;
      int batch_stride_b = ne10*ne11;
+@@ -3520,7 +3520,7 @@ static void ggml_cl_mv_f16_f32(ggml_backend_t backend, const ggml_tensor * src0,
+     } else if (adreno_use_lane_split && r2 >= 2 && ne00 > 128 && ne00 <= 256) {
+         kernel = backend_ctx->mul_mat.kernel_mul_mat_f16_f32_l4_dr_ls;
+         nrows  = 1;
+-    } else if (ne00 >= 128 && ne01 >= 8 && ne00%4 == 0) {
++    } else if ((ne00 >= 128 || (backend_ctx->sg32 && ne00 >= 32)) && ne01 >= 8 && ne00%4 == 0) {
+         // multi-output decode variants when Q is a single row
+         static const char * mm_force_l4_env = getenv("GGML_OPENCL_MM_F16_FORCE_L4");
+         static const bool mm_force_l4_on = (mm_force_l4_env != nullptr && mm_force_l4_env[0] != '0');
 @@ -4798,7 +4798,7 @@ static void ggml_cl_mv_q4_0_f32(ggml_backend_t backend, const ggml_tensor * src0
  
  #ifdef GGML_OPENCL_SOA_Q
