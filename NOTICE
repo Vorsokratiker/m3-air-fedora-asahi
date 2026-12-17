@@ -37,6 +37,9 @@ tests/opencl/llama.cpp/g15-opencl.patch changes llama.cpp
 (https://github.com/ggml-org/llama.cpp, MIT, Copyright The ggml authors)
 and is MIT licensed, like llama.cpp.
 
+tests/macos-gpu-matvec/llama-mv.metal contains kernels of llama.cpp unchanged (same source and
+license).
+
 scripts/build-m1n1-display.sh and scripts/install-display.sh use, without
 copying them here, display/m1n1.patch, display/start,
 display/check-reservations.py and display/j613-display.service from the
