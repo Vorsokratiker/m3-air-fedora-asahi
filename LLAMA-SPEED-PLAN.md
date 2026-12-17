@@ -20,12 +20,25 @@ sets the memory clock. macOS recordings (run U) showed 128 to 131 GB/s for
 
 Perplexity is unchanged (29.557 and 20.270).
 
-What is left against macOS, from run U:
+What is left against macOS. The same kernel on both systems (`own-mv.metal`,
+8960 x 1536, the same matrix every launch):
 
-1. Compiled code: `q4_K` on 8960 x 1536 takes 99 us here and 84 on macOS; with
-   all loads but no arithmetic 72 and 59. Compare Apple's compiled kernels with
-   ours.
-2. Launches: an empty one costs 2.6 us here and 0.6 to 1.5 on macOS.
+| | Linux | macOS |
+|---|---|---|
+| only the loads | 70 us | 83 |
+| only the arithmetic | 73 | 59 |
+| complete | 103 | 84 |
+| complete, 256 rows | 15 | 6 |
+
+- macOS overlaps loads and arithmetic completely, Linux only partly.
+- Per row of a large matrix both are about equal (10.6 and 10.3 ns). Linux
+  loses about 10 us per launch, whatever its size. The cause is not known.
+- Not the cause: number of registers (86, Apple 90) and number of operations.
+- Tried, no gain: a scheduler that keeps dependent instructions apart, as
+  Apple's code does. The arithmetic alone got 7% faster, llama.cpp's generation
+  did not change, and the 1.5B prompt lost 6%. Not adopted.
+- Open: Apple's loads use one pointer with fixed offsets where ours calculate
+  each address, and an empty launch costs 2.6 us against 0.6 to 1.5.
 
 ## Status, 2026-12-16
 
