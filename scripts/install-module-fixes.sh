@@ -17,6 +17,8 @@
 #   brcmfmac.ko           Wi-Fi with wpa_supplicant >= 2.12 (patch 0005)
 #   asahi.ko              G15 GPU driver: depth and stencil targets under one
 #                         page per side (patch 0006, with mesa-0005)
+#   g15_pmp_cpu.ko        the CPUs' memory requests to the PMP (0029); rerun
+#                         install-plasma-session.sh for the g15-load that uses it
 set -euo pipefail
 release=7.2.2-display-driver-g15
 mods=/usr/lib/modules/$release/kernel
@@ -30,6 +32,7 @@ list=(
     drivers/reset/reset-apple-cio.ko
     drivers/net/wireless/broadcom/brcm80211/brcmfmac/brcmfmac.ko
     drivers/gpu/drm/asahi/asahi.ko
+    drivers/gpu/drm/asahi/g15_pmp_cpu.ko
 )
 [[ $EUID == 0 ]] || { echo 'run with sudo' >&2; exit 1; }
 [[ -d $mods ]] || { echo "no $mods: install the G15 kernel first" >&2; exit 1; }

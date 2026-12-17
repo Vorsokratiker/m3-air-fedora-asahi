@@ -3,6 +3,30 @@
 Written 2026-12-15. Goal: bring llama.cpp (OpenCL through rusticl) on the
 G15 GPU close to macOS (Metal) on the same laptop.
 
+## Update, 2026-12-17: the memory was not at full speed
+
+The "85 GB/s ceiling" below was wrong. It was the state of this laptop without
+its power management processor (PMP), which runs the 8 MB system level cache and
+sets the memory clock. macOS recordings (run U) showed 128 to 131 GB/s for
+4 MB. Since kernel 0028 and 0029 the PMP runs on Linux too:
+
+| | before | now | macOS |
+|---|---|---|---|
+| GPU read, 4 MB | 80 GB/s | 112 | 128 to 131 |
+| GPU read, 256 MB | 82 to 86 | 94 | 85 to 94 |
+| CPU read, 4 threads | 77 | 98 | not measured |
+| 0.5B prompt (pp512) / generation (tg64) | 2412 / 111 | 2460 / 117 | - / 179 |
+| 1.5B prompt (pp512) / generation (tg64) | 764 / 55.6 | 778 / 58.3 | 909 (pp) / 76 |
+
+Perplexity is unchanged (29.557 and 20.270).
+
+What is left against macOS, from run U:
+
+1. Compiled code: `q4_K` on 8960 x 1536 takes 99 us here and 84 on macOS; with
+   all loads but no arithmetic 72 and 59. Compare Apple's compiled kernels with
+   ours.
+2. Launches: an empty one costs 2.6 us here and 0.6 to 1.5 on macOS.
+
 ## Status, 2026-12-16
 
 Tokens per second, Qwen2.5:
@@ -50,6 +74,7 @@ Next, in this order:
    per launch (a plain read loop: 85 GB/s plus about 7 us). Writing the eight
    sums at once saved 4 us on 8960 x 1536. No gain from: fewer or more rows per
    group, no bounds checks, smaller code.
+   (Wrong, see the update above: the PMP was off.)
    The 85 GB/s do not depend on CPU load (tested with idle and busy cores). One
    1.5B token reads 980 MB of weights, so 11.5 ms or 85 t/s is the ceiling.
    Looked at again in the night of 2026-12-16, no speedup found. One 1.5B

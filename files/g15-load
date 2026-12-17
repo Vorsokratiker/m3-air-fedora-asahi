@@ -20,12 +20,34 @@ fi
 # module refuses a repeated parameter and the GPU does not come up.
 # Refuses (ENODEV) unless this is a J613 whose iBoot loaded the macOS 14.7
 # GPU firmware; see kernel/README.md.
-modprobe g15_dt_overlay
+#
+# The power management processor (PMP) runs the 8 MB system level cache and
+# sets the memory clock: the GPU reads a third faster with it. g15_pmp starts
+# it, g15_pmp_cpu sends it the CPUs' memory requests (without them the CPUs
+# read at a quarter of their speed). The GPU reports to it only when it is
+# ready; otherwise everything loads as without it. To leave the PMP off:
+#   touch /etc/g15-load.no-pmp     (and reboot)
+pmp=
+if [ ! -e /etc/g15-load.no-pmp ] && modinfo g15_pmp_cpu >/dev/null 2>&1; then
+    modprobe g15_pmp remove_size=1
+    modprobe g15_dt_overlay pmp=1
+    if modprobe g15_pmp_cpu; then
+        for _ in $(seq 50); do
+            case "$(cat /sys/module/g15_pmp_cpu/parameters/state)" in
+                "ready 1 "*) pmp=g15_pmp_report_gfx=1; break ;;
+            esac
+            sleep 0.1
+        done
+    fi
+    [ -n "$pmp" ] || echo "the PMP did not get ready: loading the GPU without it" >&2
+else
+    modprobe g15_dt_overlay
+fi
 modprobe --ignore-install asahi g15_render_trial=1 g15_stage_delay_ms=0 \
     g15_recovery=1 g15_ordinary_compute=1 g15_render_user_vdm=1 g15_render_user_rt=1 \
     g15_render_user_regs=1 g15_render_mesa_shape=1 g15_render_bridge=1 \
     g15_render_user_bgeot=1 \
-    g15_job_timeout_ms=$(cat /etc/g15-load.timeout 2>/dev/null || echo 30000) \
+    g15_job_timeout_ms=$(cat /etc/g15-load.timeout 2>/dev/null || echo 30000) $pmp \
     $(cat /etc/g15-load.options 2>/dev/null)
 sleep 2
 grep -E '^(crashed|submissions)=' /sys/kernel/debug/asahi/g15_accounting
