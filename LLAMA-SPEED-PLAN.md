@@ -32,7 +32,11 @@ What is left against macOS. The same kernel on both systems (`own-mv.metal`,
 
 - macOS overlaps loads and arithmetic completely, Linux only partly.
 - Per row of a large matrix both are about equal (10.6 and 10.3 ns). Linux
-  loses about 10 us per launch, whatever its size. The cause is not known.
+  loses about 10 us per launch, whatever its size: the end of a launch waits
+  for its last thread, and a single thread takes 14 us for 1536 columns. The
+  barrier itself is the one macOS uses and costs nothing extra.
+- Next: for wide matrices, split the columns four ways instead of two
+  (1536 x 8960: 109 -> 101 us in a test kernel, results exact).
 - Not the cause: number of registers (86, Apple 90) and number of operations.
 - Tried, no gain: a scheduler that keeps dependent instructions apart, as
   Apple's code does. The arithmetic alone got 7% faster, llama.cpp's generation
