@@ -1,0 +1,3 @@
+#!/bin/bash
+# text-mode: choose the plain text console for the next start only; the start after that is the normal desktop again.
+sudo grub2-reboot 26621ae276134459a1e66018e2343ee1-7.2.2-display-driver-g15-text && echo "The next start goes into text mode. Restart now with: systemctl reboot"
