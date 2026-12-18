@@ -147,10 +147,10 @@ index 078bfd9..970cae2 100644
      // Check if a backend sampler has already sampled a token in which case we
      // return that token id directly.
 diff --git a/ggml/src/ggml-opencl/CMakeLists.txt b/ggml/src/ggml-opencl/CMakeLists.txt
-index e5bfc0c..2b9bf6f 100644
+index e5bfc0c..1c16712 100644
 --- a/ggml/src/ggml-opencl/CMakeLists.txt
 +++ b/ggml/src/ggml-opencl/CMakeLists.txt
-@@ -339,6 +339,10 @@ set(GGML_OPENCL_KERNELS
+@@ -339,6 +339,11 @@ set(GGML_OPENCL_KERNELS
      mul_mv_id_q8_0_f32_flat
      mul_mv_id_mxfp4_f32
      mul_mv_id_mxfp4_f32_flat
@@ -158,11 +158,12 @@ index e5bfc0c..2b9bf6f 100644
 +    mul_mv_sg32_f32_flat
 +    mul_mm_sg32_f32
 +    moe_tiles
++    mul_mv_f16_gqa8
      mul_mat_id_utils
      gemm_moe_q4_0_f32_ns
      gemm_moe_q4_0_q8_1_dp4a
 diff --git a/ggml/src/ggml-opencl/cl-common.cpp b/ggml/src/ggml-opencl/cl-common.cpp
-index 0d661e2..d6c9cef 100644
+index 0d661e2..83081fa 100644
 --- a/ggml/src/ggml-opencl/cl-common.cpp
 +++ b/ggml/src/ggml-opencl/cl-common.cpp
 @@ -160,7 +160,7 @@ static void transpose_2d(
@@ -199,7 +200,7 @@ index 0d661e2..d6c9cef 100644
      return compile_opts;
  }
  
-@@ -890,7 +901,51 @@ void load_cl_kernels(ggml_backend_opencl_context * backend_ctx) {
+@@ -890,7 +901,57 @@ void load_cl_kernels(ggml_backend_opencl_context * backend_ctx) {
      ggml_cl_load_kernels_mul_mat_id(backend_ctx);
      ggml_cl_load_kernels_mul_mat_adreno(backend_ctx);
      ggml_cl_load_kernels_unary_ext(backend_ctx);
@@ -246,6 +247,12 @@ index 0d661e2..d6c9cef 100644
 +    double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
 +    char name[160] = {0}, key[400];
 +    clGetKernelInfo(kernel, CL_KERNEL_FUNCTION_NAME, sizeof(name), name, NULL);
++    // G15_PROF_TG: only the single tokens, forget everything up to the last prompt batch
++    static const bool tg_only = getenv("G15_PROF_TG") != nullptr;
++    if (tg_only && strstr(name, "mul_mm_")) {
++        tab.m.clear();
++        return;
++    }
 +    const ggml_tensor * a = t ? t->src[0] : nullptr;
 +    snprintf(key, sizeof(key), "%-40s %-14s %-8s src0 %ldx%ldx%ld dst %ldx%ldx%ld", name, t ? ggml_op_desc(t) : "-", a ? ggml_type_name(a->type) : "-",
 +        a ? (long)a->ne[0] : 0, a ? (long)a->ne[1] : 0, a ? (long)a->ne[2] : 0, t ? (long)t->ne[0] : 0, t ? (long)t->ne[1] : 0, t ? (long)t->ne[2] : 0);
@@ -2648,6 +2655,83 @@ index 5cde55c..7b7d70b 100644
      }
      barrier(CLK_LOCAL_MEM_FENCE);
  
+diff --git a/ggml/src/ggml-opencl/kernels/mul_mv_f16_gqa8.cl b/ggml/src/ggml-opencl/kernels/mul_mv_f16_gqa8.cl
+new file mode 100644
+index 0000000..796cf80
+--- /dev/null
++++ b/ggml/src/ggml-opencl/kernels/mul_mv_f16_gqa8.cl
+@@ -0,0 +1,71 @@
++#pragma OPENCL EXTENSION cl_khr_fp16 : enable
++#pragma OPENCL EXTENSION cl_khr_subgroups : enable
++
++// Attention of single tokens with 8 query heads per key/value head, for Apple G15: the 8 heads are the columns of the
++// 8x8 subgroup matrix instruction, so the cache is read once for all of them, straight from global memory.
++// K*q: many rows, 256 columns or so. V*weights: few rows, as many columns as there are tokens; SPLIT subgroups then
++// share the same rows and each takes a part of the columns.
++#ifdef cl_mesa_simdgroup_matrix
++#ifndef SPLIT
++#define SPLIT 1
++#endif
++#define NB 4 // blocks of 8 rows per subgroup
++
++float2 simdgroup_matrix_fma_mesa(float2 a, float2 b, float2 c);
++
++kernel void kernel_mul_mv_f16_gqa8(
++        global const uchar * src0, ulong offset0, global const uchar * src1, ulong offset1, global uchar * dst, ulong offsetd,
++        int ne00, int ne01, int ne02, ulong nb01, ulong nb02, ulong nb03, ulong nb11, ulong nb12, ulong nb13, int ne0, int ne1) {
++    const uint lane = get_sub_group_local_id();
++    const uint mrow = ((lane >> 1) & 3) | ((lane >> 4) << 2);
++    const uint mcol = ((lane & 1) << 1) | (((lane >> 3) & 1) << 2);
++    const int part = get_local_id(1);
++    const int tok = get_group_id(1), kv = (uint) get_group_id(2) % (uint) ne02, i3 = (uint) get_group_id(2) / (uint) ne02;
++    const int r0 = get_group_id(0)*NB*8 + mrow;
++
++    // weights as pairs of halves, two neighbouring columns per lane
++    global const half2 * a[NB];
++#pragma unroll
++    for (int i = 0; i < NB; i++) {
++        a[i] = (global const half2 *) (src0 + offset0 + min(r0 + i*8, ne01 - 1)*nb01 + kv*nb02 + i3*nb03) + mcol/2;
++    }
++    global const uchar * q = src1 + offset1 + tok*nb11 + (kv*8 + mcol)*nb12 + i3*nb13;
++    global const float * q0 = (global const float *) q + mrow, * q1 = (global const float *) (q + nb12) + mrow;
++
++    float2 acc[NB];
++    for (int i = 0; i < NB; i++) acc[i] = 0.f;
++
++    // the columns in blocks of 8
++    const int nk = ne00/8, per = (nk + SPLIT - 1)/SPLIT;
++    const int k1 = min((part + 1)*per, nk);
++    for (int k = part*per; k < k1; k++) {
++        const float2 b = (float2) (q0[k*8], q1[k*8]);
++#pragma unroll
++        for (int i = 0; i < NB; i++) {
++            acc[i] = simdgroup_matrix_fma_mesa(convert_float2(a[i][k*4]), b, acc[i]);
++        }
++    }
++
++#if SPLIT > 1
++    local float2 sums[SPLIT*NB*32];
++#pragma unroll
++    for (int i = 0; i < NB; i++) sums[(part*NB + i)*32 + lane] = acc[i];
++    barrier(CLK_LOCAL_MEM_FENCE);
++    if (part != 0) return;
++#pragma unroll
++    for (int i = 0; i < NB; i++) {
++        float2 s = 0.f;
++        for (int p = 0; p < SPLIT; p++) s += sums[(p*NB + i)*32 + lane];
++        acc[i] = s;
++    }
++#endif
++    global float * o = (global float *) (dst + offsetd) + ((i3*ne02 + kv)*8 + mcol)*(long) ne1*ne0 + tok*ne0;
++    for (int i = 0; i < NB; i++) {
++        const int r = r0 + i*8;
++        if (r < ne01) {
++            o[r] = acc[i].s0;
++            o[(long) ne1*ne0 + r] = acc[i].s1;
++        }
++    }
++}
++#endif
 diff --git a/ggml/src/ggml-opencl/kernels/mul_mv_id_mxfp4_f32.cl b/ggml/src/ggml-opencl/kernels/mul_mv_id_mxfp4_f32.cl
 index 4c0755e..bc5f5da 100644
 --- a/ggml/src/ggml-opencl/kernels/mul_mv_id_mxfp4_f32.cl
@@ -5508,7 +5592,7 @@ index 0000000..a811b39
 +
 +#endif
 diff --git a/ggml/src/ggml-opencl/ops.h b/ggml/src/ggml-opencl/ops.h
-index 622d2ca..4ad982d 100644
+index 622d2ca..155d1a3 100644
 --- a/ggml/src/ggml-opencl/ops.h
 +++ b/ggml/src/ggml-opencl/ops.h
 @@ -188,6 +188,7 @@ struct ggml_opencl_rope_kernels {
@@ -5528,17 +5612,18 @@ index 622d2ca..4ad982d 100644
  };
  
  struct ggml_opencl_solve_tri_kernels {
-@@ -584,6 +587,9 @@ struct ggml_opencl_mul_mat_kernels {
+@@ -584,6 +587,10 @@ struct ggml_opencl_mul_mat_kernels {
      cl_kernel kernel_mul_mv_iq2_s_f32_flat;
      cl_kernel kernel_mul_mv_iq2_xs_f32;
      cl_kernel kernel_mul_mv_iq2_xs_f32_flat;
 +    cl_mem sg32_grid[6] = {}, sg32_sign[6] = {}, sg32_grid_f[6] = {}, sg32_sign_f[6] = {}; // codebooks and sign tables of mul_mv_sg32_f32_flat.cl
++    cl_kernel kernel_mul_mv_f16_gqa8[4] = {}; // 1, 2, 4 or 8 subgroups per row block; null without cl_mesa_simdgroup_matrix
 +    cl_kernel kernel_mul_mm_sg32[6] = {}; // null without cl_mesa_simdgroup_matrix
 +    cl_kernel kernel_mul_mv_sg32[6][4] = {}; // by ggml_cl_sg32_weights::type; 8 rows per subgroup, 1 row per lane, 8 rows per 2 or 4 subgroups
      cl_kernel kernel_mul_mv_iq2_xxs_f32;
      cl_kernel kernel_mul_mv_iq2_xxs_f32_flat;
      cl_kernel kernel_mul_mv_iq1_m_f32;
-@@ -901,6 +907,9 @@ struct ggml_opencl_mul_mat_id_kernels {
+@@ -901,6 +908,9 @@ struct ggml_opencl_mul_mat_id_kernels {
      cl_kernel kernel_mul_mv_id_q8_0_f32_flat;
      cl_kernel kernel_mul_mv_id_mxfp4_f32;
      cl_kernel kernel_mul_mv_id_mxfp4_f32_flat;
@@ -5548,7 +5633,7 @@ index 622d2ca..4ad982d 100644
  };
  
  void ggml_cl_init_fa_dims_table();
-@@ -984,7 +993,8 @@ void ggml_cl_pad(ggml_backend_t backend, const ggml_tensor * src0, ggml_tensor *
+@@ -984,7 +994,8 @@ void ggml_cl_pad(ggml_backend_t backend, const ggml_tensor * src0, ggml_tensor *
  void ggml_cl_upscale(ggml_backend_t backend, const ggml_tensor * src0, ggml_tensor * dst);
  void ggml_cl_timestep_embedding(ggml_backend_t backend, const ggml_tensor * src0, ggml_tensor * dst);
  void ggml_cl_flash_attn(ggml_backend_t backend, const ggml_tensor * q, const ggml_tensor * k, ggml_tensor * dst);
@@ -5773,7 +5858,7 @@ index bb650f8..1650077 100644
      backend_ctx->enqueue_ndrange_kernel(kernel, 3, global_work_size, local_work_size, dst);
  }
 diff --git a/ggml/src/ggml-opencl/ops/mul_mat.cpp b/ggml/src/ggml-opencl/ops/mul_mat.cpp
-index dbbd9ba..0a0c910 100644
+index dbbd9ba..3cf1d1f 100644
 --- a/ggml/src/ggml-opencl/ops/mul_mat.cpp
 +++ b/ggml/src/ggml-opencl/ops/mul_mat.cpp
 @@ -1573,7 +1573,7 @@ static cl_mem ggml_cl_mul_mat_dequant_quant_to_f16(
@@ -5987,10 +6072,65 @@ index dbbd9ba..0a0c910 100644
          // multi-output decode variants when Q is a single row
          static const char * mm_force_l4_env = getenv("GGML_OPENCL_MM_F16_FORCE_L4");
          static const bool mm_force_l4_on = (mm_force_l4_env != nullptr && mm_force_l4_env[0] != '0');
-@@ -4050,6 +4070,132 @@ static void ggml_cl_mv_iq3_xxs_f32(ggml_backend_t backend, const ggml_tensor * s
+@@ -4050,6 +4070,187 @@ static void ggml_cl_mv_iq3_xxs_f32(ggml_backend_t backend, const ggml_tensor * s
      backend_ctx->enqueue_ndrange_kernel(kernel, 3, global_work_size, local_work_size, dst);
  }
  
++// Attention of single tokens with 8 query heads per key/value head (mul_mv_f16_gqa8.cl)
++static bool ggml_cl_mv_f16_gqa8(ggml_backend_t backend, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
++    ggml_backend_opencl_context * backend_ctx = (ggml_backend_opencl_context *) backend->context;
++    static const bool off = getenv("GGML_OPENCL_GQA8") && !atoi(getenv("GGML_OPENCL_GQA8"));
++
++    GGML_TENSOR_LOCALS(int,      ne0, src0, ne);
++    GGML_TENSOR_LOCALS(cl_ulong, nb0, src0, nb);
++    GGML_TENSOR_LOCALS(int,      ne1, src1, ne);
++    GGML_TENSOR_LOCALS(cl_ulong, nb1, src1, nb);
++    GGML_TENSOR_LOCALS(int,      ne,  dst,  ne);
++
++    if (off || !backend_ctx->mul_mat.kernel_mul_mv_f16_gqa8[0] || src0->type != GGML_TYPE_F16 || src1->type != GGML_TYPE_F32 ||
++        ne12 != 8*ne02 || ne13 != ne03 || ne11 > 8 || ne00 % 8 != 0 || ne00 < 64 || ne01 < 32 ||
++        nb00 != sizeof(ggml_fp16_t) || nb10 != sizeof(float) || !ggml_is_contiguous(dst)) {
++        return false;
++    }
++    ggml_tensor_extra_cl * extra0 = (ggml_tensor_extra_cl *) src0->extra;
++    ggml_tensor_extra_cl * extra1 = (ggml_tensor_extra_cl *) src1->extra;
++    ggml_tensor_extra_cl * extrad = (ggml_tensor_extra_cl *) dst->extra;
++    const cl_ulong offset0 = extra0->offset + src0->view_offs;
++    const cl_ulong offset1 = extra1->offset + src1->view_offs;
++    const cl_ulong offsetd = extrad->offset + dst->view_offs;
++    if (offset0 % 4 != 0 || nb01 % 4 != 0 || nb02 % 4 != 0 || nb03 % 4 != 0) {
++        return false;
++    }
++
++    // about 130 subgroups keep the GPU busy, but a part should have some columns
++    const int blocks = (ne01 + 31)/32;
++    int v = 0;
++    while (v < 3 && (blocks*ne02*ne03*ne11 << v) < 128 && (ne00/8 >> v) >= 32) {
++        v++;
++    }
++    cl_kernel kernel = backend_ctx->mul_mat.kernel_mul_mv_f16_gqa8[v];
++    int i = 0;
++    CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_mem),   &extra0->data_device));
++    CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_ulong), &offset0));
++    CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_mem),   &extra1->data_device));
++    CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_ulong), &offset1));
++    CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_mem),   &extrad->data_device));
++    CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_ulong), &offsetd));
++    for (const int * x : { &ne00, &ne01, &ne02 }) {
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(int), x));
++    }
++    for (const cl_ulong * x : { &nb01, &nb02, &nb03, &nb11, &nb12, &nb13 }) {
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_ulong), x));
++    }
++    CL_CHECK(clSetKernelArg(kernel, i++, sizeof(int), &ne0));
++    CL_CHECK(clSetKernelArg(kernel, i++, sizeof(int), &ne1));
++
++    size_t global_work_size[] = { (size_t) blocks*32, (size_t) ne11 << v, (size_t) ne02*ne03 };
++    size_t local_work_size[]  = { 32, (size_t) 1 << v, 1 };
++    backend_ctx->enqueue_ndrange_kernel(kernel, 3, global_work_size, local_work_size, dst);
++    return true;
++}
++
 +// IQ types on 32-wide subgroups (mul_mv_sg32_f32_flat.cl)
 +static bool ggml_cl_mv_sg32(ggml_backend_t backend, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
 +    ggml_backend_opencl_context * backend_ctx = (ggml_backend_opencl_context *) backend->context;
@@ -6120,7 +6260,7 @@ index dbbd9ba..0a0c910 100644
  static void ggml_cl_mv_iq4_xs_f32(ggml_backend_t backend, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
      ggml_backend_opencl_context * backend_ctx = (ggml_backend_opencl_context *) backend->context;
  
-@@ -4798,7 +4944,7 @@ static void ggml_cl_mv_q4_0_f32(ggml_backend_t backend, const ggml_tensor * src0
+@@ -4798,7 +4999,7 @@ static void ggml_cl_mv_q4_0_f32(ggml_backend_t backend, const ggml_tensor * src0
  
  #ifdef GGML_OPENCL_SOA_Q
      if (backend_ctx->gpu_family == INTEL) {
@@ -6129,7 +6269,7 @@ index dbbd9ba..0a0c910 100644
          nth1 = 1;
  
          kernel = backend_ctx->mul_mat.kernel_mul_mat_q4_0_f32_8x_flat;
-@@ -5223,9 +5369,9 @@ static void ggml_cl_mv_q8_0_f32(ggml_backend_t backend, const ggml_tensor * src0
+@@ -5223,9 +5424,9 @@ static void ggml_cl_mv_q8_0_f32(ggml_backend_t backend, const ggml_tensor * src0
      // nth1 - number of subgroups per workgroup
      // ndst - number of output values per workgroup = output per subgroup * number of subgroups
      if (backend_ctx->gpu_family == INTEL) {
@@ -6142,7 +6282,7 @@ index dbbd9ba..0a0c910 100644
      } else if (backend_ctx->gpu_family == ADRENO) {
          nth0 = 64;
          nth1 = 2;
-@@ -5260,7 +5406,7 @@ static void ggml_cl_mv_q8_0_f32(ggml_backend_t backend, const ggml_tensor * src0
+@@ -5260,7 +5461,7 @@ static void ggml_cl_mv_q8_0_f32(ggml_backend_t backend, const ggml_tensor * src0
      // nth1 - number of subgroups per workgroup
      // ndst - number of output values per workgroup = output per subgroup * number of subgroups
      if (backend_ctx->gpu_family == INTEL) {
@@ -6151,7 +6291,7 @@ index dbbd9ba..0a0c910 100644
          nth1 = 2;
          ndst = nth1*4;
      } else if (backend_ctx->gpu_family == ADRENO) {
-@@ -5630,9 +5776,9 @@ static void ggml_cl_mv_q4_k_f32(ggml_backend_t backend, const ggml_tensor * src0
+@@ -5630,9 +5831,9 @@ static void ggml_cl_mv_q4_k_f32(ggml_backend_t backend, const ggml_tensor * src0
      kernel = backend_ctx->mul_mat.kernel_mul_mv_q4_K_f32_flat;
  
      if (backend_ctx->gpu_family == INTEL) {
@@ -6163,7 +6303,7 @@ index dbbd9ba..0a0c910 100644
      } else if (backend_ctx->gpu_family == ADRENO) {
          nth0 = 64;
          nth1 = 2;
-@@ -5741,7 +5887,7 @@ static void ggml_cl_mv_q5_k_f32(ggml_backend_t backend, const ggml_tensor * src0
+@@ -5741,7 +5942,7 @@ static void ggml_cl_mv_q5_k_f32(ggml_backend_t backend, const ggml_tensor * src0
          kernel = backend_ctx->mul_mat.kernel_mul_mv_q5_K_f32_flat;
  
      if (backend_ctx->gpu_family == INTEL) {
@@ -6172,7 +6312,7 @@ index dbbd9ba..0a0c910 100644
          nth1 = 1;
          ndst = 8; // 4->8 rows per subgroup (2x activation reuse)
      } else if (backend_ctx->gpu_family == ADRENO) {
-@@ -5853,9 +5999,9 @@ static void ggml_cl_mv_q6_k_f32(ggml_backend_t backend, const ggml_tensor * src0
+@@ -5853,9 +6054,9 @@ static void ggml_cl_mv_q6_k_f32(ggml_backend_t backend, const ggml_tensor * src0
      kernel = backend_ctx->mul_mat.kernel_mul_mv_q6_K_f32_flat;
  
      if (backend_ctx->gpu_family == INTEL) {
@@ -6185,8 +6325,19 @@ index dbbd9ba..0a0c910 100644
      } else if (backend_ctx->gpu_family == ADRENO) {
          nth0 = 64;
          nth1 = 2;
-@@ -6376,6 +6522,9 @@ void ggml_cl_mul_mat(ggml_backend_t backend, const ggml_tensor * src0, const ggm
-         ne11 > 1 && !f32_use_mv &&
+@@ -6371,11 +6572,19 @@ void ggml_cl_mul_mat(ggml_backend_t backend, const ggml_tensor * src0, const ggm
+                            src0t == GGML_TYPE_F32 && ne00 >= 256 && ne00 <= 1024 && ne00 % 16 == 0 && ne01 <= 512 && ne11 <= 16 &&
+                            ne02 == 1 && ne12 == 1 && ne13 == 1 &&
+                            ggml_is_contiguous(src0) && ggml_is_contiguous(src1) && (offset0 | offset1) % 16 == 0;
++    // A few tokens at once (speculative decoding): the 64-column tile of the matrix kernels costs several times as much
++    // as the matrix-vector kernels, which take all of them in one launch.
++    static const int small_batch = getenv("GGML_OPENCL_SMALL_BATCH") ? atoi(getenv("GGML_OPENCL_SMALL_BATCH")) : 8;
++    const bool few_columns = backend_ctx->sg32 && ne11 <= small_batch &&
++                             (src0t == GGML_TYPE_F32 || src0t == GGML_TYPE_F16 || src0t == GGML_TYPE_BF16);
+     if (src1t == GGML_TYPE_F32 &&
+         ne00 % 16 == 0 &&
+-        ne11 > 1 && !f32_use_mv &&
++        ne11 > 1 && !f32_use_mv && !few_columns &&
          !(a7x_f32lm_bypass && src0t == GGML_TYPE_F32 && ne11 > 8 &&
            backend_ctx->adreno_gen == ADRENO_GPU_GEN::A7X)) {
 +        if (ggml_cl_mm_sg32(backend, src0, src1, dst)) {
@@ -6195,10 +6346,13 @@ index dbbd9ba..0a0c910 100644
          switch(src0t) {
              case GGML_TYPE_F32:
                  if (ggml_cl_mm_f32_f32(backend, src0, src1, dst)) {
-@@ -6577,6 +6726,9 @@ void ggml_cl_mul_mat(ggml_backend_t backend, const ggml_tensor * src0, const ggm
+@@ -6577,6 +6786,12 @@ void ggml_cl_mul_mat(ggml_backend_t backend, const ggml_tensor * src0, const ggm
      }
  
      // use custom matrix x vector kernel
++    if (ggml_cl_mv_f16_gqa8(backend, src0, src1, dst)) {
++        return;
++    }
 +    if (ggml_cl_mv_sg32(backend, src0, src1, dst)) {
 +        return;
 +    }
@@ -6264,10 +6418,10 @@ index d0372d6..c4da18a 100644
                  CL_CHECK(clReleaseEvent(evt));
                  CL_CHECK(clReleaseKernel(export_grid));
 diff --git a/ggml/src/ggml-opencl/ops/mul_mat_id.cpp b/ggml/src/ggml-opencl/ops/mul_mat_id.cpp
-index 57e30fd..eec67f4 100644
+index 57e30fd..18167dc 100644
 --- a/ggml/src/ggml-opencl/ops/mul_mat_id.cpp
 +++ b/ggml/src/ggml-opencl/ops/mul_mat_id.cpp
-@@ -383,6 +383,110 @@ void ggml_cl_load_kernels_mul_mat_id(ggml_backend_opencl_context * backend_ctx)
+@@ -383,6 +383,119 @@ void ggml_cl_load_kernels_mul_mat_id(ggml_backend_opencl_context * backend_ctx)
          CL_CHECK(clReleaseProgram(prog));
          GGML_LOG_CONT(".");
      }
@@ -6292,9 +6446,13 @@ index 57e30fd..eec67f4 100644
 +        const std::string plan_src {
 +            #include "moe_tiles.cl.h"
 +        };
++        const std::string gqa_src {
++            #include "mul_mv_f16_gqa8.cl.h"
++        };
 +#else
 +        const std::string mm_src   = read_file("mul_mm_sg32_f32.cl");
 +        const std::string plan_src = read_file("moe_tiles.cl");
++        const std::string gqa_src  = read_file("mul_mv_f16_gqa8.cl");
 +#endif
 +        size_t ext_size = 0;
 +        CL_CHECK(clGetDeviceInfo(backend_ctx->device, CL_DEVICE_EXTENSIONS, 0, NULL, &ext_size));
@@ -6305,6 +6463,11 @@ index 57e30fd..eec67f4 100644
 +            cl_program prog = build_program_from_source(backend_ctx, plan_src.c_str(), compile_opts);
 +            CL_CHECK((backend_ctx->mul_mat_id.kernel_moe_tiles = clCreateKernel(prog, "kernel_moe_tiles", &err), err));
 +            CL_CHECK(clReleaseProgram(prog));
++            for (int v = 0; v < 4; ++v) {
++                prog = build_program_from_source(backend_ctx, gqa_src.c_str(), compile_opts + " -DSPLIT=" + std::to_string(1 << v));
++                CL_CHECK((backend_ctx->mul_mat.kernel_mul_mv_f16_gqa8[v] = clCreateKernel(prog, "kernel_mul_mv_f16_gqa8", &err), err));
++                CL_CHECK(clReleaseProgram(prog));
++            }
 +        }
 +        const char * names[6] = { "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ3_S", "IQ4_XS", "Q8_0" };
 +        for (int t = 0; t < 6; ++t) {
@@ -6378,7 +6541,7 @@ index 57e30fd..eec67f4 100644
  }
  
  static void moe_router_reoerder(ggml_backend_t backend, const ggml_tensor * src, int ne20) {
-@@ -783,7 +887,121 @@ static void ggml_cl_mul_mat_id_float(ggml_backend_t backend, const ggml_tensor *
+@@ -783,7 +896,121 @@ static void ggml_cl_mul_mat_id_float(ggml_backend_t backend, const ggml_tensor *
      backend_ctx->enqueue_ndrange_kernel(kernel, 3, global_work_size, local_work_size, dst);
  }
  
@@ -6500,7 +6663,7 @@ index 57e30fd..eec67f4 100644
      if (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16 || src0->type == GGML_TYPE_BF16) {
          ggml_cl_mul_mat_id_float(backend, src0, src1, dst);
          return;
-@@ -2173,7 +2391,7 @@ void ggml_cl_mul_mat_id(ggml_backend_t backend, const ggml_tensor * src0, const
+@@ -2173,7 +2400,7 @@ void ggml_cl_mul_mat_id(ggml_backend_t backend, const ggml_tensor * src0, const
              kernel = backend_ctx->mul_mat_id.kernel_mul_mv_id_q8_0_f32_flat;
  
              if (backend_ctx->gpu_family == INTEL) {
@@ -6509,7 +6672,7 @@ index 57e30fd..eec67f4 100644
                  nsg  = 2;
                  ndst = 4;
              } else if (backend_ctx->gpu_family == ADRENO) {
-@@ -2209,7 +2427,7 @@ void ggml_cl_mul_mat_id(ggml_backend_t backend, const ggml_tensor * src0, const
+@@ -2209,7 +2436,7 @@ void ggml_cl_mul_mat_id(ggml_backend_t backend, const ggml_tensor * src0, const
              kernel = backend_ctx->mul_mat_id.kernel_mul_mv_id_q8_0_f32;
  
              if (backend_ctx->gpu_family == INTEL) {
@@ -7292,7 +7455,7 @@ index 8499901..c1552d3 100644
      GGML_UNUSED(buffer);
  }
 diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
-index b7566e7..ad66f32 100644
+index b7566e7..309a7f5 100644
 --- a/tests/test-backend-ops.cpp
 +++ b/tests/test-backend-ops.cpp
 @@ -15127,6 +15127,21 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
@@ -7317,10 +7480,28 @@ index b7566e7..ad66f32 100644
      test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F16, GGML_TYPE_F32,  64, 2,  128, { 8,  1}, {1, 1}));
      test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F16, GGML_TYPE_F32,  83, 2,  128, { 8,  1}, {4, 1}));
      test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F16, GGML_TYPE_F32,  64, 2,   64, { 8,  1}, {4, 1}));
-@@ -16955,6 +16970,23 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+@@ -15373,6 +15388,12 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+     test_cases.emplace_back(new test_mul_mat_id_skip_all(GGML_TYPE_F32, GGML_TYPE_F32, 4, 2, false, 32, 600, 64, 0, false, true));
+     // more tokens than a GPU has SMs, a CUDA block zeroes the rows of several tokens
+     test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q4_0, GGML_TYPE_F32, 8, 4, false, 96, 600, 512, 0, false, true));
++    // attention of single tokens, 8 query heads per key/value head: K*q and V*weights
++    for (int n_kv : {64, 100, 256, 1000, 1032, 8448}) {
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F16, GGML_TYPE_F32, n_kv, 1, 256, {2, 1}, {8, 1}, {0, 2, 1, 3}));
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F16, GGML_TYPE_F32, 256, 1, n_kv, {2, 1}, {8, 1}));
++    }
++    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F16, GGML_TYPE_F32, 1000, 3, 128, {2, 3}, {8, 1}));
+     // n_used == n_mats, so every expert can be skipped
+     test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_F16, GGML_TYPE_F32, 4, 4, false, 512, 64, 256, 0, false, true));
+     test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_F16, GGML_TYPE_F32, 1, 1, false, 8, 16, 1, 0, false, true));
+@@ -16955,6 +16976,28 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
  static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
      std::vector<std::unique_ptr<test_case>> test_cases;
  
++    // attention of single tokens, 8 query heads per key/value head: K*q and V*weights
++    for (int n_kv : {512, 8448, 32768}) {
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F16, GGML_TYPE_F32, n_kv, 1, 256, {2, 1}, {8, 1}, {0, 2, 1, 3}));
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F16, GGML_TYPE_F32, 256, 1, n_kv, {2, 1}, {8, 1}));
++    }
 +    // matrix-vector shapes of Qwen4-35B-A3B (per token)
 +    for (auto [t, k, m] : std::initializer_list<std::tuple<ggml_type, int64_t, int64_t>>{
 +            {GGML_TYPE_Q4_K, 2048, 12288}, {GGML_TYPE_IQ4_XS, 2048, 12288}, {GGML_TYPE_IQ3_S, 2048, 12288}, {GGML_TYPE_Q5_K, 2048, 12288}, {GGML_TYPE_Q5_K, 4096, 2048},
