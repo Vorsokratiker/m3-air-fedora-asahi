@@ -57,6 +57,9 @@ What the patch does, all behind `GGML_OPENCL_ALLOW_UNKNOWN=1`:
   the compiler shuffle all live registers.
 - `gated_delta_net` adds up a column with one subgroup reduction (29 to
   5.6 ms for 512 tokens), `im2col` puts many channels into one work-group.
+- The server picks the next token from the top-k candidates only, when no
+  other sampler needs the full list (same output). The GPU waits 1.2 instead
+  of 1.9 ms per token; `LLAMA_NO_TOP_K_PREFILTER=1` turns it off.
 - `-DG15_SYNC_PROF=1` builds a timer that waits for every launch and writes
   the time per kernel to `$G15_PROF_OUT`.
 
@@ -257,3 +260,7 @@ of memory free; `-lzm on -lm mmap` leaves the 11.5 GB n-gram table on the SSD):
 
 `llama-server` needs `--ctx-checkpoints 4`: the default of 32 snapshots of
 about 60 MB each runs out of memory.
+
+On the fanless MacBook Air the firmware halves the power (22 to 11 W) for
+about 12 seconds whenever the machine gets hot, and generation drops to
+5 t/s meanwhile. Starting cool, the first drop came after several minutes.
