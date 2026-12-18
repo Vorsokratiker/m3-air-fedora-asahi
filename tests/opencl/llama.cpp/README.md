@@ -2,7 +2,7 @@
 
 `g15-opencl.patch` applies to llama.cpp `ead0e29` and lets its OpenCL
 backend run on the M3 GPU through rusticl (Mesa with mesa-0043 to
-mesa-0056, built with `-Dgallium-rusticl=true`, see the main README).
+mesa-0081, built with `-Dgallium-rusticl=true`, see the main README).
 
 What the patch does, all behind `GGML_OPENCL_ALLOW_UNKNOWN=1`:
 
@@ -42,6 +42,23 @@ What the patch does, all behind `GGML_OPENCL_ALLOW_UNKNOWN=1`:
 - `GGML_CL_TRACE=1` prints every kernel launch with its sizes;
   `GGML_CL_TIME=1` times each launch (around a `clFinish`, so each time
   includes one submit round trip) and prints a summary at exit.
+
+- Expert models (tested with Qwen4-35B-A3B at 2.6 bits per weight) run
+  completely on the GPU. New kernels for 32-wide subgroups, one source for
+  `IQ2_XXS`, `IQ2_XS`, `IQ2_S`, `IQ3_S` and `IQ4_XS`: matrix-vector
+  (`mul_mv_sg32_f32_flat.cl`), matrix-matrix with the subgroup matrix
+  instruction (`mul_mm_sg32_f32.cl`), both also as `MUL_MAT_ID`. The
+  codebooks are stored as 16-bit floats with the sign bits ready for an xor
+  (`sg32_tables.cl`, generated). For prompts, `moe_tiles.cl` sorts the
+  (token, expert) pairs by expert, so each weight is unpacked once for up to
+  32 tokens. `q5_K` gets the tuned `q4_K` code.
+- Matrix-vector kernels no longer branch on every row (`if (row < ne01)`):
+  rows past the end repeat the last one and are not stored. Each branch made
+  the compiler shuffle all live registers.
+- `gated_delta_net` adds up a column with one subgroup reduction (29 to
+  5.6 ms for 512 tokens), `im2col` puts many channels into one work-group.
+- `-DG15_SYNC_PROF=1` builds a timer that waits for every launch and writes
+  the time per kernel to `$G15_PROF_OUT`.
 
 Build and run:
 
@@ -229,3 +246,14 @@ Generation is about 107 and 55 (54 before `rope`). Perplexity is unchanged with
 batches and with one token per step. `test-backend-ops`: `MUL_MAT` 2777 pass
 (150 new cases with permuted inputs and tiles that are not full), `ROPE` 690,
 `CPY` 149, `CONT` 85, 0 fail. Over all ops the known failures above remain.
+
+Measured 2026-12-18 (Qwen4-35B-A3B, Ora 2.6 bpw, no desktop running, 14.4 GB
+of memory free; `-lzm on -lm mmap` leaves the 11.5 GB n-gram table on the SSD):
+
+| | prompt pp512 | generation tg64 |
+|---|---|---|
+| first run on the GPU | 69 t/s | 6.5 t/s |
+| with the kernels above and mesa-0080 | 180 t/s | 15.7 t/s |
+
+`llama-server` needs `--ctx-checkpoints 4`: the default of 32 snapshots of
+about 60 MB each runs out of memory.

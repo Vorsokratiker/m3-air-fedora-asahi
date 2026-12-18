@@ -128,6 +128,10 @@ fetch them. The other changes are files in this repository.
 | Mesa mesa-0076 | `mem_fence(CLK_LOCAL_MEM_FENCE)` is accepted. |
 | Mesa mesa-0077 | `sign(-0.0)` keeps its sign. |
 | Mesa mesa-0078 | OpenCL `printf` prints vectors of signed 8 and 16-bit and of 64-bit integers correctly. |
+| Mesa mesa-0079 | OpenCL buffers no longer share the 3.75 GB address range of the index buffers: models larger than that can be loaded onto the GPU (Qwen4-35B, 11 GB). |
+| Mesa mesa-0080 | Memory accesses with the same 64-bit base address share one register pair instead of copying it for every load. Matrix-vector kernels run 5 to 20 % faster, llama.cpp 0.5B generation 116.5 to 122.3 t/s, 1.5B 56.6 to 59.7. `ASAHI_G15_ADDRESS_PAIRS=0` turns it off. |
+| Mesa mesa-0081 | Fixes a memory leak: every copy done by a compute shader kept a reference to an upload buffer. llama.cpp with an expert model lost 0.5 MB per generated token. |
+| kmscon (`files/text-console`) | The text console showed only black: the M3 display controller treats pixels with alpha 0 as invisible, and kmscon writes XRGB pixels without alpha. The patch for kmscon 10.1.3 writes alpha 255; install it as `/usr/local/bin/kmscon` (SELinux type `kmscon_exec_t`) with the unit drop-in. The kernel's own console still has the problem. |
 | Mesa mesa-0045 | OpenCL conformance fixes: conversions to 8/16-bit integers and 16-bit packing compile, and half to int no longer gives 0 (a folded conversion read the half as a 32-bit float). OpenCL-CTS `test_basic`: 68 pass, 0 fail, 38 skip (images, fp64, optional). `ASAHI_G15_REJECT_DEBUG=1` names the instruction a rejected shader stopped at. |
 | Mesa mesa-0040 | Alpha-to-one (`GL_SAMPLE_ALPHA_TO_ONE`): the G15 gate no longer refuses it; the shader epilogue already supported it. 5 piglit tests fixed. |
 | Mesa mesa-0039 | RGBA32F colour targets (GPU-tiled, four tile words), and 4x MSAA with up to 16 bytes per sample (with kernel 0022), so 4x RGBA32F renders. piglit: the `gl_rgba32f-*` render tests, float fast clears and large float multisample textures now pass. |
@@ -172,7 +176,7 @@ First tested 2026-11-29, last updated 2026-12-11, on a MacBook Air M3 13",
   19.6 ms (876 GFLOPS), 16.7 ms (1030 GFLOPS) with 8x8 outputs per
   thread (both measured before 0025), or 6.3 ms (2712 GFLOPS) with the
   GPU's matrix multiply-add instruction (`GL_MESA_simdgroup_matrix`). OpenCL 3.1 through rusticl runs
-  (mesa-0043 to mesa-0078, optional build, step 5), and llama.cpp's OpenCL
+  (mesa-0043 to mesa-0081, optional build, step 5), and llama.cpp's OpenCL
   backend runs models on the GPU with a small patch
   (`tests/opencl/llama.cpp`); no Vulkan yet.
 - **Camera:** works in Kamoso with the camera patch. The kernel log says

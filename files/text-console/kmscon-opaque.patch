@@ -1,0 +1,35 @@
+--- /tmp/claude-1000/s/632675030447/scratchpad/orig.c	2026-12-18 08:26:11.228066905 +0100
++++ src/video/drm2d_render.c	2026-12-18 08:26:11.228889418 +0100
+@@ -88,12 +88,12 @@
+ 				r = req->br;
+ 				g = req->bg;
+ 				b = req->bb;
+-				out = (r << 16) | (g << 8) | b;
++				out = 0xff000000u | (r << 16) | (g << 8) | b;
+ 			} else if (src[i] == 255) {
+ 				r = req->fr;
+ 				g = req->fg;
+ 				b = req->fb;
+-				out = (r << 16) | (g << 8) | b;
++				out = 0xff000000u | (r << 16) | (g << 8) | b;
+ 			} else {
+ 				r = req->fr * src[i] + req->br * (255 - src[i]);
+ 				r += 0x80;
+@@ -106,7 +106,7 @@
+ 				b = req->fb * src[i] + req->bb * (255 - src[i]);
+ 				b += 0x80;
+ 				b = (b + (b >> 8)) >> 8;
+-				out = (r << 16) | (g << 8) | b;
++				out = 0xff000000u | (r << 16) | (g << 8) | b;
+ 			}
+ 
+ 			((uint32_t *)dst)[i] = out;
+@@ -131,7 +131,7 @@
+ 
+ 	while (height--) {
+ 		for (i = 0; i < width; ++i)
+-			((uint32_t *)dst)[i] = (r << 16) | (g << 8) | b;
++			((uint32_t *)dst)[i] = 0xff000000u | (r << 16) | (g << 8) | b;
+ 		dst += rb->stride;
+ 	}
+ 
