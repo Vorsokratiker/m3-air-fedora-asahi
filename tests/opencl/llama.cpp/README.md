@@ -2,7 +2,7 @@
 
 `g15-opencl.patch` applies to llama.cpp `ead0e29` and lets its OpenCL
 backend run on the M3 GPU through rusticl (Mesa with mesa-0043 to
-mesa-0081, built with `-Dgallium-rusticl=true`, see the main README).
+mesa-0082, built with `-Dgallium-rusticl=true`, see the main README).
 
 What the patch does, all behind `GGML_OPENCL_ALLOW_UNKNOWN=1`:
 
@@ -60,6 +60,15 @@ What the patch does, all behind `GGML_OPENCL_ALLOW_UNKNOWN=1`:
 - The server picks the next token from the top-k candidates only, when no
   other sampler needs the full list (same output). The GPU waits 1.2 instead
   of 1.9 ms per token; `LLAMA_NO_TOP_K_PREFILTER=1` turns it off.
+- `q8_0` matrix-vector products use the shared 32-wide kernel too. Matrices
+  with few, wide rows split their columns over 2 or 4 subgroups
+  (`SG32_SPLIT`), so that a launch keeps the whole GPU busy.
+- The expert kernel gets slot and token as separate dimensions: the 64-bit
+  remainder of the group id took 2000 instructions per thread.
+- Graphs of expert models are reordered too, so that independent nodes run at
+  the same time (`GGML_OPENCL_REORDER_MOE=0` turns it off).
+- `gated_delta_net` writes the new state of a single token straight into the
+  cache (`GGML_OPENCL_FUSE_STATE=0` turns it off).
 - `-DG15_SYNC_PROF=1` builds a timer that waits for every launch and writes
   the time per kernel to `$G15_PROF_OUT`.
 
@@ -71,7 +80,7 @@ git checkout ead0e29 && git apply /path/to/g15-opencl.patch
 cmake -B build-cl -DGGML_OPENCL=ON -DGGML_OPENCL_USE_ADRENO_KERNELS=OFF \
       -DGGML_OPENCL_EMBED_KERNELS=ON -DLLAMA_CURL=OFF -DCMAKE_BUILD_TYPE=Release
 cmake --build build-cl -j8 --target llama-bench llama-simple test-backend-ops
-RUSTICL_ENABLE=asahi OCL_ICD_FILENAMES=~/g15/mesa-cl/lib/libRusticlOpenCL.so.1 \
+ASAHI_G15_GRAPHICS=1 RUSTICL_ENABLE=asahi OCL_ICD_FILENAMES=~/g15/mesa-cl/lib/libRusticlOpenCL.so.1 \
 GGML_OPENCL_ALLOW_UNKNOWN=1 ./build-cl/bin/llama-bench -m model.gguf -ngl 99 -fa 0
 ```
 
@@ -256,7 +265,8 @@ of memory free; `-lzm on -lm mmap` leaves the 11.5 GB n-gram table on the SSD):
 | | prompt pp512 | generation tg64 |
 |---|---|---|
 | first run on the GPU | 69 t/s | 6.5 t/s |
-| with the kernels above and mesa-0080 | 180 t/s | 15.7 t/s |
+| with the new kernels and mesa-0080 | 180 t/s | 15.7 t/s |
+| with `QWEN4-SPEED-PLAN.md`, steps 2 to 4, and mesa-0082 | 183 t/s | 20.9 t/s |
 
 `llama-server` needs `--ctx-checkpoints 4`: the default of 32 snapshots of
 about 60 MB each runs out of memory.

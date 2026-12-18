@@ -13,6 +13,9 @@ if ! curl -sf -m 2 http://127.0.0.1:8080/health >/dev/null; then
   for i in $(seq 90); do curl -sf -m 2 http://127.0.0.1:8080/health >/dev/null && break; sleep 1; done
   curl -sf -m 2 http://127.0.0.1:8080/health >/dev/null || { echo "The model did not start, see ~/.local/share/qwen-local.log"; systemctl --user stop llama-gpu.scope 2>/dev/null; exit 1; }
 fi
+if [ -n "$started" ] && grep -q 'could find any OpenCL devices' "$HOME/.local/share/qwen-local.log"; then
+  echo "Warning: the GPU was not found, the model runs on the slow processor."
+fi
 trap '[ -n "$started" ] && systemctl --user stop llama-gpu.scope 2>/dev/null' EXIT
 trap : INT
 qwen "$@"
