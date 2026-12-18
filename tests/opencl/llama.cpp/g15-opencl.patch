@@ -147,10 +147,10 @@ index 078bfd9..970cae2 100644
      // Check if a backend sampler has already sampled a token in which case we
      // return that token id directly.
 diff --git a/ggml/src/ggml-opencl/CMakeLists.txt b/ggml/src/ggml-opencl/CMakeLists.txt
-index e5bfc0c..1c16712 100644
+index e5bfc0c..5694b86 100644
 --- a/ggml/src/ggml-opencl/CMakeLists.txt
 +++ b/ggml/src/ggml-opencl/CMakeLists.txt
-@@ -339,6 +339,11 @@ set(GGML_OPENCL_KERNELS
+@@ -339,6 +339,12 @@ set(GGML_OPENCL_KERNELS
      mul_mv_id_q8_0_f32_flat
      mul_mv_id_mxfp4_f32
      mul_mv_id_mxfp4_f32_flat
@@ -159,11 +159,12 @@ index e5bfc0c..1c16712 100644
 +    mul_mm_sg32_f32
 +    moe_tiles
 +    mul_mv_f16_gqa8
++    mul_mv_sg32_cols
      mul_mat_id_utils
      gemm_moe_q4_0_f32_ns
      gemm_moe_q4_0_q8_1_dp4a
 diff --git a/ggml/src/ggml-opencl/cl-common.cpp b/ggml/src/ggml-opencl/cl-common.cpp
-index 0d661e2..83081fa 100644
+index 0d661e2..0e23e31 100644
 --- a/ggml/src/ggml-opencl/cl-common.cpp
 +++ b/ggml/src/ggml-opencl/cl-common.cpp
 @@ -160,7 +160,7 @@ static void transpose_2d(
@@ -200,7 +201,7 @@ index 0d661e2..83081fa 100644
      return compile_opts;
  }
  
-@@ -890,7 +901,57 @@ void load_cl_kernels(ggml_backend_opencl_context * backend_ctx) {
+@@ -890,7 +901,58 @@ void load_cl_kernels(ggml_backend_opencl_context * backend_ctx) {
      ggml_cl_load_kernels_mul_mat_id(backend_ctx);
      ggml_cl_load_kernels_mul_mat_adreno(backend_ctx);
      ggml_cl_load_kernels_unary_ext(backend_ctx);
@@ -221,6 +222,7 @@ index 0d661e2..83081fa 100644
 +        case GGML_TYPE_IQ3_S:   { auto * e = (ggml_tensor_extra_cl_iq3_s   *) extra; w = { 3, e->qs, e->sg,  e->qh, e->sc, e->d }; return true; }
 +        case GGML_TYPE_IQ4_XS:  { auto * e = (ggml_tensor_extra_cl_iq4_xs  *) extra; w = { 4, e->qs, e->sl,  e->sh, e->qs, e->d }; return true; }
 +        case GGML_TYPE_Q8_0:    { auto * e = (ggml_tensor_extra_cl_q8_0    *) extra; w = { 5, e->q,  e->q,   e->q,  e->q,  e->d }; return true; }
++        case GGML_TYPE_Q4_K:    { auto * e = (ggml_tensor_extra_cl_q4_K    *) extra; w = { 6, e->q,  e->s,   e->dm, e->q,  e->d }; return true; }
 +        default: return false;
 +    }
 +}
@@ -260,7 +262,7 @@ index 0d661e2..83081fa 100644
 +}
 +#endif
 diff --git a/ggml/src/ggml-opencl/cl-common.h b/ggml/src/ggml-opencl/cl-common.h
-index e9acafd..ddd8da7 100644
+index e9acafd..307b1c7 100644
 --- a/ggml/src/ggml-opencl/cl-common.h
 +++ b/ggml/src/ggml-opencl/cl-common.h
 @@ -10,6 +10,209 @@
@@ -572,12 +574,12 @@ index e9acafd..ddd8da7 100644
 +
 +// Weight buffers of the types handled by mul_mv_sg32_f32_flat.cl, in its argument order
 +struct ggml_cl_sg32_weights {
-+    int type = 0; // 0: IQ2_XXS, 1: IQ2_XS, 2: IQ2_S, 3: IQ3_S, 4: IQ4_XS, 5: Q8_0
++    int type = 0; // 0: IQ2_XXS, 1: IQ2_XS, 2: IQ2_S, 3: IQ3_S, 4: IQ4_XS, 5: Q8_0, 6: Q4_K (MUL_MAT_ID only)
 +    cl_mem p0, p1, p2, p3, d;
 +};
 +bool ggml_cl_sg32_get_weights(const ggml_tensor * src0, ggml_cl_sg32_weights & w);
 diff --git a/ggml/src/ggml-opencl/ggml-opencl.cpp b/ggml/src/ggml-opencl/ggml-opencl.cpp
-index 52a0192..64d1633 100644
+index 52a0192..72aebde 100644
 --- a/ggml/src/ggml-opencl/ggml-opencl.cpp
 +++ b/ggml/src/ggml-opencl/ggml-opencl.cpp
 @@ -648,6 +648,9 @@ static bool ggml_opencl_is_device_supported(ggml_backend_dev_t dev) {
@@ -1006,7 +1008,7 @@ index 52a0192..64d1633 100644
                  }
              }
 +            if (op->src[0]->type == GGML_TYPE_IQ2_XXS || op->src[0]->type == GGML_TYPE_IQ2_XS || op->src[0]->type == GGML_TYPE_IQ2_S ||
-+                op->src[0]->type == GGML_TYPE_IQ3_S   || op->src[0]->type == GGML_TYPE_IQ4_XS) {
++                op->src[0]->type == GGML_TYPE_IQ3_S   || op->src[0]->type == GGML_TYPE_IQ4_XS || (backend_ctx->sg32 && op->src[0]->type == GGML_TYPE_Q4_K)) {
 +                // 32-wide subgroups only (Apple G15 via rusticl)
 +                return backend_ctx->sg32 &&
 +                       op->src[1]->type == GGML_TYPE_F32 && op->src[1]->nb[0] == sizeof(float) &&
@@ -3662,12 +3664,189 @@ index 71d159f..938c3c8 100644
      }
  }
 +#endif // GGML_OPENCL_SG32
+diff --git a/ggml/src/ggml-opencl/kernels/mul_mv_sg32_cols.cl b/ggml/src/ggml-opencl/kernels/mul_mv_sg32_cols.cl
+new file mode 100644
+index 0000000..4989305
+--- /dev/null
++++ b/ggml/src/ggml-opencl/kernels/mul_mv_sg32_cols.cl
+@@ -0,0 +1,171 @@
++#pragma OPENCL EXTENSION cl_khr_fp16 : enable
++#pragma OPENCL EXTENSION cl_khr_subgroups : enable
++
++// Matrix times 2 to 8 vectors for Apple G15 (the few tokens of a speculative decoding step), with the 8x8 subgroup matrix
++// instruction d = a*b + c straight from global memory: up to 8 vectors take the time of one. Types: SG32_IQ3_S, SG32_IQ4_XS,
++// SG32_Q8_0, SG32_Q5_K, buffers as in mul_mv_sg32_f32_flat.cl (Q5_K: p0 low bits, p1 scales, p2 scale of the mins, p3
++// fifth bits). sg32_tables.cl is prepended.
++//
++// A lane holds two neighbouring elements of a row of each matrix. The order of the 32 columns of a sub-block is free as
++// long as weights and activations agree, so it is chosen such that the weights of a lane come from its own bytes:
++// four lanes share a row, each unpacks 8 weights, two for each of 4 matrix blocks.
++#ifdef cl_mesa_simdgroup_matrix
++#define QK_K 256
++#define NB 4 // blocks of 8 rows per subgroup
++
++#if defined(SG32_IQ3_S)
++typedef uint2 grid_t;
++#elif defined(SG32_IQ4_XS)
++typedef float2 grid_t;
++#else
++typedef uint4 grid_t;
++#endif
++
++float2 simdgroup_matrix_fma_mesa(float2 a, float2 b, float2 c);
++
++kernel void kernel_mul_mv_sg32_cols(
++        global const grid_t * G, global const uint4 * S, global uchar * p0, global uchar * p1, global uchar * p2, global uchar * p3, global half * d,
++        uint b_off, global uchar * src1, ulong offset1, global uchar * dst, ulong offsetd,
++        int ne00, int ne01, int ne11, ulong nb11, ulong nb1
++#ifdef SPLIT // only then: work-groups with local memory run far fewer at a time
++        , local float2 * sums
++#endif
++        ) {
++    const uint lane = get_sub_group_local_id();
++    const uint mrow = ((lane >> 1) & 3) | ((lane >> 4) << 2);
++    const uint mcol = ((lane & 1) << 1) | (((lane >> 3) & 1) << 2);
++    const uint l = mcol/2;              // which of the four lanes of a weight row
++    const uint bl = mrow/2, be = mrow%2; // the column of this lane's activations: lane bl, element be
++#ifdef SPLIT
++    const int part = get_local_id(1), split = get_local_size(1);
++#else
++    const int part = 0, split = 1;
++#endif
++    const int nb = ne00/QK_K;
++    const int r0 = get_group_id(0)*NB*8 + mrow;
++
++    // activations of the tokens mcol and mcol + 1; missing tokens are zero
++    global const float * y0 = (global const float *) (src1 + offset1 + min((int) mcol,     ne11 - 1)*nb11);
++    global const float * y1 = (global const float *) (src1 + offset1 + min((int) mcol + 1, ne11 - 1)*nb11);
++    const float2 on = (float2) ((int) mcol < ne11 ? 1.f : 0.f, (int) mcol + 1 < ne11 ? 1.f : 0.f);
++
++    uint row[NB]; // first super block of the row; rows past the end repeat the last one and are not stored
++    float2 acc[NB];
++#pragma unroll
++    for (int i = 0; i < NB; i++) {
++        row[i] = b_off + min(r0 + i*8, ne01 - 1)*nb;
++        acc[i] = 0.f;
++    }
++
++    for (int ib = part; ib < nb; ib += split) {
++        // the scales of the super blocks
++        float db[NB];
++        uint s0[NB];
++#if !defined(SG32_Q8_0)
++        uint s1[NB];
++#endif
++#if defined(SG32_Q5_K)
++        uint s2[NB];
++        float dm[NB];
++#endif
++#pragma unroll
++        for (int i = 0; i < NB; i++) {
++            const uint b = row[i] + ib;
++#if defined(SG32_IQ4_XS)
++            db[i] = convert_float(d[b]); s0[i] = ((global uint *) p1)[b]; s1[i] = ((global ushort *) p2)[b];
++#elif defined(SG32_IQ3_S)
++            db[i] = convert_float(d[b]); s0[i] = ((global uint *) p3)[b]; s1[i] = 0;
++#elif defined(SG32_Q5_K)
++            db[i] = convert_float(d[b]); dm[i] = convert_float(((global half *) p2)[b]);
++            const uint3 s = vload3(b, (global uint *) p1);
++            s0[i] = s.s0; s1[i] = s.s1; s2[i] = s.s2;
++#endif
++        }
++        for (int it = 0; it < 8; it++) {
++            const uint k = ib*QK_K + it*32;
++            float2 b0, b1, b2, b3;
++#if defined(SG32_IQ4_XS) // byte j holds the columns j and 16 + j
++            const uint ky = k/4 + bl + be*4;
++            const float4 u = ((global const float4 *) y0)[ky]*on.x, v = ((global const float4 *) y1)[ky]*on.y;
++            b0 = (float2) (u.s0, v.s0); b1 = (float2) (u.s1, v.s1); b2 = (float2) (u.s2, v.s2); b3 = (float2) (u.s3, v.s3);
++#else // four columns in a row, twice
++            const uint ky = k/4 + bl;
++            float4 u = ((global const float4 *) y0)[ky]*on.x, v = ((global const float4 *) y1)[ky]*on.y;
++            b0 = be ? (float2) (u.s1, v.s1) : (float2) (u.s0, v.s0); b1 = be ? (float2) (u.s3, v.s3) : (float2) (u.s2, v.s2);
++            u = ((global const float4 *) y0)[ky + 4]*on.x; v = ((global const float4 *) y1)[ky + 4]*on.y;
++            b2 = be ? (float2) (u.s1, v.s1) : (float2) (u.s0, v.s0); b3 = be ? (float2) (u.s3, v.s3) : (float2) (u.s2, v.s2);
++#endif
++#pragma unroll
++            for (int i = 0; i < NB; i++) {
++                const uint b = row[i] + ib;
++#if defined(SG32_IQ4_XS) || defined(SG32_IQ3_S)
++                float2 a0, a1, a2, a3;
++                float scale;
++#if defined(SG32_IQ4_XS)
++                const uint q = ((global uint *) p0)[32*b + 4*it + l];
++                a0 = G[q & 0xFF]; a1 = G[(q >> 8) & 0xFF]; a2 = G[(q >> 16) & 0xFF]; a3 = G[q >> 24];
++                scale = (float) ((int) (((s0[i] >> (4*it)) & 15) | (((s1[i] >> (2*it)) & 3) << 4)) - 32);
++#else
++                const uint e = 8*b + it;
++                const uint h = p2[e], sg = ((global uint *) p1)[e] >> (4*l);
++                const uint2 g0 = G[p0[8*e + l]     | ((h << (8 - l)) & 256)] ^ S[sg & 15].lo;
++                const uint2 g1 = G[p0[8*e + l + 4] | ((h << (4 - l)) & 256)] ^ S[(sg >> 16) & 15].lo;
++                a0 = convert_float2(as_half2(g0.s0)); a1 = convert_float2(as_half2(g0.s1));
++                a2 = convert_float2(as_half2(g1.s0)); a3 = convert_float2(as_half2(g1.s1));
++                scale = (float) (1 + 2*((s0[i] >> (4*it)) & 15));
++#endif
++                float2 t = simdgroup_matrix_fma_mesa(a0, b0, (float2) (0.f));
++                t = simdgroup_matrix_fma_mesa(a1, b1, t);
++                t = simdgroup_matrix_fma_mesa(a2, b2, t);
++                t = simdgroup_matrix_fma_mesa(a3, b3, t);
++                acc[i] += t*(scale*db[i]);
++#else
++                uint2 w;
++                float scale, off;
++#if defined(SG32_Q8_0)
++                w = (uint2) (((global uint *) p0)[64*b + 8*it + l], ((global uint *) p0)[64*b + 8*it + l + 4]) ^ 0x80808080u;
++                const uint4 m = (uint4) (0xFF, 0xFF00, 0xFF0000, 0xFF000000);
++                scale = convert_float(d[8*b + it]);
++                off   = -128.0f*scale;
++#else
++                const uint2 j = (uint2) (l, l + 4);
++                const uint qi = 32*b + 8*(it/2), hi = 8*b;
++                w = ((uint2) (((global uint *) p0)[qi + j.s0], ((global uint *) p0)[qi + j.s1]) >> (4*(it & 1))) & 0x0F0F0F0Fu;
++                w |= (((uint2) (((global uint *) p3)[hi + j.s0], ((global uint *) p3)[hi + j.s1]) >> it) & 0x01010101u) << 4;
++                const uint4 m = (uint4) (0x1F, 0x1F00, 0x1F0000, 0x1F000000);
++                const uint sh = 8*(it & 3);
++                const uint sc = it < 4 ? (s0[i] >> sh) & 0x3F : ((s2[i] >> sh) & 0x0F)       | (((s0[i] >> sh) & 0xC0) >> 2);
++                const uint mi = it < 4 ? (s1[i] >> sh) & 0x3F : ((s2[i] >> (sh + 4)) & 0x0F) | (((s1[i] >> sh) & 0xC0) >> 2);
++                scale = (float) sc*db[i];
++                off   = -(float) mi*dm[i];
++#endif
++                const float4 f = scale*(float4) (1.0f, 1.0f/256, 1.0f/65536, 1.0f/16777216);
++                const float4 x = convert_float4(w.s0 & m)*f + off, z = convert_float4(w.s1 & m)*f + off;
++                acc[i] = simdgroup_matrix_fma_mesa(x.lo, b0, acc[i]);
++                acc[i] = simdgroup_matrix_fma_mesa(x.hi, b1, acc[i]);
++                acc[i] = simdgroup_matrix_fma_mesa(z.lo, b2, acc[i]);
++                acc[i] = simdgroup_matrix_fma_mesa(z.hi, b3, acc[i]);
++#endif
++            }
++        }
++    }
++
++#ifdef SPLIT
++#pragma unroll
++        for (int i = 0; i < NB; i++) sums[(part*NB + i)*32 + lane] = acc[i];
++        barrier(CLK_LOCAL_MEM_FENCE);
++        if (part != 0) return;
++        for (int p = 1; p < split; p++) {
++#pragma unroll
++            for (int i = 0; i < NB; i++) acc[i] += sums[(p*NB + i)*32 + lane];
++        }
++#endif
++    global float * o0 = (global float *) (dst + offsetd + mcol*nb1), * o1 = (global float *) (dst + offsetd + (mcol + 1)*nb1);
++#pragma unroll
++    for (int i = 0; i < NB; i++) {
++        const int r = r0 + i*8;
++        if (r < ne01 && (int) mcol     < ne11) o0[r] = acc[i].s0;
++        if (r < ne01 && (int) mcol + 1 < ne11) o1[r] = acc[i].s1;
++    }
++}
++#endif
 diff --git a/ggml/src/ggml-opencl/kernels/mul_mv_sg32_f32_flat.cl b/ggml/src/ggml-opencl/kernels/mul_mv_sg32_f32_flat.cl
 new file mode 100644
-index 0000000..a9bc475
+index 0000000..5837da7
 --- /dev/null
 +++ b/ggml/src/ggml-opencl/kernels/mul_mv_sg32_f32_flat.cl
-@@ -0,0 +1,263 @@
+@@ -0,0 +1,280 @@
 +#pragma OPENCL EXTENSION cl_khr_fp16 : enable
 +#pragma OPENCL EXTENSION cl_khr_subgroups : enable
 +
@@ -3697,7 +3876,7 @@ index 0000000..a9bc475
 +#endif
 +
 +// The tables are read through a buffer: a load with a 32-bit index, where a program constant needs its address computed.
-+#ifndef SG32_Q8_0
++#if !defined(SG32_Q8_0) && !defined(SG32_Q4_K)
 +kernel void kernel_sg32_tables(global grid_t * g, global uint4 * s) {
 +    const uint i = get_global_id(0);
 +    if (i < sizeof(grid_h)/sizeof(grid_h[0])) g[i] = grid_h[i];
@@ -3719,7 +3898,7 @@ index 0000000..a9bc475
 +#else
 +typedef grid_t ft_t;
 +#endif
-+#if !defined(SG32_Q8_0)
++#if !defined(SG32_Q8_0) && !defined(SG32_Q4_K)
 +kernel void kernel_sg32_tables_f(global float * g, global uint8 * s) {
 +    const uint i = get_global_id(0);
 +    if (i < sizeof(grid_h)/sizeof(grid_h[0])) {
@@ -3771,6 +3950,18 @@ index 0000000..a9bc475
 +        dot(y0, convert_float4(q.s0 & m)) + dot(y1, convert_float4(q.s1 & m)) + dot(y2, convert_float4(q.s2 & m)) + dot(y3, convert_float4(q.s3 & m)) +
 +        dot(y4, convert_float4(q.s4 & m)) + dot(y5, convert_float4(q.s5 & m)) + dot(y6, convert_float4(q.s6 & m)) + dot(y7, convert_float4(q.s7 & m));
 +    return (acc - bias) * convert_float(d[8*b + it]);
++#elif defined(SG32_Q4_K)
++    // p0: 4-bit values, two sub-blocks share 32 bytes; p1: 12 bytes of scales and mins; p2: scale of the mins.
++    // Converted in place like Q8_0, bias is the sum of the activations.
++    const uint4 q = ((global uint4 *) p0)[8*b + (it & 6)] >> (4*(it & 1)), r = ((global uint4 *) p0)[8*b + (it & 6) + 1] >> (4*(it & 1));
++    const uint4 m = (uint4) (0x0F, 0x0F00, 0x0F0000, 0x0F000000);
++    const uint3 s = vload3(b, (global uint *) p1) >> (8*(it & 3));
++    const uint sc = it < 4 ? s.s0 & 0x3F : (s.s2 & 0x0F)        | ((s.s0 & 0xC0) >> 2);
++    const uint mi = it < 4 ? s.s1 & 0x3F : ((s.s2 >> 4) & 0x0F) | ((s.s1 & 0xC0) >> 2);
++    const float acc =
++        dot(y0, convert_float4(q.s0 & m)) + dot(y1, convert_float4(q.s1 & m)) + dot(y2, convert_float4(q.s2 & m)) + dot(y3, convert_float4(q.s3 & m)) +
++        dot(y4, convert_float4(r.s0 & m)) + dot(y5, convert_float4(r.s1 & m)) + dot(y6, convert_float4(r.s2 & m)) + dot(y7, convert_float4(r.s3 & m));
++    return acc * (float) sc * convert_float(d[b]) - bias * (float) mi * convert_float(((global half *) p2)[b]);
 +#elif defined(SG32_IQ4_XS)
 +    // p0: 4-bit codes, p1: low scale bits, p2: high scale bits. The low nibbles are the first 16 weights, the high ones the rest.
 +    const uint4 q = ((global uint4 *) p0)[8*b + it];
@@ -3838,8 +4029,13 @@ index 0000000..a9bc475
 +#endif
 +}
 +
++#if defined(SG32_Q8_0) || defined(SG32_Q4_K)
 +#ifdef SG32_Q8_0
-+#define PREPARE const float bias = 128.0f * dot(y0 + y1 + y2 + y3 + y4 + y5 + y6 + y7, (float4) (1.0f)); \
++#define BIAS 128.0f
++#else
++#define BIAS 1.0f
++#endif
++#define PREPARE const float bias = BIAS * dot(y0 + y1 + y2 + y3 + y4 + y5 + y6 + y7, (float4) (1.0f)); \
 +    { const float4 w = (float4) (1.0f, 1.0f/256, 1.0f/65536, 1.0f/16777216); y0 *= w; y1 *= w; y2 *= w; y3 *= w; y4 *= w; y5 *= w; y6 *= w; y7 *= w; }
 +#else
 +#define PREPARE const float bias = 0.f;
@@ -5592,7 +5788,7 @@ index 0000000..a811b39
 +
 +#endif
 diff --git a/ggml/src/ggml-opencl/ops.h b/ggml/src/ggml-opencl/ops.h
-index 622d2ca..155d1a3 100644
+index 622d2ca..90fb565 100644
 --- a/ggml/src/ggml-opencl/ops.h
 +++ b/ggml/src/ggml-opencl/ops.h
 @@ -188,6 +188,7 @@ struct ggml_opencl_rope_kernels {
@@ -5612,28 +5808,29 @@ index 622d2ca..155d1a3 100644
  };
  
  struct ggml_opencl_solve_tri_kernels {
-@@ -584,6 +587,10 @@ struct ggml_opencl_mul_mat_kernels {
+@@ -584,6 +587,11 @@ struct ggml_opencl_mul_mat_kernels {
      cl_kernel kernel_mul_mv_iq2_s_f32_flat;
      cl_kernel kernel_mul_mv_iq2_xs_f32;
      cl_kernel kernel_mul_mv_iq2_xs_f32_flat;
-+    cl_mem sg32_grid[6] = {}, sg32_sign[6] = {}, sg32_grid_f[6] = {}, sg32_sign_f[6] = {}; // codebooks and sign tables of mul_mv_sg32_f32_flat.cl
++    cl_mem sg32_grid[7] = {}, sg32_sign[7] = {}, sg32_grid_f[7] = {}, sg32_sign_f[7] = {}; // codebooks and sign tables of mul_mv_sg32_f32_flat.cl
++    cl_kernel kernel_mul_mv_sg32_cols[4][2] = {}; // IQ3_S, IQ4_XS, Q8_0, Q5_K; one or more subgroups per 32 rows; null without cl_mesa_simdgroup_matrix
 +    cl_kernel kernel_mul_mv_f16_gqa8[4] = {}; // 1, 2, 4 or 8 subgroups per row block; null without cl_mesa_simdgroup_matrix
-+    cl_kernel kernel_mul_mm_sg32[6] = {}; // null without cl_mesa_simdgroup_matrix
-+    cl_kernel kernel_mul_mv_sg32[6][4] = {}; // by ggml_cl_sg32_weights::type; 8 rows per subgroup, 1 row per lane, 8 rows per 2 or 4 subgroups
++    cl_kernel kernel_mul_mm_sg32[7] = {}; // null without cl_mesa_simdgroup_matrix
++    cl_kernel kernel_mul_mv_sg32[7][4] = {}; // by ggml_cl_sg32_weights::type; 8 rows per subgroup, 1 row per lane, 8 rows per 2 or 4 subgroups
      cl_kernel kernel_mul_mv_iq2_xxs_f32;
      cl_kernel kernel_mul_mv_iq2_xxs_f32_flat;
      cl_kernel kernel_mul_mv_iq1_m_f32;
-@@ -901,6 +908,9 @@ struct ggml_opencl_mul_mat_id_kernels {
+@@ -901,6 +909,9 @@ struct ggml_opencl_mul_mat_id_kernels {
      cl_kernel kernel_mul_mv_id_q8_0_f32_flat;
      cl_kernel kernel_mul_mv_id_mxfp4_f32;
      cl_kernel kernel_mul_mv_id_mxfp4_f32_flat;
 +    cl_kernel kernel_moe_tiles = nullptr;
-+    cl_kernel kernel_mul_mm_id_sg32[5] = {}; // null without cl_mesa_simdgroup_matrix
-+    cl_kernel kernel_mul_mv_id_sg32[5][2] = {}; // by ggml_cl_sg32_weights::type; 8 rows per subgroup or 1 per lane
++    cl_kernel kernel_mul_mm_id_sg32[7] = {}; // null without cl_mesa_simdgroup_matrix
++    cl_kernel kernel_mul_mv_id_sg32[7][2] = {}; // by ggml_cl_sg32_weights::type; 8 rows per subgroup or 1 per lane
  };
  
  void ggml_cl_init_fa_dims_table();
-@@ -984,7 +994,8 @@ void ggml_cl_pad(ggml_backend_t backend, const ggml_tensor * src0, ggml_tensor *
+@@ -984,7 +995,8 @@ void ggml_cl_pad(ggml_backend_t backend, const ggml_tensor * src0, ggml_tensor *
  void ggml_cl_upscale(ggml_backend_t backend, const ggml_tensor * src0, ggml_tensor * dst);
  void ggml_cl_timestep_embedding(ggml_backend_t backend, const ggml_tensor * src0, ggml_tensor * dst);
  void ggml_cl_flash_attn(ggml_backend_t backend, const ggml_tensor * q, const ggml_tensor * k, ggml_tensor * dst);
@@ -5858,7 +6055,7 @@ index bb650f8..1650077 100644
      backend_ctx->enqueue_ndrange_kernel(kernel, 3, global_work_size, local_work_size, dst);
  }
 diff --git a/ggml/src/ggml-opencl/ops/mul_mat.cpp b/ggml/src/ggml-opencl/ops/mul_mat.cpp
-index dbbd9ba..3cf1d1f 100644
+index dbbd9ba..0ff0237 100644
 --- a/ggml/src/ggml-opencl/ops/mul_mat.cpp
 +++ b/ggml/src/ggml-opencl/ops/mul_mat.cpp
 @@ -1573,7 +1573,7 @@ static cl_mem ggml_cl_mul_mat_dequant_quant_to_f16(
@@ -6072,10 +6269,80 @@ index dbbd9ba..3cf1d1f 100644
          // multi-output decode variants when Q is a single row
          static const char * mm_force_l4_env = getenv("GGML_OPENCL_MM_F16_FORCE_L4");
          static const bool mm_force_l4_on = (mm_force_l4_env != nullptr && mm_force_l4_env[0] != '0');
-@@ -4050,6 +4070,187 @@ static void ggml_cl_mv_iq3_xxs_f32(ggml_backend_t backend, const ggml_tensor * s
+@@ -4050,6 +4070,257 @@ static void ggml_cl_mv_iq3_xxs_f32(ggml_backend_t backend, const ggml_tensor * s
      backend_ctx->enqueue_ndrange_kernel(kernel, 3, global_work_size, local_work_size, dst);
  }
  
++// 2 to 8 tokens at once with the subgroup matrix instruction (mul_mv_sg32_cols.cl)
++static bool ggml_cl_mv_sg32_cols(ggml_backend_t backend, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
++    ggml_backend_opencl_context * backend_ctx = (ggml_backend_opencl_context *) backend->context;
++    static const bool off = getenv("GGML_OPENCL_MV_COLS") && !atoi(getenv("GGML_OPENCL_MV_COLS"));
++
++    GGML_TENSOR_LOCALS(int,      ne0, src0, ne);
++    GGML_TENSOR_LOCALS(cl_ulong, nb0, src0, nb);
++    GGML_TENSOR_LOCALS(int,      ne1, src1, ne);
++    GGML_TENSOR_LOCALS(cl_ulong, nb1, src1, nb);
++
++    if (off || !backend_ctx->mul_mat.kernel_mul_mv_sg32_cols[0][0] || ne11 < 3 || ne11 > 8 || ne01 < 4096 || // otherwise separate products are as fast
++        src0->type == GGML_TYPE_Q8_0 || ne02*ne03*ne12*ne13 != 1 || ne00 % 256 != 0 || src1->type != GGML_TYPE_F32) {
++        return false;
++    }
++    ggml_cl_sg32_weights w;
++    int t;
++    if (src0->type == GGML_TYPE_Q5_K) {
++        auto * e = (ggml_tensor_extra_cl_q5_K *) (src0->view_src != nullptr ? src0->view_src : src0)->extra;
++        w.type = 4; // no table is read
++        w.p0 = e->q; w.p1 = e->s; w.p2 = e->dm; w.p3 = e->qh; w.d = e->d;
++        t = 3;
++    } else if (ggml_cl_sg32_get_weights(src0, w) && w.type >= 3 && w.type <= 5) {
++        t = w.type - 3;
++    } else {
++        return false;
++    }
++    const cl_ulong nbs = nb00*256/ggml_blck_size(src0->type); // bytes of 256 weights
++    ggml_tensor_extra_cl * extra1 = (ggml_tensor_extra_cl *) src1->extra;
++    ggml_tensor_extra_cl * extrad = (ggml_tensor_extra_cl *) dst->extra;
++    const cl_ulong offset1 = extra1->offset + src1->view_offs;
++    const cl_ulong offsetd = extrad->offset + dst->view_offs;
++    if (nb01 != ne00/256*nbs || nb10 != sizeof(float) || offset1 % 16 != 0 || nb11 % 16 != 0) {
++        return false;
++    }
++    const cl_uint  b_off = src0->view_offs/nbs;
++    const cl_ulong nb1   = dst->nb[1];
++    // Few rows: many subgroups share them and split the columns. Not just 2 or 4: groups with local memory are slow when small.
++    static const int forced = getenv("G15_COLS_SPLIT") ? atoi(getenv("G15_COLS_SPLIT")) : 0;
++    int split = 1;
++    if ((ne01 + 31)/32 < 64 && ne00 >= 2048) {
++        split = ne00 >= 4096 ? 16 : 8;
++    }
++    if (forced > 0) {
++        split = MIN(forced, ne00/256);
++    }
++    cl_kernel kernel = backend_ctx->mul_mat.kernel_mul_mv_sg32_cols[t][split > 1];
++    int i = 0;
++    for (cl_mem m : { backend_ctx->mul_mat.sg32_grid_f[w.type], backend_ctx->mul_mat.sg32_sign_f[w.type], w.p0, w.p1, w.p2, w.p3, w.d }) {
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_mem), &m));
++    }
++    CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_uint),  &b_off));
++    CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_mem),   &extra1->data_device));
++    CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_ulong), &offset1));
++    CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_mem),   &extrad->data_device));
++    CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_ulong), &offsetd));
++    CL_CHECK(clSetKernelArg(kernel, i++, sizeof(int),      &ne00));
++    CL_CHECK(clSetKernelArg(kernel, i++, sizeof(int),      &ne01));
++    CL_CHECK(clSetKernelArg(kernel, i++, sizeof(int),      &ne11));
++    CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_ulong), &nb11));
++    CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_ulong), &nb1));
++    if (split > 1) {
++        CL_CHECK(clSetKernelArg(kernel, i++, split*4*32*sizeof(cl_float2), nullptr));
++    }
++
++    size_t global_work_size[] = { (size_t) ((ne01 + 31)/32)*32, (size_t) split, 1 };
++    size_t local_work_size[]  = { 32, (size_t) split, 1 };
++    backend_ctx->enqueue_ndrange_kernel(kernel, 3, global_work_size, local_work_size, dst);
++    return true;
++}
++
 +// Attention of single tokens with 8 query heads per key/value head (mul_mv_f16_gqa8.cl)
 +static bool ggml_cl_mv_f16_gqa8(ggml_backend_t backend, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
 +    ggml_backend_opencl_context * backend_ctx = (ggml_backend_opencl_context *) backend->context;
@@ -6135,7 +6402,7 @@ index dbbd9ba..3cf1d1f 100644
 +static bool ggml_cl_mv_sg32(ggml_backend_t backend, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
 +    ggml_backend_opencl_context * backend_ctx = (ggml_backend_opencl_context *) backend->context;
 +    ggml_cl_sg32_weights w;
-+    if (!backend_ctx->sg32 || src1->type != GGML_TYPE_F32 || !ggml_cl_sg32_get_weights(src0, w)) {
++    if (!backend_ctx->sg32 || src1->type != GGML_TYPE_F32 || !ggml_cl_sg32_get_weights(src0, w) || w.type == 6) {
 +        return false;
 +    }
 +
@@ -6201,7 +6468,7 @@ index dbbd9ba..3cf1d1f 100644
 +static bool ggml_cl_mm_sg32(ggml_backend_t backend, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
 +    ggml_backend_opencl_context * backend_ctx = (ggml_backend_opencl_context *) backend->context;
 +    ggml_cl_sg32_weights w;
-+    if (!backend_ctx->sg32 || src1->type != GGML_TYPE_F32 || !ggml_cl_sg32_get_weights(src0, w)) {
++    if (!backend_ctx->sg32 || src1->type != GGML_TYPE_F32 || !ggml_cl_sg32_get_weights(src0, w) || w.type == 6) {
 +        return false;
 +    }
 +
@@ -6260,7 +6527,7 @@ index dbbd9ba..3cf1d1f 100644
  static void ggml_cl_mv_iq4_xs_f32(ggml_backend_t backend, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
      ggml_backend_opencl_context * backend_ctx = (ggml_backend_opencl_context *) backend->context;
  
-@@ -4798,7 +4999,7 @@ static void ggml_cl_mv_q4_0_f32(ggml_backend_t backend, const ggml_tensor * src0
+@@ -4798,7 +5069,7 @@ static void ggml_cl_mv_q4_0_f32(ggml_backend_t backend, const ggml_tensor * src0
  
  #ifdef GGML_OPENCL_SOA_Q
      if (backend_ctx->gpu_family == INTEL) {
@@ -6269,7 +6536,7 @@ index dbbd9ba..3cf1d1f 100644
          nth1 = 1;
  
          kernel = backend_ctx->mul_mat.kernel_mul_mat_q4_0_f32_8x_flat;
-@@ -5223,9 +5424,9 @@ static void ggml_cl_mv_q8_0_f32(ggml_backend_t backend, const ggml_tensor * src0
+@@ -5223,9 +5494,9 @@ static void ggml_cl_mv_q8_0_f32(ggml_backend_t backend, const ggml_tensor * src0
      // nth1 - number of subgroups per workgroup
      // ndst - number of output values per workgroup = output per subgroup * number of subgroups
      if (backend_ctx->gpu_family == INTEL) {
@@ -6282,7 +6549,7 @@ index dbbd9ba..3cf1d1f 100644
      } else if (backend_ctx->gpu_family == ADRENO) {
          nth0 = 64;
          nth1 = 2;
-@@ -5260,7 +5461,7 @@ static void ggml_cl_mv_q8_0_f32(ggml_backend_t backend, const ggml_tensor * src0
+@@ -5260,7 +5531,7 @@ static void ggml_cl_mv_q8_0_f32(ggml_backend_t backend, const ggml_tensor * src0
      // nth1 - number of subgroups per workgroup
      // ndst - number of output values per workgroup = output per subgroup * number of subgroups
      if (backend_ctx->gpu_family == INTEL) {
@@ -6291,7 +6558,7 @@ index dbbd9ba..3cf1d1f 100644
          nth1 = 2;
          ndst = nth1*4;
      } else if (backend_ctx->gpu_family == ADRENO) {
-@@ -5630,9 +5831,9 @@ static void ggml_cl_mv_q4_k_f32(ggml_backend_t backend, const ggml_tensor * src0
+@@ -5630,9 +5901,9 @@ static void ggml_cl_mv_q4_k_f32(ggml_backend_t backend, const ggml_tensor * src0
      kernel = backend_ctx->mul_mat.kernel_mul_mv_q4_K_f32_flat;
  
      if (backend_ctx->gpu_family == INTEL) {
@@ -6303,7 +6570,7 @@ index dbbd9ba..3cf1d1f 100644
      } else if (backend_ctx->gpu_family == ADRENO) {
          nth0 = 64;
          nth1 = 2;
-@@ -5741,7 +5942,7 @@ static void ggml_cl_mv_q5_k_f32(ggml_backend_t backend, const ggml_tensor * src0
+@@ -5741,7 +6012,7 @@ static void ggml_cl_mv_q5_k_f32(ggml_backend_t backend, const ggml_tensor * src0
          kernel = backend_ctx->mul_mat.kernel_mul_mv_q5_K_f32_flat;
  
      if (backend_ctx->gpu_family == INTEL) {
@@ -6312,7 +6579,7 @@ index dbbd9ba..3cf1d1f 100644
          nth1 = 1;
          ndst = 8; // 4->8 rows per subgroup (2x activation reuse)
      } else if (backend_ctx->gpu_family == ADRENO) {
-@@ -5853,9 +6054,9 @@ static void ggml_cl_mv_q6_k_f32(ggml_backend_t backend, const ggml_tensor * src0
+@@ -5853,9 +6124,9 @@ static void ggml_cl_mv_q6_k_f32(ggml_backend_t backend, const ggml_tensor * src0
      kernel = backend_ctx->mul_mat.kernel_mul_mv_q6_K_f32_flat;
  
      if (backend_ctx->gpu_family == INTEL) {
@@ -6325,7 +6592,7 @@ index dbbd9ba..3cf1d1f 100644
      } else if (backend_ctx->gpu_family == ADRENO) {
          nth0 = 64;
          nth1 = 2;
-@@ -6371,11 +6572,19 @@ void ggml_cl_mul_mat(ggml_backend_t backend, const ggml_tensor * src0, const ggm
+@@ -6371,11 +6642,19 @@ void ggml_cl_mul_mat(ggml_backend_t backend, const ggml_tensor * src0, const ggm
                             src0t == GGML_TYPE_F32 && ne00 >= 256 && ne00 <= 1024 && ne00 % 16 == 0 && ne01 <= 512 && ne11 <= 16 &&
                             ne02 == 1 && ne12 == 1 && ne13 == 1 &&
                             ggml_is_contiguous(src0) && ggml_is_contiguous(src1) && (offset0 | offset1) % 16 == 0;
@@ -6346,10 +6613,13 @@ index dbbd9ba..3cf1d1f 100644
          switch(src0t) {
              case GGML_TYPE_F32:
                  if (ggml_cl_mm_f32_f32(backend, src0, src1, dst)) {
-@@ -6577,6 +6786,12 @@ void ggml_cl_mul_mat(ggml_backend_t backend, const ggml_tensor * src0, const ggm
+@@ -6577,6 +6856,15 @@ void ggml_cl_mul_mat(ggml_backend_t backend, const ggml_tensor * src0, const ggm
      }
  
      // use custom matrix x vector kernel
++    if (ggml_cl_mv_sg32_cols(backend, src0, src1, dst)) {
++        return;
++    }
 +    if (ggml_cl_mv_f16_gqa8(backend, src0, src1, dst)) {
 +        return;
 +    }
@@ -6418,10 +6688,10 @@ index d0372d6..c4da18a 100644
                  CL_CHECK(clReleaseEvent(evt));
                  CL_CHECK(clReleaseKernel(export_grid));
 diff --git a/ggml/src/ggml-opencl/ops/mul_mat_id.cpp b/ggml/src/ggml-opencl/ops/mul_mat_id.cpp
-index 57e30fd..18167dc 100644
+index 57e30fd..e43cbc9 100644
 --- a/ggml/src/ggml-opencl/ops/mul_mat_id.cpp
 +++ b/ggml/src/ggml-opencl/ops/mul_mat_id.cpp
-@@ -383,6 +383,119 @@ void ggml_cl_load_kernels_mul_mat_id(ggml_backend_opencl_context * backend_ctx)
+@@ -383,6 +383,132 @@ void ggml_cl_load_kernels_mul_mat_id(ggml_backend_opencl_context * backend_ctx)
          CL_CHECK(clReleaseProgram(prog));
          GGML_LOG_CONT(".");
      }
@@ -6449,10 +6719,14 @@ index 57e30fd..18167dc 100644
 +        const std::string gqa_src {
 +            #include "mul_mv_f16_gqa8.cl.h"
 +        };
++        const std::string cols_src {
++            #include "mul_mv_sg32_cols.cl.h"
++        };
 +#else
 +        const std::string mm_src   = read_file("mul_mm_sg32_f32.cl");
 +        const std::string plan_src = read_file("moe_tiles.cl");
 +        const std::string gqa_src  = read_file("mul_mv_f16_gqa8.cl");
++        const std::string cols_src = read_file("mul_mv_sg32_cols.cl");
 +#endif
 +        size_t ext_size = 0;
 +        CL_CHECK(clGetDeviceInfo(backend_ctx->device, CL_DEVICE_EXTENSIONS, 0, NULL, &ext_size));
@@ -6469,8 +6743,17 @@ index 57e30fd..18167dc 100644
 +                CL_CHECK(clReleaseProgram(prog));
 +            }
 +        }
-+        const char * names[6] = { "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ3_S", "IQ4_XS", "Q8_0" };
-+        for (int t = 0; t < 6; ++t) {
++        for (int t = 0; has_matrix && t < 4; ++t) {
++            // IQ4_XS reads its table as 32-bit floats, like the matrix-vector kernel
++            static const char * cols_opts[4] = { " -DSG32_IQ3_S=1", " -DSG32_IQ4_XS=1 -DSG32_FT=1", " -DSG32_Q8_0=1", " -DSG32_Q5_K=1" };
++            for (int v = 0; v < 2; ++v) {
++                cl_program prog = build_program_from_source(backend_ctx, (tables + cols_src).c_str(), compile_opts + cols_opts[t] + (v ? " -DSPLIT=1" : ""));
++                CL_CHECK((backend_ctx->mul_mat.kernel_mul_mv_sg32_cols[t][v] = clCreateKernel(prog, "kernel_mul_mv_sg32_cols", &err), err));
++                CL_CHECK(clReleaseProgram(prog));
++            }
++        }
++        const char * names[7] = { "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ3_S", "IQ4_XS", "Q8_0", "Q4_K" };
++        for (int t = 0; t < 7; ++t) {
 +            const std::string opts = compile_opts + " -DSG32_" + names[t] + "=1";
 +            // 32-bit float tables in the matrix-vector kernels, bit t of the mask. They save a shift and a conversion per weight,
 +            // but only the small IQ4_XS table stays in the cache; the others get slower.
@@ -6485,7 +6768,7 @@ index 57e30fd..18167dc 100644
 +                    CL_CHECK(clReleaseProgram(prog));
 +                    continue;
 +                }
-+                if (t == 5) { // Q8_0 has no tables
++                if (t >= 5) { // Q8_0 and Q4_K have no tables
 +                    backend_ctx->mul_mat.sg32_grid[t] = backend_ctx->mul_mat.sg32_grid[0];
 +                    backend_ctx->mul_mat.sg32_sign[t] = backend_ctx->mul_mat.sg32_sign[0];
 +                    backend_ctx->mul_mat.sg32_grid_f[t] = backend_ctx->mul_mat.sg32_grid[0];
@@ -6524,7 +6807,7 @@ index 57e30fd..18167dc 100644
 +            if (t == 5) {
 +                continue;
 +            }
-+            for (int id = 0; has_matrix && id < 2; ++id) {
++            for (int id = 0; has_matrix && t < 5 && id < 2; ++id) {
 +                prog = build_program_from_source(backend_ctx, (tables + mm_src).c_str(), opts + (id ? " -DSG32_ID=1" : ""));
 +                cl_kernel & k = id ? backend_ctx->mul_mat_id.kernel_mul_mm_id_sg32[t] : backend_ctx->mul_mat.kernel_mul_mm_sg32[t];
 +                CL_CHECK((k = clCreateKernel(prog, id ? "kernel_mul_mm_id_sg32" : "kernel_mul_mm_sg32", &err), err));
@@ -6541,10 +6824,14 @@ index 57e30fd..18167dc 100644
  }
  
  static void moe_router_reoerder(ggml_backend_t backend, const ggml_tensor * src, int ne20) {
-@@ -783,7 +896,121 @@ static void ggml_cl_mul_mat_id_float(ggml_backend_t backend, const ggml_tensor *
+@@ -783,7 +909,125 @@ static void ggml_cl_mul_mat_id_float(ggml_backend_t backend, const ggml_tensor *
      backend_ctx->enqueue_ndrange_kernel(kernel, 3, global_work_size, local_work_size, dst);
  }
  
++static bool backend_ctx_sg32(ggml_backend_t backend) {
++    return ((ggml_backend_opencl_context *) backend->context)->sg32;
++}
++
 +static void ggml_cl_mul_mat_id_sg32(ggml_backend_t backend, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
 +    ggml_backend_opencl_context * backend_ctx = (ggml_backend_opencl_context *) backend->context;
 +    const ggml_tensor * src2 = dst->src[2];
@@ -6655,7 +6942,7 @@ index 57e30fd..18167dc 100644
 +
  void ggml_cl_mul_mat_id(ggml_backend_t backend, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
 +    if (src0->type == GGML_TYPE_IQ2_XXS || src0->type == GGML_TYPE_IQ2_XS || src0->type == GGML_TYPE_IQ2_S ||
-+        src0->type == GGML_TYPE_IQ3_S   || src0->type == GGML_TYPE_IQ4_XS) {
++        src0->type == GGML_TYPE_IQ3_S   || src0->type == GGML_TYPE_IQ4_XS || (backend_ctx_sg32(backend) && src0->type == GGML_TYPE_Q4_K)) {
 +        ggml_cl_mul_mat_id_sg32(backend, src0, src1, dst);
 +        return;
 +    }
@@ -6663,7 +6950,7 @@ index 57e30fd..18167dc 100644
      if (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16 || src0->type == GGML_TYPE_BF16) {
          ggml_cl_mul_mat_id_float(backend, src0, src1, dst);
          return;
-@@ -2173,7 +2400,7 @@ void ggml_cl_mul_mat_id(ggml_backend_t backend, const ggml_tensor * src0, const
+@@ -2173,7 +2417,7 @@ void ggml_cl_mul_mat_id(ggml_backend_t backend, const ggml_tensor * src0, const
              kernel = backend_ctx->mul_mat_id.kernel_mul_mv_id_q8_0_f32_flat;
  
              if (backend_ctx->gpu_family == INTEL) {
@@ -6672,7 +6959,7 @@ index 57e30fd..18167dc 100644
                  nsg  = 2;
                  ndst = 4;
              } else if (backend_ctx->gpu_family == ADRENO) {
-@@ -2209,7 +2436,7 @@ void ggml_cl_mul_mat_id(ggml_backend_t backend, const ggml_tensor * src0, const
+@@ -2209,7 +2453,7 @@ void ggml_cl_mul_mat_id(ggml_backend_t backend, const ggml_tensor * src0, const
              kernel = backend_ctx->mul_mat_id.kernel_mul_mv_id_q8_0_f32;
  
              if (backend_ctx->gpu_family == INTEL) {
@@ -7455,7 +7742,7 @@ index 8499901..c1552d3 100644
      GGML_UNUSED(buffer);
  }
 diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
-index b7566e7..309a7f5 100644
+index b7566e7..f968134 100644
 --- a/tests/test-backend-ops.cpp
 +++ b/tests/test-backend-ops.cpp
 @@ -15127,6 +15127,21 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
@@ -7480,10 +7767,18 @@ index b7566e7..309a7f5 100644
      test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F16, GGML_TYPE_F32,  64, 2,  128, { 8,  1}, {1, 1}));
      test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F16, GGML_TYPE_F32,  83, 2,  128, { 8,  1}, {4, 1}));
      test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F16, GGML_TYPE_F32,  64, 2,   64, { 8,  1}, {4, 1}));
-@@ -15373,6 +15388,12 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+@@ -15373,6 +15388,20 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
      test_cases.emplace_back(new test_mul_mat_id_skip_all(GGML_TYPE_F32, GGML_TYPE_F32, 4, 2, false, 32, 600, 64, 0, false, true));
      // more tokens than a GPU has SMs, a CUDA block zeroes the rows of several tokens
      test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q4_0, GGML_TYPE_F32, 8, 4, false, 96, 600, 512, 0, false, true));
++    // a few tokens at once (speculative decoding)
++    for (ggml_type t : {GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_XS, GGML_TYPE_Q8_0, GGML_TYPE_Q5_K, GGML_TYPE_Q4_K}) {
++        for (int n : {2, 3, 4, 7, 8}) {
++            for (auto [k, m] : std::initializer_list<std::pair<int64_t, int64_t>>{{512, 4099}, {2048, 5000}, {256, 9}, {256, 2048}, {1024, 260}, {2048, 61}, {2304, 1000}, {4096, 33}}) {
++                test_cases.emplace_back(new test_mul_mat(t, GGML_TYPE_F32, m, n, k, {1, 1}, {1, 1}));
++            }
++        }
++    }
 +    // attention of single tokens, 8 query heads per key/value head: K*q and V*weights
 +    for (int n_kv : {64, 100, 256, 1000, 1032, 8448}) {
 +        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F16, GGML_TYPE_F32, n_kv, 1, 256, {2, 1}, {8, 1}, {0, 2, 1, 3}));
@@ -7493,7 +7788,7 @@ index b7566e7..309a7f5 100644
      // n_used == n_mats, so every expert can be skipped
      test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_F16, GGML_TYPE_F32, 4, 4, false, 512, 64, 256, 0, false, true));
      test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_F16, GGML_TYPE_F32, 1, 1, false, 8, 16, 1, 0, false, true));
-@@ -16955,6 +16976,28 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+@@ -16955,6 +16984,35 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
  static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
      std::vector<std::unique_ptr<test_case>> test_cases;
  
@@ -7501,6 +7796,13 @@ index b7566e7..309a7f5 100644
 +    for (int n_kv : {512, 8448, 32768}) {
 +        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F16, GGML_TYPE_F32, n_kv, 1, 256, {2, 1}, {8, 1}, {0, 2, 1, 3}));
 +        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F16, GGML_TYPE_F32, 256, 1, n_kv, {2, 1}, {8, 1}));
++    }
++    for (int n : {2, 3}) {
++        for (auto [t, k, m] : std::initializer_list<std::tuple<ggml_type, int64_t, int64_t>>{
++                {GGML_TYPE_IQ4_XS, 2048, 12288}, {GGML_TYPE_IQ4_XS, 2048, 512}, {GGML_TYPE_IQ4_XS, 512, 2048}, {GGML_TYPE_IQ4_XS, 4096, 2048}, {GGML_TYPE_IQ3_S, 2048, 12288},
++                {GGML_TYPE_IQ3_S, 2048, 512}, {GGML_TYPE_Q5_K, 4096, 2048}, {GGML_TYPE_Q5_K, 2048, 248320}, {GGML_TYPE_Q8_0, 8192, 260}, {GGML_TYPE_Q8_0, 256, 8192}}) {
++            test_cases.emplace_back(new test_mul_mat(t, GGML_TYPE_F32, m, n, k, {1, 1}, {1, 1}));
++        }
 +    }
 +    // matrix-vector shapes of Qwen4-35B-A3B (per token)
 +    for (auto [t, k, m] : std::initializer_list<std::tuple<ggml_type, int64_t, int64_t>>{

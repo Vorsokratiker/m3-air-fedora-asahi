@@ -419,3 +419,64 @@ gone. `kasm` only compiles now.
 
 **Text mode** needs `ASAHI_G15_GRAPHICS=1`; without it llama.cpp silently runs
 on the CPU (7.5 t/s). The scripts set it.
+
+### 2026-12-18, step 5: long context
+
+The slowdown is real, not only heat: the GPU clock stayed at its top step.
+
+| prompt | before | after |
+|---|---|---|
+| 938 tokens | 20.5 t/s | 21.0 t/s |
+| 6681 tokens | 17.2 t/s | 18.8 t/s |
+| 12187 tokens | not measured | 17.9 t/s |
+
+The attention kernels for one token had 10000 instructions and read at 13 and
+27 GB/s. `mul_mv_f16_gqa8.cl` replaces both: 8 query heads share a key/value
+head and become the 8 columns of the matrix instruction. 8448 x 256: 651 to 88
+us (98 GB/s), 256 x 8448: 314 to 114 us. `GGML_OPENCL_GQA8=0` turns it off.
+
+Left at 8192 tokens (`cl-test/q4times.sh 8192 ...`): attention 2.0 ms/token,
+`top_k` 1.4, `lightning_indexer` 1.4. The last two grow with the context and are
+the next candidates; the indexer (4 heads x 128) would suit the matrix
+instruction as well.
+
+### 2026-12-18, step 6: draft head, decided against
+
+It runs on the GPU and fits (`CTX=8192`, 1.9 GB left) after two fixes: `Q4_K`
+for `MUL_MAT_ID`, and small batches no longer go through the 64 x 64 tile
+kernels (`GGML_OPENCL_SMALL_BATCH`). Time for a batch of 1, 2, 3, 4 and 8 tokens:
+51, 122, 138, 157, 224 ms before, 51, 73, 85, 110, 182 ms after.
+
+| `--spec-type draft-mtp --spec-draft-n-max 2` | without | with | accepted |
+|---|---|---|---|
+| new code | 21.2 t/s | 22.8 t/s | 82 % |
+| editing a file | 21.3 t/s | 21.6 t/s | 74 % |
+| prose | 21.2 t/s | 17.9 t/s | 53 % |
+
+The agent thinks in prose before it writes code, so this would lose more than it
+gains. Drafts of 1 or 3 tokens and `--spec-draft-p-min` 0.7 or 0.85 are not
+better. A step of three tokens spends 21 of its 85 ms in the experts, which
+differ per token and cannot share work.
+
+Two findings worth keeping:
+- Sharing the weights between tokens does not help by itself: these kernels are
+  bound by computation, not by memory. The matrix instruction does help
+  (`mul_mv_sg32_cols.cl`, 3 to 8 tokens for the price of about 1.8).
+- A work-group of one or two subgroups that declares local memory runs about 7
+  times slower than one without. Build a variant without the argument.
+
+### 2026-12-18, the agent jobs at the end
+
+`run-gpu.sh`, `CTX=32768`, all three jobs solved, hidden tests included. The
+answers are sampled (temperature 1.0), so the number of tokens differs from run
+to run; compare the speed, not the wall time.
+
+| job | morning | now |
+|---|---|---|
+| 1-bugfix | 102 s, 1364 tokens, 15.3 t/s | 87 s, 1560 tokens, 20.8 t/s |
+| 2-feature | 368 s, 4627 tokens, 13.6 t/s | 781 s, 13981 tokens, 18.3 t/s |
+| 3-multi | 515 s, 6434 tokens, 13.1 t/s | 237 s, 4026 tokens, 18.6 t/s |
+
+Open: `top_k` and `lightning_indexer` for long contexts, and the first minute of
+Qwen Code (its instructions could be kept as a saved state on the SSD).
+

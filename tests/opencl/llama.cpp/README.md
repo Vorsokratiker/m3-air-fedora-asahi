@@ -69,6 +69,11 @@ What the patch does, all behind `GGML_OPENCL_ALLOW_UNKNOWN=1`:
   the same time (`GGML_OPENCL_REORDER_MOE=0` turns it off).
 - `gated_delta_net` writes the new state of a single token straight into the
   cache (`GGML_OPENCL_FUSE_STATE=0` turns it off).
+- Attention of single tokens with 8 query heads per key/value head uses the
+  matrix instruction (`mul_mv_f16_gqa8.cl`), up to 7 times faster with a long
+  context (`GGML_OPENCL_GQA8=0` turns it off).
+- Batches of 2 to 8 tokens: matrix-vector kernels instead of 64 x 64 tiles, and
+  `mul_mv_sg32_cols.cl` for the large matrices. `MUL_MAT_ID` also takes `Q4_K`.
 - `-DG15_SYNC_PROF=1` builds a timer that waits for every launch and writes
   the time per kernel to `$G15_PROF_OUT`.
 
