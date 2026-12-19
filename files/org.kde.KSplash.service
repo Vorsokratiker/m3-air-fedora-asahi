@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=org.kde.KSplash
+Exec=/bin/sh -c '/usr/bin/plasma_waitforname org.kde.KSplash; exit 0'

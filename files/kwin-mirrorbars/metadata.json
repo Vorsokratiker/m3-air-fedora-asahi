@@ -1,0 +1,13 @@
+{
+ "KPackageStructure": "KWin/Effect",
+ "KPlugin": {
+  "Category": "Appearance",
+  "Description": "Repaints the whole screen when the screen layout changes, so the black bars of a mirrored monitor keep no old picture",
+  "EnabledByDefault": true,
+  "Id": "mirrorbars",
+  "License": "GPL",
+  "Name": "Mirror Bars Repaint"
+ },
+ "X-KDE-Ordering": 99,
+ "X-Plasma-API": "javascript"
+}
