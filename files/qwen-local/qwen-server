@@ -1,0 +1,12 @@
+#!/bin/bash
+# qwen-server: Qwen4-35B-A3B 2.6bpw on the G15 GPU as a system service (qwen-server.service), port 8080 on this machine only.
+# Settings from /etc/qwen-server.conf: MODEL, CTX (32768), CKPT (4), NGL (99), QWEN_STATE_DIR.
+ulimit -c 0
+W=/home/skreyer/codex/g15-build; B=$W/llama.cpp/build-cl/bin
+M=${MODEL:-$W/models/qwen4-35b-a3b/Qwen4-35B-A3B-Ora-2.6bpw-00001-of-00002.gguf}
+S=${QWEN_STATE_DIR:-$HOME/.cache/qwen-local}   # saved model states, shared with qwen-local
+mkdir -p -m 700 "$S"
+export ASAHI_G15_GRAPHICS=1 RUSTICL_ENABLE=asahi GGML_OPENCL_ALLOW_UNKNOWN=1 LD_LIBRARY_PATH=$B
+export OCL_ICD_FILENAMES=${CLLIB:-$W/mesa-cl-test/lib}/libRusticlOpenCL.so.1
+exec "$B/llama-server" -m "$M" --host 127.0.0.1 --port 8080 -c "${CTX:-32768}" -np 1 -cram 0 \
+  --ctx-checkpoints "${CKPT:-4}" -ngl "${NGL:-99}" -fa off --lazy-mode on --jinja --slot-save-path "$S"

@@ -2,6 +2,11 @@
 
 - `qwen-local`: starts the model on the GPU and Qwen Code in the current folder, stops the model on exit. Needs about 13 GB of free memory (text mode).
 - `serve-gpu.sh`: the server alone. `text-mode`: choose the text console for the next start only. `qwen-settings.json`: `~/.qwen/settings.json`.
+- `qwen-server` + `qwen-server.service`: the model as a system service in text mode. Install the script as `/usr/local/libexec/qwen-server` and the
+  unit in `/etc/systemd/system`, and add `systemd.wants=qwen-server.service` to the text-mode boot entry's options; the desktop entry does not
+  start it (too little memory next to the desktop). It listens on `127.0.0.1:8080` with a 32768-token context; other settings go into
+  `/etc/qwen-server.conf` (`MODEL=`, `CTX=`). `qwen-local` uses the running service and leaves it running. To reach it from your other devices
+  over Tailscale or Headscale: `tailscale serve --bg --tcp 8080 tcp://127.0.0.1:8080` (kept across restarts; tailnet only).
 - `qwen-state.py`: keeps the model state after Qwen Code's instructions in `~/.cache/qwen-local` (private folder; the files also hold the first
   question and answer). llama-server stores its context checkpoints with the state, and one lies at the start of the user's message. The state is
   written after the first request that did not fit the saved one, separately for chats and one-shot calls (their instructions differ), and is

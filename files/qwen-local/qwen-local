@@ -1,7 +1,7 @@
 #!/bin/bash
 # qwen-local [qwen options]: start the local Qwen4 model on the GPU and Qwen Code in the current folder; the model stops on exit.
 # Needs about 13 GB of free memory: use it in text mode, not next to the full desktop.
-D=$HOME/codex/g15-build/agent-test; started= keep=
+D=$HOME/codex/g15-build/agent-test; started= keep= daemon=
 export QWEN_STATE_DIR=${QWEN_STATE_DIR:-$HOME/.cache/qwen-local}   # the model state after Qwen Code's instructions, see qwen-state.py
 case " $* " in "  "|*" -i "*|*" --prompt-interactive"*|*" -c "*|*" --continue "*|*" -r "*|*" --resume "*) export QWEN_STATE_KIND=chat;; *) export QWEN_STATE_KIND=oneshot;; esac
 free=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
@@ -19,7 +19,9 @@ fi
 if [ -n "$started" ] && grep -q 'could find any OpenCL devices' "$HOME/.local/share/qwen-local.log"; then
   echo "Warning: the GPU was not found, the model runs on the slow processor."
 fi
-if [ -n "$started" ]; then
+# The system service (qwen-server.service, text mode) keeps its states in the same folder.
+[ -z "$started" ] && systemctl -q is-active qwen-server.service 2>/dev/null && daemon=1
+if [ -n "$started$daemon" ]; then
   "$D/qwen-state.py" load
   "$D/qwen-state.py" keep > /dev/null 2>&1 & keep=$!
 fi
