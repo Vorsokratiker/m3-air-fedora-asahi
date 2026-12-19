@@ -1,6 +1,11 @@
 #!/bin/bash
 # qwen-server: Qwen4-35B-A3B 2.6bpw on the G15 GPU as a system service (qwen-server.service), port 8080 on this machine only.
 # Settings from /etc/qwen-server.conf: MODEL, CTX (32768), CKPT (4), NGL (99), QWEN_STATE_DIR.
+# DRY (0.8): repetition breaker; 0 = off. Deep in a long conversation the model fell into a word loop
+# ("proportional proportional ..." for 2500 characters). The breaker lets a sequence repeat for 8 tokens within the
+# last 512 and then pushes the model off it; line breaks, colons, quotes and asterisks end a sequence.
+# THINK_BUDGET (3000): most tokens the model may think before it has to answer; -1 = no limit. Without a limit a hard
+# task used up the whole answer length (max_tokens) on thinking and the client showed no answer at all.
 ulimit -c 0
 W=/home/skreyer/codex/g15-build; B=$W/llama.cpp/build-cl/bin
 M=${MODEL:-$W/models/qwen4-35b-a3b/Qwen4-35B-A3B-Ora-2.6bpw-00001-of-00002.gguf}
@@ -13,4 +18,7 @@ export OCL_ICD_FILENAMES=${CLLIB:-$W/mesa-cl-test/lib}/libRusticlOpenCL.so.1
 T=${TEMPLATE-/usr/local/share/qwen-server/qwen4-template.jinja}
 [ -n "$T" ] && [ -r "$T" ] && set -- --chat-template-file "$T" || set --
 exec "$B/llama-server" -m "$M" --host 127.0.0.1 --port 8080 -c "${CTX:-32768}" -np 1 -cram 0 \
-  --ctx-checkpoints "${CKPT:-4}" -ngl "${NGL:-99}" -fa off --lazy-mode on --jinja --slot-save-path "$S" "$@"
+  --ctx-checkpoints "${CKPT:-4}" -ngl "${NGL:-99}" -fa off --lazy-mode on --jinja --slot-save-path "$S" "$@" \
+  --dry-multiplier "${DRY:-0.8}" --dry-base 1.75 --dry-allowed-length 8 --dry-penalty-last-n 512 \
+  --reasoning-budget "${THINK_BUDGET:-3000}" \
+  --reasoning-budget-message "${THINK_BUDGET_MESSAGE:-The thinking budget is used up. I stop thinking here and give the answer or make the tool call now.}"

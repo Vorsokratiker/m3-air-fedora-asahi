@@ -11,6 +11,10 @@
   `/usr/local/share/qwen-server/qwen4-template.jinja`. The original stops with an error when a request turns thinking off while
   `reasoning_effort` is set, which is what Qwen Code's `/compress` does ("Could not compress chat history, due to an API error").
   In the copy, thinking off wins.
+- Thinking limit: `qwen-server` lets the model think for at most 3000 tokens per answer (`THINK_BUDGET=` in `/etc/qwen-server.conf`,
+  `-1` = no limit). Without it a hard task used the whole answer length on thinking, and Qwen Code showed "thought for 4m" and no answer.
+- Repetition breaker: `qwen-server` starts llama-server with DRY sampling (`DRY=` in `/etc/qwen-server.conf`, `0` = off), which stops
+  word loops such as "proportional proportional ..." that appeared deep in a long conversation.
 - `qwen-lid-lock.service`: started and stopped with `qwen-server.service`; while the server runs, closing the lid does not put the
   laptop to sleep. Install it in `/etc/systemd/system` too. With the lid closed the laptop cools worse, so the model slows down sooner.
 - `qwen-state.py`: keeps the model state after Qwen Code's instructions in `~/.cache/qwen-local` (private folder; the files also hold the first
