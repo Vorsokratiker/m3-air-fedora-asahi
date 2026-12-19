@@ -8,5 +8,9 @@ S=${QWEN_STATE_DIR:-$HOME/.cache/qwen-local}   # saved model states, shared with
 mkdir -p -m 700 "$S"
 export ASAHI_G15_GRAPHICS=1 RUSTICL_ENABLE=asahi GGML_OPENCL_ALLOW_UNKNOWN=1 LD_LIBRARY_PATH=$B
 export OCL_ICD_FILENAMES=${CLLIB:-$W/mesa-cl-test/lib}/libRusticlOpenCL.so.1
+# The model's own chat template stops with an error when a request turns thinking off while reasoning_effort is set
+# (Qwen Code does that for /compress). In this copy "thinking off" wins. TEMPLATE= (empty) uses the model's own.
+T=${TEMPLATE-/usr/local/share/qwen-server/qwen4-template.jinja}
+[ -n "$T" ] && [ -r "$T" ] && set -- --chat-template-file "$T" || set --
 exec "$B/llama-server" -m "$M" --host 127.0.0.1 --port 8080 -c "${CTX:-32768}" -np 1 -cram 0 \
-  --ctx-checkpoints "${CKPT:-4}" -ngl "${NGL:-99}" -fa off --lazy-mode on --jinja --slot-save-path "$S"
+  --ctx-checkpoints "${CKPT:-4}" -ngl "${NGL:-99}" -fa off --lazy-mode on --jinja --slot-save-path "$S" "$@"

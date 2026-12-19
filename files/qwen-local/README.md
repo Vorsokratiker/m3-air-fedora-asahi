@@ -7,6 +7,12 @@
   start it (too little memory next to the desktop). It listens on `127.0.0.1:8080` with a 32768-token context; other settings go into
   `/etc/qwen-server.conf` (`MODEL=`, `CTX=`). `qwen-local` uses the running service and leaves it running. To reach it from your other devices
   over Tailscale or Headscale: `tailscale serve --bg --tcp 8080 tcp://127.0.0.1:8080` (kept across restarts; tailnet only).
+- `qwen4-template.jinja`: the model's chat template with one change, used by `qwen-server` when installed as
+  `/usr/local/share/qwen-server/qwen4-template.jinja`. The original stops with an error when a request turns thinking off while
+  `reasoning_effort` is set, which is what Qwen Code's `/compress` does ("Could not compress chat history, due to an API error").
+  In the copy, thinking off wins.
+- `qwen-lid-lock.service`: started and stopped with `qwen-server.service`; while the server runs, closing the lid does not put the
+  laptop to sleep. Install it in `/etc/systemd/system` too. With the lid closed the laptop cools worse, so the model slows down sooner.
 - `qwen-state.py`: keeps the model state after Qwen Code's instructions in `~/.cache/qwen-local` (private folder; the files also hold the first
   question and answer). llama-server stores its context checkpoints with the state, and one lies at the start of the user's message. The state is
   written after the first request that did not fit the saved one, separately for chats and one-shot calls (their instructions differ), and is
