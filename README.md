@@ -55,6 +55,7 @@ fetch them. The other changes are files in this repository.
 | Kernel 0026 | Turns the firmware's UT engagement back on by default (macOS's value, reverting 0012's default). Its clock check passes now that the GPU runs at its full clock (0025): the GPU reaches its top state within about 40 ms of a load, and an ALU test job takes 63 ms with 1 as with 0. `asahi.g15_ut_engagement=0` still turns the check off. |
 | Kernel 0029 | New module `g15_pmp_cpu`: tells the power management processor (PMP) how much memory speed the CPUs need, as macOS does. With it the PMP can run all the time (started by `files/g15-load`), which switches on the 8 MB system level cache: the GPU reads 4 MB at 112 instead of 80 GB/s and 256 MB at 94 instead of 84. Without these requests the PMP slowed the CPUs to 21 GB/s; now they read at 98 (PMP off: 77). Idle power 6.3 instead of 7.1 W; sleep works. `sudo touch /etc/g15-load.no-pmp` and a reboot leave the PMP off. |
 | Kernel 0030 | The kernel's own text console was drawn but invisible: the display controller treats pixels with alpha 0 as black, and the console left that byte at 0. `appledrm` now gives the console an ARGB8888 buffer, so the kernel fills in an opaque alpha. Measured on a free console: all pixels opaque, none of the colored ones invisible. |
+| Kernel 0031 | `g15_pmp_cpu` also tells the PMP that the external display controller is powered (the DISPEXT bit of its powered-devices word), as macOS does. Without it, with the PMP running (0028, 0029), the external monitor was detected but stayed black: the controller's firmware never finished the mode switch (`set_digital_out_mode timed out`). The parameter `disp_report` chooses the bits. |
 | Kernel 0028 | The GPU driver waits up to 2 s for the PMP to be ready before it reports to it. Before, it could be too early, and the laptop came up without a GPU. |
 | Kernel 0027 | Parameter buffer slots are handed out in rotation. Before, a new program got the slot of the one that had just exited, and if other work had kept the GPU awake in between, its first render could fault; such a fault can crash the GPU firmware and with it the desktop. With rotation 80 of 80 programs in a row pass where every second one failed. |
 | Kernel 0025 | Device tree: keeps the PMGR power domain `pms_c1ppt` on (`apple,always-on`), as macOS does. Linux turned it off after boot as unused, and with it off the GPU clock generator skipped one cycle in four at every clock state: the GPU ran at 0.74x of its nominal clock (993 instead of 1338 MHz at the top state). An ALU test job takes 63 ms instead of 85 ms; a 2048 matrix multiply with the matrix instruction runs at 2712 GFLOPS instead of 2167. Needs the device trees rebuilt and installed (step 12). |
@@ -537,6 +538,12 @@ To make the boot menu always show (so Fedora's entry is one key away), run
 Upstream's limits apply: front port only, no Thunderbolt docks, HBR2 (enough
 for 2560x1440 at 60 Hz or 4K at 30 Hz), and a harmless `atcphy_mux_set`
 warning when plugging. Hubs that use DisplayLink or MST won't work.
+
+If the monitor is detected (`kscreen-doctor -o` lists DP-1) but stays black and
+`dmesg` says `set_digital_out_mode timed out`, the PMP has not been told about
+the external display (kernel 0031): check that
+`cat /sys/module/g15_pmp_cpu/parameters/state` shows bit 12 (`1000`) under
+`powered` and `acknowledged`.
 
 **Replugging** doesn't work yet: after the first unplug of a boot, the
 external display controller's firmware never finds the hub's DP-to-HDMI
