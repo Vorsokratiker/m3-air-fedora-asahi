@@ -74,6 +74,11 @@ What the patch does, all behind `GGML_OPENCL_ALLOW_UNKNOWN=1`:
   context (`GGML_OPENCL_GQA8=0` turns it off).
 - Batches of 2 to 8 tokens: matrix-vector kernels instead of 64 x 64 tiles, and
   `mul_mv_sg32_cols.cl` for the large matrices. `MUL_MAT_ID` also takes `Q4_K`.
+- Sparse attention at long contexts (time per launch with 8192 cells, one
+  token): `lightning_indexer` with 4 heads uses the matrix instruction, 499 to
+  29 us (`GGML_OPENCL_INDEXER_MAT=0` turns it off); `top_k` 149 to 30 us;
+  `top_k_mask` 35 to 12 us. rusticl defines `__opencl_c_subgroups` but not
+  `cl_khr_subgroups`, so `top_k` had always compiled its slow fallback.
 - `-DG15_SYNC_PROF=1` builds a timer that waits for every launch and writes
   the time per kernel to `$G15_PROF_OUT`.
 

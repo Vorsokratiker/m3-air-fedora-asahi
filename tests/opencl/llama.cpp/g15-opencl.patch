@@ -1247,6 +1247,88 @@ index 1ecdb23..5fc81c4 100644
  
      long iiw = ix * s0 + kx * d0 - p0;
      long iih = oh * s1 + ky * d1 - p1;
+diff --git a/ggml/src/ggml-opencl/kernels/lightning_indexer.cl b/ggml/src/ggml-opencl/kernels/lightning_indexer.cl
+index efd2f11..ccee5bd 100644
+--- a/ggml/src/ggml-opencl/kernels/lightning_indexer.cl
++++ b/ggml/src/ggml-opencl/kernels/lightning_indexer.cl
+@@ -109,3 +109,77 @@ kernel void kernel_lightning_indexer(
+         dst[((ulong) stream*n_tokens + token)*n_keys + key] = score + (float) ((global const half *) mask)[key];
+     }
+ }
++
++// Four query heads and 8x8 subgroup matrices (Apple G15): the 8 columns are the 4 heads of two tokens, the rows 8 keys.
++#if defined(cl_mesa_simdgroup_matrix) && defined(KEY2)
++#pragma OPENCL EXTENSION cl_khr_subgroups : enable
++#define NB 4 // blocks of 8 keys per subgroup
++
++float2 simdgroup_matrix_fma_mesa(float2 a, float2 b, float2 c);
++
++kernel void kernel_lightning_indexer_mat(
++        global const char * q, ulong offset_q, global const char * k, ulong offset_k, global const char * w, ulong offset_w,
++        global const char * mask, ulong offset_m, global float * dst, ulong offset_d,
++        int head_size, int n_tokens, int n_keys, int n_masks,
++        ulong nbq1, ulong nbq2, ulong nbq3, ulong nbk2, ulong nbk3, ulong nbw1, ulong nbw3, ulong nbm1, ulong nbm3) {
++    const uint lane = get_sub_group_local_id();
++    const uint mrow = ((lane >> 1) & 3) | ((lane >> 4) << 2);
++    const uint mcol = ((lane & 1) << 1) | (((lane >> 3) & 1) << 2);
++    const int stream = get_group_id(2);
++    const int token = get_group_id(1)*2 + mcol/4;
++    const int t = min(token, n_tokens - 1);
++    const int head = mcol & 3;
++    const int key0 = get_group_id(0)*NB*8 + mrow;
++
++    global const KEY2 * a[NB];
++    #pragma unroll
++    for (int i = 0; i < NB; i++) {
++        a[i] = (global const KEY2 *) (k + offset_k + min(key0 + i*8, n_keys - 1)*nbk2 + stream*nbk3) + mcol/2;
++    }
++    global const char * qt = q + offset_q + t*nbq2 + stream*nbq3 + head*nbq1;
++    global const float * q0 = (global const float *) qt + mrow;
++    global const float * q1 = (global const float *) (qt + nbq1) + mrow;
++
++    float2 acc[NB];
++    #pragma unroll
++    for (int i = 0; i < NB; i++) acc[i] = 0.0f;
++    for (int j = 0; j < head_size/8; j++) {
++        const float2 b = (float2) (q0[j*8], q1[j*8]);
++        #pragma unroll
++        for (int i = 0; i < NB; i++) {
++            acc[i] = simdgroup_matrix_fma_mesa(convert_float2(a[i][j*4]), b, acc[i]);
++        }
++    }
++
++    // sum over the heads: a product with a matrix that has the weights of the two tokens in its first two columns
++    float2 wt = 0.0f;
++    const int t0 = get_group_id(1)*2;
++    if (mcol == 0) {
++        const float x = *((global const float *) (w + offset_w + min(t0 + (int) mrow/4, n_tokens - 1)*nbw1 + stream*nbw3) + (mrow & 3));
++        wt = mrow < 4 ? (float2) (x, 0.0f) : (float2) (0.0f, x);
++    }
++    float2 score[NB];
++    #pragma unroll
++    for (int i = 0; i < NB; i++) {
++        score[i] = simdgroup_matrix_fma_mesa(fmax(acc[i], 0.0f), wt, (float2) (0.0f));
++    }
++    if (mcol != 0) {
++        return;
++    }
++    global float * o = (global float *) ((global char *) dst + offset_d) + ((long) stream*n_tokens + t0)*n_keys;
++    const int n = min(n_tokens - t0, 2);
++    #pragma unroll
++    for (int i = 0; i < NB; i++) {
++        const int key = key0 + i*8;
++        if (key < n_keys) {
++            #pragma unroll
++            for (int j = 0; j < 2; j++) {
++                if (j < n) {
++                    global const half * m = (global const half *) (mask + offset_m + (t0 + j)*nbm1 + (uint) stream % (uint) n_masks*nbm3);
++                    o[(long) j*n_keys + key] = (j ? score[i].s1 : score[i].s0) + (float) m[key];
++                }
++            }
++        }
++    }
++}
++#endif
 diff --git a/ggml/src/ggml-opencl/kernels/moe_tiles.cl b/ggml/src/ggml-opencl/kernels/moe_tiles.cl
 new file mode 100644
 index 0000000..7007421
@@ -5787,8 +5869,288 @@ index 0000000..a811b39
 +};
 +
 +#endif
+diff --git a/ggml/src/ggml-opencl/kernels/top_k.cl b/ggml/src/ggml-opencl/kernels/top_k.cl
+index 6b5126e..8f0b40e 100644
+--- a/ggml/src/ggml-opencl/kernels/top_k.cl
++++ b/ggml/src/ggml-opencl/kernels/top_k.cl
+@@ -1,5 +1,7 @@
+-#ifdef cl_khr_subgroups
++// OpenCL C 3.0 compilers may define only the feature macro.
++#if defined(cl_khr_subgroups) || defined(__opencl_c_subgroups)
+ #pragma OPENCL EXTENSION cl_khr_subgroups : enable
++#define HAS_SUBGROUPS
+ #endif
+ 
+ uint top_k_key(float value) {
+@@ -10,16 +12,14 @@ uint top_k_key(float value) {
+     return bits & 0x80000000u ? ~bits : bits ^ 0x80000000u;
+ }
+ 
+-uint4 top_k_keys(global const char * src, int i, int n, ulong nb0) {
+-    if (nb0 == sizeof(float) && i + 3 < n) {
+-        const float4 v = vload4(0, (global const float *) src + i);
++// Four keys at once. Elements behind the end repeat the last one, the callers skip them.
++uint4 top_k_keys(global const float * src, int i, int n, int stride) {
++    if (stride == 1 && i + 3 < n) {
++        const float4 v = vload4(0, src + i);
+         return (uint4) (top_k_key(v.s0), top_k_key(v.s1), top_k_key(v.s2), top_k_key(v.s3));
+     }
+-    return (uint4) (
+-        i     < n ? top_k_key(*(global const float *) (src + (ulong)  i     *nb0)) : 0,
+-        i + 1 < n ? top_k_key(*(global const float *) (src + (ulong) (i + 1)*nb0)) : 0,
+-        i + 2 < n ? top_k_key(*(global const float *) (src + (ulong) (i + 2)*nb0)) : 0,
+-        i + 3 < n ? top_k_key(*(global const float *) (src + (ulong) (i + 3)*nb0)) : 0);
++    const int4 j = min((int4) (i, i + 1, i + 2, i + 3), n - 1)*stride;
++    return (uint4) (top_k_key(src[j.s0]), top_k_key(src[j.s1]), top_k_key(src[j.s2]), top_k_key(src[j.s3]));
+ }
+ 
+ void top_k_store(global int * dst, global uint2 * candidates, global const char * src,
+@@ -32,6 +32,16 @@ void top_k_store(global int * dst, global uint2 * candidates, global const char
+     }
+ }
+ 
++// A value that all work-items need. Some GPUs serve loads of the same local address one lane after the other, so one
++// lane of each subgroup reads it for all.
++uint top_k_shared(local const uint * p) {
++#ifdef HAS_SUBGROUPS
++    return sub_group_broadcast(get_sub_group_local_id() == 0 ? *p : 0, 0);
++#else
++    return *p;
++#endif
++}
++
+ void top_k_select(
+         global const char * src,
+         global int * dst,
+@@ -45,6 +55,8 @@ void top_k_select(
+ ) {
+     const int tid = get_local_id(0);
+     const int nth = get_local_size(0);
++    global const float * val = (global const float *) src;
++    const int stride = nb00/sizeof(float);
+     if (k == ne00) {
+         for (int i = tid; i < ne00; i += nth) {
+             top_k_store(dst, candidates, src, nb00, indexed, base, i, i);
+@@ -52,26 +64,87 @@ void top_k_select(
+         return;
+     }
+ 
+-    uint prefix = 0;
+-    uint mask = 0;
++    // Range of the keys above -inf. If there are fewer than k of them, the range starts at 0 and includes -inf.
++    const uint key_ninf = top_k_key(as_float(0xff800000u));
++    uint lo = UINT_MAX;
++    uint hi = 0;
++    uint finite = 0;
++    for (int i = 4*tid; i < ne00; i += 4*nth) {
++        const uint4 v = top_k_keys(val, i, ne00, stride);
++        const uint keys[4] = {v.s0, v.s1, v.s2, v.s3};
++        #pragma unroll
++        for (int j = 0; j < 4; ++j) {
++            if (i + j < ne00) {
++                hi = max(hi, keys[j]);
++                if (keys[j] > key_ninf) {
++                    lo = min(lo, keys[j]);
++                    ++finite;
++                }
++            }
++        }
++    }
++    if (tid < 3) {
++        hist[256 + tid] = tid == 0 ? UINT_MAX : 0;
++    }
++    barrier(CLK_LOCAL_MEM_FENCE);
++#ifdef HAS_SUBGROUPS
++    lo = sub_group_reduce_min(lo);
++    hi = ~sub_group_reduce_min(~hi); // some GPUs have the minimum only
++    finite = sub_group_reduce_add(finite);
++    if (get_sub_group_local_id() == 0)
++#endif
++    {
++        atomic_min(hist + 256, lo);
++        atomic_max(hist + 257, hi);
++        atomic_add(hist + 258, finite);
++    }
++    barrier(CLK_LOCAL_MEM_FENCE);
++    lo = top_k_shared(hist + 258) >= (uint) k ? top_k_shared(hist + 256) : 0;
++    hi = top_k_shared(hist + 257);
++    barrier(CLK_LOCAL_MEM_FENCE);
++
++    // Split the range into at most 256 equal buckets and continue in the one with the k-th largest key.
++    uint prefix = lo;
+     uint rank = k;
+-    for (int shift = 24; shift >= 0; shift -= 8) {
++    while (lo < hi) {
++        const int shift = max(24 - (int) clz(hi - lo), 0);
+         for (int i = tid; i < 256; i += nth) {
+             hist[i] = 0;
+         }
+         barrier(CLK_LOCAL_MEM_FENCE);
+         for (int i = 4*tid; i < ne00; i += 4*nth) {
+-            const uint4 v = top_k_keys(src, i, ne00, nb00);
++            const uint4 v = top_k_keys(val, i, ne00, stride);
+             const uint keys[4] = {v.s0, v.s1, v.s2, v.s3};
+             #pragma unroll
+             for (int j = 0; j < 4; ++j) {
+                 const uint key = keys[j];
+-                if (i + j < ne00 && (key & mask) == prefix) {
+-                    atomic_inc(hist + ((key >> shift) & 255));
++                if (i + j < ne00 && key >= lo && key <= hi) {
++                    atomic_inc(hist + ((key - lo) >> shift));
+                 }
+             }
+         }
+         barrier(CLK_LOCAL_MEM_FENCE);
++#ifdef HAS_SUBGROUPS
++        if (get_sub_group_id() == 0) {
++            const int n = get_sub_group_size();
++            const int lane = get_sub_group_local_id();
++            uint above = 0;
++            for (int i = 0; i < 256; i += n) {
++                const int b = 255 - i - lane;
++                const uint count = b >= 0 ? hist[b] : 0;
++                const uint before = above + sub_group_scan_exclusive_add(count);
++                if (before < rank && before + count >= rank) {
++                    hist[256] = b;
++                    hist[257] = rank - before;
++                    hist[258] = count;
++                }
++                above += sub_group_reduce_add(count);
++                if (above >= rank) {
++                    break;
++                }
++            }
++        }
++#else
+         if (tid == 0) {
+             uint above = 0;
+             for (int b = 255; b >= 0; --b) {
+@@ -85,22 +158,24 @@ void top_k_select(
+                 above += count;
+             }
+         }
++#endif
+         barrier(CLK_LOCAL_MEM_FENCE);
+-        prefix |= hist[256] << shift;
+-        rank = hist[257];
+-        const bool done = hist[258] == rank;
++        lo += top_k_shared(hist + 256) << shift;
++        hi = lo + min(hi - lo, (1u << shift) - 1);
++        rank = top_k_shared(hist + 257);
++        const bool done = top_k_shared(hist + 258) == rank;
+         barrier(CLK_LOCAL_MEM_FENCE);
++        prefix = lo;
+         if (done) {
+             // The whole bucket is selected, so its low bits do not matter.
+             break;
+         }
+-        mask |= 255u << shift;
+     }
+ 
+     uint greater = 0;
+     uint equal = 0;
+     for (int i = 4*tid; i < ne00; i += 4*nth) {
+-        const uint4 v = top_k_keys(src, i, ne00, nb00);
++        const uint4 v = top_k_keys(val, i, ne00, stride);
+         const uint keys[4] = {v.s0, v.s1, v.s2, v.s3};
+         #pragma unroll
+         for (int j = 0; j < 4; ++j) {
+@@ -110,7 +185,7 @@ void top_k_select(
+     }
+     uint pos_greater;
+     uint pos_equal;
+-#ifdef cl_khr_subgroups
++#ifdef HAS_SUBGROUPS
+     const uint sg = get_sub_group_id();
+     const uint nsg = get_num_sub_groups();
+     const uint total_greater = sub_group_reduce_add(greater);
+@@ -122,13 +197,18 @@ void top_k_select(
+         hist[nsg + sg] = total_equal;
+     }
+     barrier(CLK_LOCAL_MEM_FENCE);
+-    for (uint i = 0; i < nsg; ++i) {
+-        pos_equal += hist[i];
++    uint before_greater = 0;
++    uint before_equal = 0;
++    for (uint i = get_sub_group_local_id(); i < nsg; i += get_sub_group_size()) {
++        const uint g = hist[i];
++        before_equal += g;
+         if (i < sg) {
+-            pos_greater += hist[i];
+-            pos_equal += hist[nsg + i];
++            before_greater += g;
++            before_equal += hist[nsg + i];
+         }
+     }
++    pos_greater += sub_group_reduce_add(before_greater);
++    pos_equal += sub_group_reduce_add(before_equal);
+ #else
+     hist[tid] = greater;
+     hist[nth + tid] = equal;
+@@ -144,7 +224,7 @@ void top_k_select(
+     }
+ #endif
+     for (int i = 4*tid; i < ne00; i += 4*nth) {
+-        const uint4 v = top_k_keys(src, i, ne00, nb00);
++        const uint4 v = top_k_keys(val, i, ne00, stride);
+         const uint keys[4] = {v.s0, v.s1, v.s2, v.s3};
+         #pragma unroll
+         for (int j = 0; j < 4; ++j) {
+@@ -176,18 +256,19 @@ kernel void kernel_top_k_f32(
+         global uint2 * candidates,
+         int tile_width
+ ) {
+-    const ulong row = get_group_id(1);
++    const uint row = get_group_id(1); // 32 bits: long divisions are slow
++    const uint row1 = row / (uint) ne01;
+     const int part = get_group_id(0);
+-    const int parts = get_num_groups(0);
++    const int parts = 1 + (ne00 - 1)/tile_width;
+     const int base = part*tile_width;
+     const int n = min(ne00 - base, tile_width);
+     const int k = min(k_max, n);
+     const int out_width = (parts - 1)*k_max + min(k_max, ne00 - (parts - 1)*tile_width);
+-    src += offset0 + (row % ne01)*nb01 + (row / ne01 % ne02)*nb02 + (row / ne01 / ne02)*nb03 + (ulong) base*nb00;
++    src += offset0 + (row % (uint) ne01)*nb01 + (row1 % (uint) ne02)*nb02 + (row1 / (uint) ne02)*nb03 + (ulong) base*nb00;
+     if (candidates) {
+-        candidates += row*out_width + part*k_max;
++        candidates += (ulong) row*out_width + part*k_max;
+     } else {
+-        dst = (global int *) ((global char *) dst + offsetd) + row*out_width + part*k_max;
++        dst = (global int *) ((global char *) dst + offsetd) + (ulong) row*out_width + part*k_max;
+     }
+     top_k_select(src, dst, candidates, nb00, n, k, base, 0, hist);
+ }
+diff --git a/ggml/src/ggml-opencl/kernels/top_k_mask.cl b/ggml/src/ggml-opencl/kernels/top_k_mask.cl
+index 00fc0fb..fe7f1d1 100644
+--- a/ggml/src/ggml-opencl/kernels/top_k_mask.cl
++++ b/ggml/src/ggml-opencl/kernels/top_k_mask.cl
+@@ -75,16 +75,18 @@ kernel void kernel_top_k_mask(
+         ulong nbd3,
+         int   fill
+ ) {
+-    const ulong row = get_group_id(1);
+-    const ulong i1 = row % ned1;
+-    const ulong i2 = (row / ned1) % ned2;
+-    const ulong i3 = row / (ned1*ned2);
++    // 32-bit divisions: the rows fit, and long divisions are slow
++    const uint row = get_group_id(1);
++    const uint row1 = row / (uint) ned1;
++    const ulong i1 = row % (uint) ned1;
++    const ulong i2 = row1 % (uint) ned2;
++    const ulong i3 = row1 / (uint) ned2;
+     const ulong tid = get_local_id(0);
+     const ulong nth = get_local_size(0);
+     const ulong n_pick = blocks ? neb1 : score ? nes0 : nem0;
+ 
+     global const MASK_T * mask_row = (global const MASK_T *) (mask + offsetm
+-        + (i1 % nem1)*nbm1 + (i2 % nem2)*nbm2 + (i3 % nem3)*nbm3);
++        + ((uint) i1 % (uint) nem1)*nbm1 + ((uint) i2 % (uint) nem2)*nbm2 + ((uint) i3 % (uint) nem3)*nbm3);
+     global MASK_T * dst_row = (global MASK_T *) (dst + offsetd + i1*nbd1 + i2*nbd2 + i3*nbd3);
+     global const char * top_k_row = top_k + offsetk + i1*nbk1 + i2*nbk2 + i3*nbk3;
+ 
 diff --git a/ggml/src/ggml-opencl/ops.h b/ggml/src/ggml-opencl/ops.h
-index 622d2ca..90fb565 100644
+index 622d2ca..71e7ed4 100644
 --- a/ggml/src/ggml-opencl/ops.h
 +++ b/ggml/src/ggml-opencl/ops.h
 @@ -188,6 +188,7 @@ struct ggml_opencl_rope_kernels {
@@ -5808,7 +6170,15 @@ index 622d2ca..90fb565 100644
  };
  
  struct ggml_opencl_solve_tri_kernels {
-@@ -584,6 +587,11 @@ struct ggml_opencl_mul_mat_kernels {
+@@ -237,6 +240,7 @@ struct ggml_opencl_top_k_mask_kernels {
+ 
+ struct ggml_opencl_lightning_indexer_kernels {
+     cl_kernel kernel_lightning_indexer;
++    cl_kernel kernel_lightning_indexer_mat[2] = {}; // keys F32, F16; null without cl_mesa_simdgroup_matrix
+ };
+ 
+ struct ggml_opencl_argsort_kernels {
+@@ -584,6 +588,11 @@ struct ggml_opencl_mul_mat_kernels {
      cl_kernel kernel_mul_mv_iq2_s_f32_flat;
      cl_kernel kernel_mul_mv_iq2_xs_f32;
      cl_kernel kernel_mul_mv_iq2_xs_f32_flat;
@@ -5820,7 +6190,7 @@ index 622d2ca..90fb565 100644
      cl_kernel kernel_mul_mv_iq2_xxs_f32;
      cl_kernel kernel_mul_mv_iq2_xxs_f32_flat;
      cl_kernel kernel_mul_mv_iq1_m_f32;
-@@ -901,6 +909,9 @@ struct ggml_opencl_mul_mat_id_kernels {
+@@ -901,6 +910,9 @@ struct ggml_opencl_mul_mat_id_kernels {
      cl_kernel kernel_mul_mv_id_q8_0_f32_flat;
      cl_kernel kernel_mul_mv_id_mxfp4_f32;
      cl_kernel kernel_mul_mv_id_mxfp4_f32_flat;
@@ -5830,7 +6200,7 @@ index 622d2ca..90fb565 100644
  };
  
  void ggml_cl_init_fa_dims_table();
-@@ -984,7 +995,8 @@ void ggml_cl_pad(ggml_backend_t backend, const ggml_tensor * src0, ggml_tensor *
+@@ -984,7 +996,8 @@ void ggml_cl_pad(ggml_backend_t backend, const ggml_tensor * src0, ggml_tensor *
  void ggml_cl_upscale(ggml_backend_t backend, const ggml_tensor * src0, ggml_tensor * dst);
  void ggml_cl_timestep_embedding(ggml_backend_t backend, const ggml_tensor * src0, ggml_tensor * dst);
  void ggml_cl_flash_attn(ggml_backend_t backend, const ggml_tensor * q, const ggml_tensor * k, ggml_tensor * dst);
@@ -6054,6 +6424,62 @@ index bb650f8..1650077 100644
 +
      backend_ctx->enqueue_ndrange_kernel(kernel, 3, global_work_size, local_work_size, dst);
  }
+diff --git a/ggml/src/ggml-opencl/ops/lightning_indexer.cpp b/ggml/src/ggml-opencl/ops/lightning_indexer.cpp
+index b103e4d..549d44d 100644
+--- a/ggml/src/ggml-opencl/ops/lightning_indexer.cpp
++++ b/ggml/src/ggml-opencl/ops/lightning_indexer.cpp
+@@ -13,6 +13,19 @@ void ggml_cl_load_kernels_lightning_indexer(ggml_backend_opencl_context * backen
+     cl_program prog = build_program_from_source(backend_ctx, kernel_src.c_str(), compile_opts);
+     CL_CHECK((backend_ctx->lightning_indexer.kernel_lightning_indexer = clCreateKernel(prog, "kernel_lightning_indexer", &err), err));
+     CL_CHECK(clReleaseProgram(prog));
++
++    size_t ext_size = 0;
++    CL_CHECK(clGetDeviceInfo(backend_ctx->device, CL_DEVICE_EXTENSIONS, 0, NULL, &ext_size));
++    std::string ext(ext_size, ' ');
++    CL_CHECK(clGetDeviceInfo(backend_ctx->device, CL_DEVICE_EXTENSIONS, ext_size, &ext[0], NULL));
++    const char * env = getenv("GGML_OPENCL_INDEXER_MAT");
++    if (ext.find("cl_mesa_simdgroup_matrix") != std::string::npos && !(env && !atoi(env))) {
++        for (int t = 0; t < 2; ++t) {
++            prog = build_program_from_source(backend_ctx, kernel_src.c_str(), compile_opts + (t ? " -DKEY2=half2" : " -DKEY2=float2"));
++            CL_CHECK((backend_ctx->lightning_indexer.kernel_lightning_indexer_mat[t] = clCreateKernel(prog, "kernel_lightning_indexer_mat", &err), err));
++            CL_CHECK(clReleaseProgram(prog));
++        }
++    }
+     GGML_LOG_CONT(".");
+ }
+ 
+@@ -53,6 +66,31 @@ void ggml_cl_lightning_indexer(ggml_backend_t backend, const ggml_tensor * src0,
+     const cl_ulong nbm1 = src3->nb[1];
+     const cl_ulong nbm3 = src3->nb[3];
+ 
++    // pairs of keys are loaded at once, so they need twice the alignment of the type
++    const cl_ulong align = type_k ? 4 : 8;
++    cl_kernel kernel_mat = backend_ctx->lightning_indexer.kernel_lightning_indexer_mat[type_k];
++    if (kernel_mat && n_heads == 4 && head_size % 8 == 0 && (offset1 | nbk2 | nbk3) % align == 0) {
++        int i = 0;
++        const std::pair<cl_mem *, const cl_ulong *> bufs[] = {
++            { &extra0->data_device, &offset0 }, { &extra1->data_device, &offset1 }, { &extra2->data_device, &offset2 },
++            { &extra3->data_device, &offset3 }, { &extrad->data_device, &offsetd },
++        };
++        for (const auto & b : bufs) {
++            CL_CHECK(clSetKernelArg(kernel_mat, i++, sizeof(cl_mem),   b.first));
++            CL_CHECK(clSetKernelArg(kernel_mat, i++, sizeof(cl_ulong), b.second));
++        }
++        for (const int * x : { &head_size, &n_tokens, &n_keys, &n_masks }) {
++            CL_CHECK(clSetKernelArg(kernel_mat, i++, sizeof(int), x));
++        }
++        for (const cl_ulong * x : { &nbq1, &nbq2, &nbq3, &nbk2, &nbk3, &nbw1, &nbw3, &nbm1, &nbm3 }) {
++            CL_CHECK(clSetKernelArg(kernel_mat, i++, sizeof(cl_ulong), x));
++        }
++        size_t global[] = { (size_t) ((n_keys + 31)/32)*32, (size_t) (n_tokens + 1)/2, (size_t) src0->ne[3] };
++        size_t local[]  = { 32, 1, 1 };
++        backend_ctx->enqueue_ndrange_kernel(kernel_mat, 3, global, local, dst);
++        return;
++    }
++
+     CL_CHECK(clSetKernelArg(kernel,  0, sizeof(cl_mem),   &extra0->data_device));
+     CL_CHECK(clSetKernelArg(kernel,  1, sizeof(cl_ulong), &offset0));
+     CL_CHECK(clSetKernelArg(kernel,  2, sizeof(cl_mem),   &extra1->data_device));
 diff --git a/ggml/src/ggml-opencl/ops/mul_mat.cpp b/ggml/src/ggml-opencl/ops/mul_mat.cpp
 index dbbd9ba..0ff0237 100644
 --- a/ggml/src/ggml-opencl/ops/mul_mat.cpp

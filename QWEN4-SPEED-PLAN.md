@@ -477,6 +477,23 @@ to run; compare the speed, not the wall time.
 | 2-feature | 368 s, 4627 tokens, 13.6 t/s | 781 s, 13981 tokens, 18.3 t/s |
 | 3-multi | 515 s, 6434 tokens, 13.1 t/s | 237 s, 4026 tokens, 18.6 t/s |
 
-Open: `top_k` and `lightning_indexer` for long contexts, and the first minute of
-Qwen Code (its instructions could be kept as a saved state on the SSD).
+### 2026-12-19, long contexts again
 
+`lightning_indexer`, `top_k` and `top_k_mask` (see `tests/opencl/llama.cpp`).
+Old and new build, same boot; the laptop gets warm in these runs (up to 59 C).
+
+| context | before | now |
+|---|---|---|
+| 0 tokens | 19.6 t/s | 20.0 t/s |
+| 6700 | 18.6 t/s | 20.3 t/s |
+| 12000 | 17.7 t/s | 19.1 t/s |
+| 24000 | 15.9 t/s | 17.4 t/s |
+| reading 512 tokens | 182.7 t/s | 187.4 t/s |
+| reading 8850 tokens | 153 t/s | 174 t/s |
+
+The new `top_k` and mask give byte-identical text. The indexer adds in another
+order, so scores at the edge of the top 2048 can swap: greedy text can differ
+from the old one after a while. Both versions match the CPU to 9 decimal places
+(NMSE), and the perplexity over 3 x 8192 tokens is 6.0160 with both.
+
+The first minute of Qwen Code is solved with a saved state (`files/qwen-local`).
