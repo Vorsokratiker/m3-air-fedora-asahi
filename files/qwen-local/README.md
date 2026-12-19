@@ -15,6 +15,25 @@
   `-1` = no limit). Without it a hard task used the whole answer length on thinking, and Qwen Code showed "thought for 4m" and no answer.
 - Repetition breaker: `qwen-server` starts llama-server with DRY sampling (`DRY=` in `/etc/qwen-server.conf`, `0` = off), which stops
   word loops such as "proportional proportional ..." that appeared deep in a long conversation.
+- `signal-bridge` + `qwen-signal.service` + `signal-cli-wrapper`: talk to the model from the phone in Signal's "Note to Self" chat.
+  [signal-cli](https://github.com/AsamK/signal-cli) is linked to your Signal account as an additional device (like Signal Desktop);
+  the bridge takes what you write to yourself, asks the server and posts the answer (it starts with a robot face) into the same chat.
+  The phone needs no VPN: both sides only connect outwards to Signal. Messages to and from other people are ignored.
+  - Install: unpack signal-cli 0.14.11 (needs Java 21 or newer) into `g15-build/signal/`. Its package has no ARM Linux build of Signal's
+    native library: put `libsignal_jni.so` for the same libsignal version (0.108.8) into `g15-build/signal/native/`, either built from
+    [Signal's source](https://github.com/signalapp/libsignal) or from the community builds at
+    [exquo/signal-libs-build](https://github.com/exquo/signal-libs-build) (a third party; this library handles your Signal keys).
+    Install `signal-cli-wrapper` as `/usr/local/libexec/signal-cli`, `signal-bridge` as `/usr/local/libexec/signal-bridge` and the unit in
+    `/etc/systemd/system`. For attachments: `dnf install poppler-utils tesseract tesseract-langpack-deu tesseract-langpack-eng`.
+  - Link once: `/usr/local/libexec/signal-cli link -n "laptop model"` prints a link code; show it as a QR code
+    (`qrencode -t UTF8 '<code>'`) and scan it on the phone under Settings, Linked devices. The code is valid for a few minutes only.
+    `qwen-server.service` then starts the bridge (`Wants=qwen-signal.service`); without a linked account the unit does not start.
+  - In the chat: `/new` starts a new conversation, `/status` says whether the model is reachable. Attached text files and PDFs are
+    given to the model as text. The model cannot see pictures; from a picture it gets only the text in it (tesseract, with reading
+    errors). Ask for a file ("as an SVG file") and the answer comes with the file attached; text formats only.
+  - Good to know: it is plain chat without tools. The model has one slot, so a question from Signal pushes a Qwen Code conversation
+    out of the server's cache (full re-read afterwards). Signal unlinks a device that fetches no messages for about a month.
+    signal-cli keeps the account's keys in `~/.local/share/signal-cli`.
 - `qwen-lid-lock.service`: started and stopped with `qwen-server.service`; while the server runs, closing the lid does not put the
   laptop to sleep. Install it in `/etc/systemd/system` too. With the lid closed the laptop cools worse, so the model slows down sooner.
 - `qwen-state.py`: keeps the model state after Qwen Code's instructions in `~/.cache/qwen-local` (private folder; the files also hold the first

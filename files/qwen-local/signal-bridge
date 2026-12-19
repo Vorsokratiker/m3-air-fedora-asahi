@@ -1,0 +1,220 @@
+#!/usr/bin/python3
+"""signal-bridge: talk to the local model in Signal's "Note to Self" chat.
+
+Runs signal-cli (linked to your Signal account as an additional device) in JSON-RPC mode, takes every text you
+write to yourself, asks llama-server on 127.0.0.1:8080 and posts the answer back into Note to Self.
+Everything else that arrives on the account is ignored and not stored by this program.
+
+In the chat:  /new  starts a new conversation,  /status  tells whether the model is reachable.
+Attached text files and PDFs are read and given to the model as text. The model cannot see pictures: from a
+picture only the text in it is passed on (tesseract, German and English), which can contain reading errors.
+When you ask for a file, the model writes it in a marked block and the bridge sends it as an attachment (text
+formats only: text, code, SVG, CSV ...). The files pass through ~/.cache/qwen-signal and are deleted after an hour.
+Settings (environment): SIGNAL_CLI, QWEN_URL, SIGNAL_MAX_TOKENS (4000), SIGNAL_HISTORY_CHARS (60000),
+SIGNAL_FILE_CHARS (40000), SIGNAL_ATTACHMENTS (~/.local/share/signal-cli/attachments).
+"""
+import json, os, re, shutil, subprocess, sys, threading, time, urllib.request, urllib.error
+
+CLI = os.environ.get("SIGNAL_CLI", "/usr/local/libexec/signal-cli")
+URL = os.environ.get("QWEN_URL", "http://127.0.0.1:8080")
+MAX_TOKENS = int(os.environ.get("SIGNAL_MAX_TOKENS", "4000"))
+OUTBOX = os.path.expanduser("~/.cache/qwen-signal")
+HISTORY_CHARS = int(os.environ.get("SIGNAL_HISTORY_CHARS", "60000"))
+FILE_CHARS = int(os.environ.get("SIGNAL_FILE_CHARS", "40000"))
+ATTACHMENTS = os.environ.get("SIGNAL_ATTACHMENTS", os.path.expanduser("~/.local/share/signal-cli/attachments"))
+TEXT_TYPES = ("text/", "application/json", "application/xml", "application/x-sh", "application/javascript",
+              "application/x-yaml", "application/toml", "image/svg+xml")
+MARK = "\U0001F916 "   # every answer starts with this; a message that starts with it is never taken as a question
+SYSTEM = ("You are a helpful assistant running on the user's own laptop. The user writes from a phone messenger: "
+          "answer in the user's language, briefly, in plain text without Markdown tables. "
+          "You can send the user a file, but only when they ask for a file: write its complete content in a block that "
+          "starts with a line ```file:NAME.EXT and ends with a line ```. It is delivered as an attachment. "
+          "Only text formats work (txt, md, svg, csv, json, html, source code).")
+FILE_BLOCK = re.compile(r"```file:([^\n`]+)\n(.*?)\n```", re.S)
+
+history = []            # the running conversation, [{"role": ..., "content": ...}]
+lock = threading.Lock() # one question at a time: the model has a single slot
+next_id = 0
+
+
+def log(*a):
+    print(*a, file=sys.stderr, flush=True)
+
+
+def rpc(proc, method, **params):
+    """Send one JSON-RPC request to signal-cli; answers are only logged when they are errors."""
+    global next_id
+    next_id += 1
+    proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": next_id, "method": method, "params": params}) + "\n")
+    proc.stdin.flush()
+
+
+def say(proc, account, text, files=()):
+    text = text or "(file)"
+    for i in range(0, len(text), 1800):   # long answers in several messages
+        extra = {"attachment": list(files)} if files and i == 0 else {}
+        rpc(proc, "send", account=account, noteToSelf=True, message=(MARK if i == 0 else "") + text[i:i + 1800], **extra)
+
+
+def take_files(answer):
+    """(text without the file blocks, paths of the files written for sending)."""
+    os.makedirs(OUTBOX, mode=0o700, exist_ok=True)
+    for old in os.listdir(OUTBOX):          # signal-cli has long uploaded these
+        path = os.path.join(OUTBOX, old)
+        if time.time() - os.path.getmtime(path) > 3600:
+            shutil.rmtree(path, ignore_errors=True)
+    paths = []
+
+    def write(m):
+        name = re.sub(r"[^A-Za-z0-9._ -]", "_", os.path.basename(m.group(1).strip()))[:80].lstrip(".") or "file.txt"
+        folder = os.path.join(OUTBOX, "%d-%d" % (time.time(), len(paths)))
+        os.makedirs(folder, mode=0o700)
+        path = os.path.join(folder, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(m.group(2) + "\n")
+        paths.append(path)
+        return "[%s]" % name
+
+    text = FILE_BLOCK.sub(write, answer) if len(FILE_BLOCK.findall(answer)) <= 5 else answer
+    if "```file:" in text:
+        text += "\n\n(A file was cut off because the answer got too long; it is shown as text above.)"
+    return text.strip(), paths
+
+
+def ask(question):
+    history.append({"role": "user", "content": question})
+    while len(history) > 1 and sum(len(m["content"]) for m in history) > HISTORY_CHARS:
+        del history[:2 if len(history) > 2 else 1]   # forget the oldest question and answer
+    body = {"messages": [{"role": "system", "content": SYSTEM}] + history, "max_tokens": MAX_TOKENS,
+            "temperature": 1.0, "top_p": 0.95, "top_k": 20, "chat_template_kwargs": {"reasoning_effort": "low"}}
+    req = urllib.request.Request(URL + "/v1/chat/completions", json.dumps(body).encode(),
+                                 {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=1800) as r:
+        d = json.load(r)
+    answer = (d["choices"][0]["message"].get("content") or "").strip()
+    if not answer:
+        answer = "(The model used up its answer length without an answer. Ask again, or shorter.)"
+        history.pop()
+    else:
+        history.append({"role": "assistant", "content": answer})
+    return answer
+
+
+def handle(proc, account, text):
+    with lock:
+        files = []
+        try:
+            if text.strip() == "/new":
+                history.clear()
+                reply = "New conversation."
+            elif text.strip() == "/status":
+                with urllib.request.urlopen(URL + "/health", timeout=5) as r:
+                    reply = "Model: " + json.load(r).get("status", "?") + ", %d messages in this conversation." % len(history)
+            else:
+                rpc(proc, "sendTyping", account=account, recipient=[account])
+                reply, files = take_files(ask(text))
+        except (urllib.error.URLError, OSError) as e:
+            if history and history[-1]["role"] == "user":
+                history.pop()
+            reply = "The model is not reachable (%s)." % getattr(e, "reason", e)
+        except Exception as e:   # keep the bridge alive whatever one question does
+            log("question failed:", repr(e))
+            reply = "Something went wrong with this question (%s)." % type(e).__name__
+        say(proc, account, reply, files)
+
+
+def read_attachment(a):
+    """(text for the model, note for the user): the content of one attached file as text, or why it cannot be read."""
+    name = a.get("filename") or "file"
+    kind = (a.get("contentType") or "").lower()
+    path = os.path.join(ATTACHMENTS, os.path.basename(str(a.get("id") or "")))
+    try:
+        if kind == "application/pdf":
+            text = subprocess.run(["pdftotext", "-layout", path, "-"], capture_output=True, text=True, timeout=60,
+                                  check=True).stdout
+        elif kind.startswith("image/") and kind != "image/svg+xml":
+            text = subprocess.run(["tesseract", path, "-", "-l", os.environ.get("SIGNAL_OCR_LANGS", "deu+eng")],
+                                  capture_output=True, text=True, timeout=120, check=True).stdout
+            if not text.strip():
+                return None, "%s: no text found in this picture. The model cannot see pictures, only read text in them." % name
+            return ("Text recognised in the attached picture %s (automatic reading, may contain errors):\n```\n%s\n```"
+                    % (name, text[:FILE_CHARS].strip()),
+                    "%s: the model cannot see the picture; it gets only the text I could read in it." % name)
+        elif kind.startswith(TEXT_TYPES) or (not kind.startswith(("image/", "audio/", "video/")) and looks_like_text(path)):
+            with open(path, encoding="utf-8", errors="replace") as f:
+                text = f.read(FILE_CHARS + 1)
+        else:
+            return None, "%s (%s): the model reads only text, so it cannot use this file." % (name, kind or "unknown type")
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, "%s: could not be read (%s)." % (name, type(e).__name__)
+    if not text.strip():
+        return None, "%s: contains no readable text." % name
+    note = None
+    if len(text) > FILE_CHARS:
+        text = text[:FILE_CHARS]
+        note = "%s: only the first %d characters fit." % (name, FILE_CHARS)
+    if kind == "text/x-signal-plain":      # Signal sends a long message as such a file: it is the message itself
+        return text, note
+    return "Attached file %s:\n```\n%s\n```" % (name, text), note
+
+
+def looks_like_text(path):
+    try:
+        with open(path, "rb") as f:
+            head = f.read(4096)
+        head.decode("utf-8")
+        return b"\0" not in head
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+def note_to_self(params):
+    """(text, notes) of a message the user wrote to themselves on another device, else None.
+    text includes the content of attached text files; notes say which attachments could not be used."""
+    env = params.get("envelope") or {}
+    sent = (env.get("syncMessage") or {}).get("sentMessage") or {}
+    text = sent.get("message") or ""
+    files = sent.get("attachments") or []
+    if (not text and not files) or text.startswith(MARK):
+        return None
+    me = {params.get("account"), env.get("sourceNumber"), env.get("sourceUuid")} - {None}
+    dest = {sent.get("destinationNumber"), sent.get("destinationUuid"), sent.get("destination")} - {None}
+    if sent.get("groupInfo") or not (dest & me):
+        return None      # written to someone else or to a group
+    parts, notes = [text] if text else [], []
+    for a in files:
+        t, n = read_attachment(a)
+        if t:
+            parts.append(t)
+        if n:
+            notes.append(n)
+    return "\n\n".join(parts), notes
+
+
+def main():
+    proc = subprocess.Popen([CLI, "--output=json", "jsonRpc"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            text=True, bufsize=1)
+    log("signal-bridge: waiting for Note to Self messages")
+    for line in proc.stdout:
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if "error" in msg:
+            log("signal-cli error:", json.dumps(msg["error"])[:300])
+            continue
+        if msg.get("method") != "receive":
+            continue
+        params = msg.get("params") or {}
+        got = note_to_self(params)
+        if got:
+            text, notes = got
+            if notes:
+                say(proc, params["account"], "\n".join(notes))
+            if text:
+                threading.Thread(target=handle, args=(proc, params["account"], text), daemon=True).start()
+    sys.exit(proc.wait() or 1)   # signal-cli ended: let systemd restart the bridge
+
+
+if __name__ == "__main__":
+    main()
