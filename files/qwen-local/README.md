@@ -7,11 +7,11 @@
   written after the first request that did not fit the saved one, separately for chats and one-shot calls (their instructions differ), and is
   renewed with a new model or llama.cpp build.
 
-Measured with Qwen2.5-1.5B (2026-12-19), first request in another folder than the saved one:
+Measured 2026-12-19, reading time of the first request, started in another folder than the one the state was saved from:
 
-| | prompt | read before | read with the saved state |
-|---|---|---|---|
-| chat | ~8590 tokens | 16.6 s | 1.4 s (499 tokens) |
-| one-shot (`-p`) | ~5090 tokens | 8.3 s | 0.9 s (416 tokens) |
+| | Qwen4-35B before | with the saved state | Qwen2.5-1.5B before | with the saved state |
+|---|---|---|---|---|
+| chat | 57.6 s (8741 tokens) | 4.5 s (523 tokens) | 16.6 s | 1.4 s |
+| one-shot (`-p`) | 32.0 s (5221 tokens) | 3.9 s (523 tokens) | 8.3 s | 0.9 s |
 
-Not yet measured with Qwen4-35B (recurrent state, needs text mode).
+A greedy 350-token answer of Qwen4-35B is identical with and without the loaded state. The files take about 0.9 GB in total, loading takes 0.2 to 0.4 s.
