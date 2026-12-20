@@ -285,6 +285,34 @@ of memory free; `-lzm on -lm mmap` leaves the 11.5 GB n-gram table on the SSD):
 | first run on the GPU | 69 t/s | 6.5 t/s |
 | with the new kernels and mesa-0080 | 180 t/s | 15.7 t/s |
 | with `QWEN4-SPEED-PLAN.md`, steps 2 to 4, and mesa-0082 | 183 t/s | 20.9 t/s |
+| with `QWEN4-BANDWIDTH-PLAN.md` (2026-12-20) | 192 t/s | 22.4 t/s |
+
+`QWEN4-BANDWIDTH-PLAN.md` brought three changes, each with an off switch
+(the old way back), measured as time per token in the same session:
+
+- `GGML_OPENCL_ARGSORT_RANK=0`: the expert choice (`argsort` of 256 values)
+  counts for each value how many come before it, one launch, instead of a
+  bitonic sort: 46.4 to 45.5 ms. For equal values the new sort keeps the order
+  of the experts; the old one did not fix it. That is the only difference.
+- `GGML_OPENCL_FLUSH=0` (or `RUSTICL_FLUSH_EVERY` set by hand): the backend
+  submits the graph itself, first after 16 launches, then every 128, instead
+  of rusticl submitting every 32: about 0.6 ms.
+- `GGML_OPENCL_TSIGN=0`: `IQ2_XXS`, `IQ2_XS` and `IQ2_S` store their sign bits
+  reordered when loaded, so the kernels set the signs with a mask and need no
+  sign table: 0.95 ms. The results are bit for bit the same as with the table
+  (checked with fixed test data, `G15_DUMP=file test-backend-ops ...`).
+
+Together 46.4 to 43.8 ms per token: 22.9 instead of 21.6 t/s at an empty
+context, 21.0 instead of 20.1 at 8000 tokens and 19.4 instead of 18.2 at
+16000. Against the old build over 3 x 1024 tokens, one token per step, the
+KL divergence is 0.0004 and the most likely token is the same in 99.3 %
+(with `GGML_OPENCL_ARGSORT_RANK=0`: 0 and 100 %). The same model with the
+batch kernels instead differs from the one-token kernels by 0.0023: this
+model magnifies rounding, because near-equal experts swap places. Dropped
+because they gained nothing: tables in local memory, float tables, fusing
+the `hc` matrix product with `scale` and `silu`, several rows per subgroup in
+the float router product, joined loads in `gated_delta_net` (it moves 2 MB of
+state per layer and is close to the memory limit already).
 
 `llama-server` needs `--ctx-checkpoints 4`: the default of 32 snapshots of
 about 60 MB each runs out of memory.
