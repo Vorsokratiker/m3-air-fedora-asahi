@@ -23,6 +23,8 @@ the model misread something. A message with a picture or file and a word like "s
 always saved, and so is a message that starts with such a word; the model only chooses the title and reads out the
 values. When the model is off, such a message is still saved with the automatically read text. Every saved entry is
 confirmed by the bridge itself ("Saved as entry 17: ..."), so it is always visible what went into the memory.
+Pictures and files themselves are kept only when the user asks for it ("mit Foto", "das Foto auch speichern", "keep the
+photo"); otherwise only the information from them is saved (the model's reading and the automatically read text).
 The model cannot delete anything; /memory lists the last entries, /forget N deletes entry N with its originals.
 
 Calendar (read only): the secret iCal addresses in SIGNAL_CALENDARS (/etc/qwen-calendar.conf, one per line, optionally a
@@ -56,9 +58,15 @@ ORIGINALS = 10          # files per message that can be sent back
 OCR_LANGS = os.environ.get("SIGNAL_OCR_LANGS", "deu+eng")
 # A message with an attachment that contains one of these words, or a message that starts with one, is always saved
 SAVE_WORDS = r"(save|store|keep|remember|speicher\w*|merk\w*|behalt\w*|behält|aufheben|aufbewahren|ablegen|archivier\w*|notier\w*)"
-# "... but not the photo": the information is saved, the picture or file itself is not
-NO_ORIGINAL = (r"\b(nicht|ohne|kein\w*|not|without|no|but not)\b\W+(\w+\W+){0,2}?(das |die |den |the )?"
-               r"(foto\w*|bild\w*|photo\w*|picture\w*|image\w*|original\w*|datei\w*|file\w*|scan\w*|dokument\w*|document\w*)\b")
+# The picture or file itself is kept only when the user asks for it ("mit Foto", "das Foto auch speichern", "keep the photo");
+# otherwise only the information from it is saved.
+ORIGINAL_WORDS = r"(foto\w*|bild\w*|photo\w*|picture\w*|image\w*|original\w*|scan\w*|datei\w*|file)"
+KEEP_ORIGINAL = (r"\b(mit|samt|inklusive|incl\w*|with|plus|und|and|auch|also|keep|save|store|speicher\w*|behalt\w*|merk\w*|aufheben)\b"
+                 r"[^\w.?!]+(\w+[^\w.?!]+){0,2}?(das |die |den |dem |the )?" + ORIGINAL_WORDS + r"\b|\b" + ORIGINAL_WORDS +
+                 r"[^\w.?!]+(\w+[^\w.?!]+){0,2}?(auch |also |too |mit|bitte )*(speicher\w*|behalt\w*|aufheben|aufbewahren|save|keep|store)\b")
+NO_ORIGINAL = (r"\b(nicht|ohne|kein\w*|not|without|no|but not|don't|dont)\b\W+(\w+\W+){0,2}?(das |die |den |the )?"
+               r"(foto\w*|bild\w*|photo\w*|picture\w*|image\w*|original\w*|datei\w*|file\w*|scan\w*|dokument\w*|document\w*)\b"
+               r"|\b" + ORIGINAL_WORDS + r"\b[^.?!]{0,30}\b(nicht|not|don't|do not)\b")
 CALENDARS = os.environ.get("SIGNAL_CALENDARS", "/etc/qwen-calendar.conf")
 TZ = os.environ.get("SIGNAL_TZ", "Europe/Berlin")   # the user's time zone; the server may run on UTC
 CALENDAR_CHARS = 10000
@@ -200,8 +208,8 @@ MEMORY_TOOLS = [
                        "description": "The important values by name: numbers (customer, contract, policy, IBAN), names, addresses, "
                                       "dates, amounts, deadlines. Copy them exactly."},
             "add_to": {"type": "integer", "description": "Only to add more pages to an entry saved before: its number."},
-            "keep_originals": {"type": "boolean", "description": "false when the user wants only the information stored, not the "
-                                                                 "picture or file itself (e.g. 'but not the photo'). Default true."}},
+            "keep_originals": {"type": "boolean", "description": "Set false when the user says the picture or file itself must not "
+                                                                 "be kept. Whether it is kept at all is decided by the user's words."}},
             "required": ["title", "text"]}}},
     {"type": "function", "function": {
         "name": "search_memory",
@@ -247,9 +255,10 @@ def auto_text(originals):
     return "\n\n".join(out)
 
 
-def store(title, text, fields, originals, add_to=None, message=""):
+def store(title, text, fields, originals, add_to=None, message="", keep_files=True):
     """Saves an entry or adds to entry add_to; returns (entry number, title, number of originals stored now).
-    message: the user's own words, kept exactly as written (the model's copy of long codes is not reliable)."""
+    message: the user's own words, kept exactly as written (the model's copy of long codes is not reliable).
+    keep_files: False = only the automatically read text of the originals is stored, not the files."""
     now = time.strftime("%Y-%m-%d %H:%M")
     ocr = auto_text(originals)
     if isinstance(fields, dict):
@@ -270,14 +279,14 @@ def store(title, text, fields, originals, add_to=None, message=""):
                 files = []
             folder = os.path.join(MEMORY, "files", str(n))
             os.makedirs(folder, mode=0o700, exist_ok=True)
-            for o in originals:
+            for o in (originals if keep_files else []):
                 name = "%d-%s" % (len(files) + 1, re.sub(r"[^A-Za-z0-9._-]", "_", o["name"])[:60].lstrip(".") or "file")
                 shutil.copyfile(o["path"], os.path.join(folder, name))
                 files.append(os.path.join("files", str(n), name))
             db.execute("UPDATE entries SET files = ? WHERE id = ?", (json.dumps(files), n))
     finally:
         db.close()
-    return n, title, len(originals)
+    return n, title, len(originals) if keep_files else 0
 
 
 def search(query):
@@ -371,8 +380,8 @@ def use_memory(call, state):
             if not title or not (text or state["originals"]):
                 return "Error: save_memory needs a title and the text."
             add_to = args.get("add_to") if isinstance(args.get("add_to"), int) else None
-            keep = state["originals"] if args.get("keep_originals", True) is not False else []
-            n, title, nf = store(title[:200], text, args.get("fields") or "", keep, add_to, state["message"])
+            keep = state["keep"] and args.get("keep_originals", True) is not False
+            n, title, nf = store(title[:200], text, args.get("fields") or "", state["originals"], add_to, state["message"], keep)
             state["originals"], state["message"] = [], ""   # they go with the first entry of a message only
             state["saved"].append((n, title, nf, bool(add_to and n == add_to)))
             return "Saved as entry %d (%d original file(s) stored with it)." % (n, nf)
@@ -528,7 +537,7 @@ def ask(question, pictures=(), originals=(), force_save=False):
     else:
         messages = [{"role": "system", "content": system}] + [without_pictures(m) for m in history]
     left = SEARCH_CHARS
-    state = {"originals": list(originals) if force_save and not re.search(NO_ORIGINAL, question, re.I) else [],
+    state = {"originals": list(originals) if force_save else [], "keep": keeps_original(question),
              "saved": [], "send": [], "message": question}
     for n in range(1, TOOL_ROUNDS + 1):
         body = {"messages": messages, "max_tokens": MAX_TOKENS,
@@ -569,7 +578,10 @@ def ask(question, pictures=(), originals=(), force_save=False):
 def saved_lines(saved, originals):
     """The bridge's own confirmation under the answer: what went into the memory."""
     lines = ["\U0001F4BE %s entry %d: %s%s" % ("Added to" if added else "Saved as", n, title,
-                                               " (%d original%s)" % (nf, "s" if nf > 1 else "") if nf else "")
+                                               " (with %d original%s)" % (nf, "s" if nf > 1 else "") if nf else
+                                               " (information only, the %s itself was not kept; say \"mit Foto\" to keep it)" %
+                                               ("picture" if any(o["kind"].startswith("image/") for o in originals) else "file")
+                                               if originals else "")
              for n, title, nf, added in saved]
     if originals and not saved:
         lines.append("(Not saved. Write \"save\" with it to keep it.)")
@@ -580,7 +592,7 @@ def save_without_model(text, originals):
     """The model is off: keep the message with the automatically read text, so that nothing is lost."""
     title = re.sub(r"\s+", " ", re.sub(r"^\W*" + SAVE_WORDS + r"\W*", "", text, flags=re.I)).strip()[:80] or \
         "Saved %s" % time.strftime("%Y-%m-%d %H:%M")
-    n, title, nf = store(title, text, "", [] if re.search(NO_ORIGINAL, text, re.I) else originals, message=text)
+    n, title, nf = store(title, text, "", originals, message=text, keep_files=keeps_original(text))
     return n, title, nf, False
 
 
@@ -593,6 +605,11 @@ def model_state():
         return "The model is still loading. Try again in a minute." if e.code == 503 else "The model server has a problem (%d)." % e.code
     except (OSError, http.client.HTTPException):
         return "The model is not running right now (its computer is off, asleep or in desktop mode)."
+
+
+def keeps_original(text):
+    """True only when the user asks to keep the picture or file itself."""
+    return bool(re.search(KEEP_ORIGINAL, text, re.I)) and not re.search(NO_ORIGINAL, text, re.I)
 
 
 def wants_saving(text, originals):
