@@ -5,7 +5,7 @@ Description=Qwen4-35B on the G15 GPU (llama-server on 127.0.0.1:8080)
 ConditionKernelVersion=7.2.2-display-driver-g15
 Requires=g15-load.service
 After=g15-load.service network.target
-Wants=qwen-lid-lock.service qwen-signal.service
+Wants=qwen-lid-lock.service qwen-search.service
 StartLimitIntervalSec=300
 StartLimitBurst=3
 

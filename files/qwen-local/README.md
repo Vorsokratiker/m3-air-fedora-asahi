@@ -27,13 +27,29 @@
     `/etc/systemd/system`. For attachments: `dnf install poppler-utils tesseract tesseract-langpack-deu tesseract-langpack-eng`.
   - Link once: `/usr/local/libexec/signal-cli link -n "laptop model"` prints a link code; show it as a QR code
     (`qrencode -t UTF8 '<code>'`) and scan it on the phone under Settings, Linked devices. The code is valid for a few minutes only.
-    `qwen-server.service` then starts the bridge (`Wants=qwen-signal.service`); without a linked account the unit does not start.
+    To start the bridge together with the model, add `qwen-signal.service` to `Wants=` in `qwen-server.service`; without a linked account
+    the unit does not start.
+  - Or on another computer that is always on (what I use now; saves the laptop 250 to 320 MB): `qwen-signal-remote.service` + `signal-link`.
+    The bridge then answers "not running right now" while the model is off. Install Java, signal-cli, `signal-bridge` (same paths) and the
+    unit there, `signal-link` into `/usr/local/sbin`, and create a system user `signal-bridge` with the home folder
+    `/var/lib/signal-bridge`. `/etc/qwen-signal.conf` holds `QWEN_URL=` and `SEARCH_URL=` with the laptop's tailnet address. `signal-link`
+    shows the QR code and starts the unit. On x86-64, signal-cli brings its own native library. Run only one of the two bridges, or every
+    message gets two answers. That computer receives and decrypts all messages of the Signal account, so choose one you trust.
   - In the chat: `/new` starts a new conversation, `/status` says whether the model is reachable. Attached text files and PDFs are
     given to the model as text. The model cannot see pictures; from a picture it gets only the text in it (tesseract, with reading
     errors). Ask for a file ("as an SVG file") and the answer comes with the file attached; text formats only.
-  - Good to know: it is plain chat without tools. The model has one slot, so a question from Signal pushes a Qwen Code conversation
+  - Good to know: apart from the web search it is plain chat without tools. The model has one slot, so a question from Signal pushes a Qwen Code conversation
     out of the server's cache (full re-read afterwards). Signal unlinks a device that fetches no messages for about a month.
     signal-cli keeps the account's keys in `~/.local/share/signal-cli`.
+  - Web search: while `qwen-search.service` (below) runs, the model can search and read pages for a question. Only the question and the
+    answer stay in the conversation, not the pages. `/status` in the chat shows whether the search is running.
+- `search-tool` + `qwen-search.service`: web search for the server's chat page, a small MCP server on `127.0.0.1:8090/search-tool` (about 20 MB,
+  Python standard library only). Tools: `web_search` (DuckDuckGo, Bing if that fails) and `read_page`. It contacts public addresses only:
+  private ranges, localhost, the tailnet and the machine's own IPv6 networks are refused, also after redirects. The unit blocks the private
+  ranges a second time, hides `/home` and limits the memory. Queries are not logged. It has no login of its own: put it behind a reverse
+  proxy with one, on the same host name as the chat page, and set that origin in `SEARCH_TOOL_ORIGINS`.
+  - Install `search-tool` as `/usr/local/libexec/search-tool` and the unit in `/etc/systemd/system`; `qwen-server.service` starts it.
+  - In the chat page (once per browser): Settings, General, "Enable MCP"; then under MCP "Add New Server" with the address of `/search-tool`.
 - `qwen-lid-lock.service`: started and stopped with `qwen-server.service`; while the server runs, closing the lid does not put the
   laptop to sleep. Install it in `/etc/systemd/system` too. With the lid closed the laptop cools worse, so the model slows down sooner.
 - `qwen-state.py`: keeps the model state after Qwen Code's instructions in `~/.cache/qwen-local` (private folder; the files also hold the first
