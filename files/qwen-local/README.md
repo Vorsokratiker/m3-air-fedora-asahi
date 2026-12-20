@@ -68,7 +68,13 @@
     (`/etc/qwen-memory-pull.conf`: `FROM=login@server`) into `~/backups/qwen-memory` and keeps 90. `qwen-memory-pull restore`
     decrypts the newest into `~/qwen-memory-restore` and checks the database. Keep a second copy of the private key somewhere safe
     (a password manager, a USB stick): without it the copies cannot be opened.
-  - Good to know: apart from the web search and the memory it is plain chat. The model has one slot, so a question from Signal pushes a Qwen Code conversation
+  - Calendar (read only): put the calendar's secret iCal address (Google Calendar in a browser: Settings, the calendar under
+    "Settings for my calendars", "Integrate calendar", "Secret address in iCal format", ending in `/private-…/basic.ics`) into
+    `/etc/qwen-calendar.conf` (one per line, a name before it is optional; `chown root:signal-bridge`, `chmod 640`: the address
+    gives anyone read access) and install `python3-icalendar` and `python3-recurring-ical-events`. The model then answers
+    "what do I have on Friday?" with the tool `calendar`; it cannot add or change appointments. The "public URL" (`…/embed?src=…`)
+    does not work.
+  - Good to know: apart from the web search, the memory and the calendar it is plain chat. The model has one slot, so a question from Signal pushes a Qwen Code conversation
     out of the server's cache (full re-read afterwards). Signal unlinks a device that fetches no messages for about a month.
     signal-cli keeps the account's keys in `~/.local/share/signal-cli`.
   - Web search: while `qwen-search.service` (below) runs, the model can search and read pages for a question. Only the question and the
