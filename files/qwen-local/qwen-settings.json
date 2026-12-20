@@ -12,6 +12,7 @@
           "streamIdleTimeoutMs": 1800000,
           "maxRetries": 0,
           "contextWindowSize": 32768,
+          "modalities": { "image": true },
           "samplingParams": { "temperature": 1.0, "top_p": 0.95, "top_k": 20, "max_tokens": 12000 },
           "extra_body": { "chat_template_kwargs": { "reasoning_effort": "low" } }
         }

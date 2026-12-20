@@ -86,7 +86,7 @@ if (fs.existsSync(file)) {
 }
 const id = 'qwen4-35b-local';
 const model = { id, name: 'Qwen4-35B on the laptop', envKey: 'LLAMA_API_KEY', baseUrl: base + '/v1',
-  generationConfig: { timeout: 1800000, streamIdleTimeoutMs: 1800000, maxRetries: 0, contextWindowSize: 32768,
+  generationConfig: { timeout: 1800000, streamIdleTimeoutMs: 1800000, maxRetries: 0, contextWindowSize: 32768, modalities: { image: true },
     samplingParams: { temperature: 1.0, top_p: 0.95, top_k: 20, max_tokens: 12000 },
     extra_body: { chat_template_kwargs: { reasoning_effort: 'low' } } } };
 const sub = (o, k) => (o[k] && typeof o[k] === 'object' && !Array.isArray(o[k]) ? o[k] : (o[k] = {}));

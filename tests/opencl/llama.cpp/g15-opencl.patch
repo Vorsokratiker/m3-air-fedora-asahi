@@ -579,7 +579,7 @@ index e9acafd..307b1c7 100644
 +};
 +bool ggml_cl_sg32_get_weights(const ggml_tensor * src0, ggml_cl_sg32_weights & w);
 diff --git a/ggml/src/ggml-opencl/ggml-opencl.cpp b/ggml/src/ggml-opencl/ggml-opencl.cpp
-index 52a0192..72aebde 100644
+index 52a0192..cbd4abf 100644
 --- a/ggml/src/ggml-opencl/ggml-opencl.cpp
 +++ b/ggml/src/ggml-opencl/ggml-opencl.cpp
 @@ -648,6 +648,9 @@ static bool ggml_opencl_is_device_supported(ggml_backend_dev_t dev) {
@@ -1038,6 +1038,25 @@ index 52a0192..72aebde 100644
  };
  
  ggml_backend_t ggml_backend_opencl_init(void) {
+@@ -2322,15 +2627,14 @@ static ggml_backend_buffer_t ggml_backend_opencl_buffer_type_alloc_buffer(ggml_b
+ }
+ 
+ static size_t ggml_backend_opencl_buffer_type_get_alignment(ggml_backend_buffer_type_t buffer_type) {
+-    ggml_backend_opencl_device_context * dev_ctx = (ggml_backend_opencl_device_context *) buffer_type->device->context;
+-    return dev_ctx->backend_ctx->alignment;
++    // may be asked before any backend exists (mtmd_get_memory_usage loads the vision file first)
++    return ggml_cl_init(buffer_type->device)->alignment;
+ }
+ 
+ static size_t ggml_backend_opencl_buffer_type_get_max_size(ggml_backend_buffer_type_t buffer_type) {
+     static size_t max_size = -1;
+     if (max_size == (size_t)-1) {
+-        ggml_backend_opencl_device_context * dev_ctx = (ggml_backend_opencl_device_context *) buffer_type->device->context;
+-        max_size = dev_ctx->backend_ctx->max_alloc_size;
++        max_size = ggml_cl_init(buffer_type->device)->max_alloc_size;
+     }
+     return max_size;
+ }
 diff --git a/ggml/src/ggml-opencl/kernels/add.cl b/ggml/src/ggml-opencl/kernels/add.cl
 index 509bf17..97fe458 100644
 --- a/ggml/src/ggml-opencl/kernels/add.cl
@@ -8250,3 +8269,29 @@ index b7566e7..f968134 100644
      test_cases.emplace_back(new test_timestep_embedding());
      test_cases.emplace_back(new test_timestep_embedding(GGML_TYPE_F32, {32769, 1, 1, 1}, 4096, 10000));
      test_cases.emplace_back(new test_timestep_embedding(GGML_TYPE_F32, {65, 1, 1, 1}, 1, 10000));
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 5fddbbf..73b9fd3 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -26,6 +26,7 @@
+ #include "base64.hpp"
+ 
+ #include <algorithm>
++#include <cstring>
+ #include <cstddef>
+ #include <cinttypes>
+ #include <deque>
+@@ -1288,6 +1289,13 @@ private:
+             mparams.print_timings    = false;
+             mparams.n_threads        = params_base.cpuparams.n_threads;
+             mparams.flash_attn_type  = params_base.flash_attn_type;
++            // the language model may run with -fa off for speed; the vision encoder then builds the full attention matrix
++            // (1 GB for a picture of 1024 tokens). LLAMA_MTMD_FA=on|off|auto sets it for the encoder alone.
++            if (const char * fa = getenv("LLAMA_MTMD_FA")) {
++                mparams.flash_attn_type = !strcmp(fa, "on")  ? LLAMA_FLASH_ATTN_TYPE_ENABLED
++                                        : !strcmp(fa, "off") ? LLAMA_FLASH_ATTN_TYPE_DISABLED
++                                                             : LLAMA_FLASH_ATTN_TYPE_AUTO;
++            }
+             mparams.warmup           = params_base.warmup;
+             mparams.image_min_tokens = params_base.image_min_tokens;
+             mparams.image_max_tokens = params_base.image_max_tokens;

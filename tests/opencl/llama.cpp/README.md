@@ -43,6 +43,14 @@ What the patch does, all behind `GGML_OPENCL_ALLOW_UNKNOWN=1`:
   `GGML_CL_TIME=1` times each launch (around a `clFinish`, so each time
   includes one submit round trip) and prints a summary at exit.
 
+- Vision files (`--mmproj`): initialises OpenCL before its buffer alignment and
+  maximum size are asked. The server measures the vision file before any
+  backend exists and crashed there. `LLAMA_MTMD_FA=on|off|auto` sets flash
+  attention for the vision encoder alone: the language model is faster with
+  `-fa off`, but the encoder then builds the full attention table, about 1 GB for
+  a picture of 1024 tokens. With `on` the encoder's attention runs on the CPU,
+  the rest on the GPU.
+
 - Expert models (tested with Qwen4-35B-A3B at 2.6 bits per weight) run
   completely on the GPU. New kernels for 32-wide subgroups, one source for
   `IQ2_XXS`, `IQ2_XS`, `IQ2_S`, `IQ3_S` and `IQ4_XS`: matrix-vector

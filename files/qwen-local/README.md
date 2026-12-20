@@ -7,6 +7,17 @@
   start it (too little memory next to the desktop). It listens on `127.0.0.1:8080` with a 32768-token context; other settings go into
   `/etc/qwen-server.conf` (`MODEL=`, `CTX=`). `qwen-local` uses the running service and leaves it running. To reach it from your other devices
   over Tailscale or Headscale: `tailscale serve --bg --tcp 8080 tcp://127.0.0.1:8080` (kept across restarts; tailnet only).
+- Less running next to the model: `systemd.mask=UNIT` options on the text-mode boot entry switch services off for that entry only. I mask the
+  crash reporter (`abrt*`), printing (`cups*`), `ModemManager`, `avahi-daemon`, `switcheroo-control` (together about 27 MB) and the timers
+  `dnf-makecache` and `plocate-updatedb`, which otherwise start in the middle of a session. Keep `--ctx-checkpoints` at 4: one request
+  creates up to three, and with two the one at the start of the user's message is dropped, which the saved state needs.
+- Pictures: set `MMPROJ=` in `/etc/qwen-server.conf` to the model's vision file and `"modalities": { "image": true }` in Qwen Code's
+  settings. `quant-mmproj.py mmproj-BF16.gguf OUT.gguf Q4_0` makes the file small (903 -> 284 MB; 8-bit: 490 MB) by padding the encoder's
+  hidden layer with zeros so that all of it can be quantised. Pictures are scaled to 768 tokens (about 0.8 megapixels, `IMAGE_TOKENS=`);
+  reading one takes 12 to 15 s. Four test pictures gave the same facts with 4-bit, 8-bit and the original; at 512 tokens
+  the model invented an arrow in a diagram, and single small digits can be misread at any size. In a 25,000-token conversation with three pictures the 4-bit
+  file needed 14.15 GiB (limit in the unit: 14500M). llama-server needs two changes: `LLAMA_MTMD_FA=on` (lean attention for the
+  vision part only, else up to 1 GB more) and initialising OpenCL before its buffer alignment is asked (else a crash at the start).
 - `new-device/`: guide and scripts that connect another computer (Linux, Windows) to the model over a private Headscale network and set
   up Qwen Code there. Fill in your own server and laptop first; see `new-device/HOWTO.md`.
 - `qwen4-template.jinja`: the model's chat template with one change, used by `qwen-server` when installed as
@@ -38,7 +49,7 @@
     shows the QR code and starts the unit. On x86-64, signal-cli brings its own native library. Run only one of the two bridges, or every
     message gets two answers. That computer receives and decrypts all messages of the Signal account, so choose one you trust.
   - In the chat: `/new` starts a new conversation, `/status` says whether the model is reachable. Attached text files and PDFs are
-    given to the model as text. The model cannot see pictures; from a picture it gets only the text in it (tesseract, with reading
+    given to the model as text. Pictures are scaled down (`python3-pil`) and shown to the model when its server has a vision file; without one it gets only the text in them (tesseract, with reading
     errors). Ask for a file ("as an SVG file") and the answer comes with the file attached; text formats only.
   - Good to know: apart from the web search it is plain chat without tools. The model has one slot, so a question from Signal pushes a Qwen Code conversation
     out of the server's cache (full re-read afterwards). Signal unlinks a device that fetches no messages for about a month.
