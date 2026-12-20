@@ -58,7 +58,16 @@
     memory first, and it can send the original back. The bridge confirms every saved entry itself ("Saved as entry 17: ..."); a
     picture without such a word gets "(Not saved)". With the model off, a "save" message is still stored with the automatically
     read text. The model cannot delete; `/memory` lists the entries, `/forget N` deletes one. The database holds personal documents
-    in clear text: keep that computer's disk and backups safe (an encrypted backup elsewhere is wise).
+    in clear text: keep that computer's disk safe.
+  - Backup of the memory: `qwen-memory-backup` (+ `.service`, `.timer`, every 6 hours) on the bridge's computer writes an encrypted copy
+    (database through SQLite's backup, plus the originals) to `/var/backups/qwen-memory`, only when something changed, the last 14.
+    It encrypts with [age](https://age-encryption.org) for the public key in `/etc/qwen-memory-backup.pub`; the private key stays on
+    the laptop (`age-keygen -o ~/.config/qwen-memory/backup-key.txt`, then `age-keygen -y` for the public one), so the copies are
+    useless to anyone without it. `/etc/qwen-memory-backup.conf`: `READER=` the login that may fetch them. On the laptop
+    `qwen-memory-pull` (+ `.service` with your login in `User=`, `.timer`, hourly while it is on) fetches them over SSH
+    (`/etc/qwen-memory-pull.conf`: `FROM=login@server`) into `~/backups/qwen-memory` and keeps 90. `qwen-memory-pull restore`
+    decrypts the newest into `~/qwen-memory-restore` and checks the database. Keep a second copy of the private key somewhere safe
+    (a password manager, a USB stick): without it the copies cannot be opened.
   - Good to know: apart from the web search and the memory it is plain chat. The model has one slot, so a question from Signal pushes a Qwen Code conversation
     out of the server's cache (full re-read afterwards). Signal unlinks a device that fetches no messages for about a month.
     signal-cli keeps the account's keys in `~/.local/share/signal-cli`.
