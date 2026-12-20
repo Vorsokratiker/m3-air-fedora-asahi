@@ -51,7 +51,15 @@
   - In the chat: `/new` starts a new conversation, `/status` says whether the model is reachable. Attached text files and PDFs are
     given to the model as text. Pictures are scaled down (`python3-pil`) and shown to the model when its server has a vision file; without one it gets only the text in them (tesseract, with reading
     errors). Ask for a file ("as an SVG file") and the answer comes with the file attached; text formats only.
-  - Good to know: apart from the web search it is plain chat without tools. The model has one slot, so a question from Signal pushes a Qwen Code conversation
+  - Memory: send a photo or a file with "save" (or "keep", "speichern", "merken" ...) and the bridge keeps it in an SQLite
+    database next to it (`~/.local/share/qwen-signal/memory`: `memory.db` and the originals). The model reads the document and stores
+    its text and the important values (customer numbers, dates, amounts); `tesseract`/`pdftotext` read the originals as well, so a
+    search still finds what the model misread. Later questions ("what is my customer number at ...?") make the model search the
+    memory first, and it can send the original back. The bridge confirms every saved entry itself ("Saved as entry 17: ..."); a
+    picture without such a word gets "(Not saved)". With the model off, a "save" message is still stored with the automatically
+    read text. The model cannot delete; `/memory` lists the entries, `/forget N` deletes one. The database holds personal documents
+    in clear text: keep that computer's disk and backups safe (an encrypted backup elsewhere is wise).
+  - Good to know: apart from the web search and the memory it is plain chat. The model has one slot, so a question from Signal pushes a Qwen Code conversation
     out of the server's cache (full re-read afterwards). Signal unlinks a device that fetches no messages for about a month.
     signal-cli keeps the account's keys in `~/.local/share/signal-cli`.
   - Web search: while `qwen-search.service` (below) runs, the model can search and read pages for a question. Only the question and the
