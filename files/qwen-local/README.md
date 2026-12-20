@@ -7,6 +7,8 @@
   start it (too little memory next to the desktop). It listens on `127.0.0.1:8080` with a 32768-token context; other settings go into
   `/etc/qwen-server.conf` (`MODEL=`, `CTX=`). `qwen-local` uses the running service and leaves it running. To reach it from your other devices
   over Tailscale or Headscale: `tailscale serve --bg --tcp 8080 tcp://127.0.0.1:8080` (kept across restarts; tailnet only).
+- `new-device/`: guide and scripts that connect another computer (Linux, Windows) to the model over a private Headscale network and set
+  up Qwen Code there. Fill in your own server and laptop first; see `new-device/HOWTO.md`.
 - `qwen4-template.jinja`: the model's chat template with one change, used by `qwen-server` when installed as
   `/usr/local/share/qwen-server/qwen4-template.jinja`. The original stops with an error when a request turns thinking off while
   `reasoning_effort` is set, which is what Qwen Code's `/compress` does ("Could not compress chat history, due to an API error").
