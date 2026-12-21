@@ -27,14 +27,18 @@ Pictures and files themselves are kept only when the user asks for it ("mit Foto
 photo"); otherwise only the information from them is saved (the model's reading and the automatically read text).
 The model cannot delete anything; /memory lists the last entries, /forget N deletes entry N with its originals.
 
-Calendar (read only): the secret iCal addresses in SIGNAL_CALENDARS (/etc/qwen-calendar.conf, one per line, optionally a
+Several people: every Signal account linked to this signal-cli (signal-link, once per person) has its own conversation,
+memory and calendars, kept apart by the account's Signal ID (UUID): SIGNAL_USERS/ID/memory and SIGNAL_CALENDARS/ID.conf.
+Each person writes in their own Note to Self. /status shows the ID.
+
+Calendar (read only): the secret iCal addresses in SIGNAL_CALENDARS/ID.conf (/etc/qwen-calendar.d, one per line, optionally a
 name before it) are fetched (at most every 5 minutes) and the model can list appointments with the tool calendar.
 Repeating appointments are expanded (python3-icalendar, python3-recurring-ical-events). The model cannot change them.
 Settings (environment): SIGNAL_CLI, QWEN_URL, SEARCH_URL, SIGNAL_MAX_TOKENS (4000), SIGNAL_TEMPERATURE (0.6), SIGNAL_HISTORY_CHARS (60000),
 SIGNAL_FILE_CHARS (40000), SIGNAL_ATTACHMENTS (~/.local/share/signal-cli/attachments),
-SIGNAL_MEMORY (~/.local/share/qwen-signal/memory: memory.db and the originals), SIGNAL_CALENDARS, SIGNAL_TZ (Europe/Berlin).
+SIGNAL_USERS (~/.local/share/qwen-signal/users: per person memory.db and the originals), SIGNAL_CALENDARS, SIGNAL_TZ (Europe/Berlin).
 """
-import base64, http.client, io, json, os, re, shutil, sqlite3, subprocess, sys, threading, time, urllib.request, urllib.error
+import base64, glob, http.client, io, json, os, re, shutil, sqlite3, subprocess, sys, threading, time, urllib.request, urllib.error
 
 CLI = os.environ.get("SIGNAL_CLI", "/usr/local/libexec/signal-cli")
 URL = os.environ.get("QWEN_URL", "http://127.0.0.1:8080")
@@ -53,7 +57,9 @@ TEXT_TYPES = ("text/", "application/json", "application/xml", "application/x-sh"
 PICTURE_SIDE = 1600     # pixels on the longer side; the model server scales further down to its own limit
 PICTURE_CHARS = 3000    # what one picture counts in HISTORY_CHARS (about 768 tokens)
 PICTURES = 4            # pictures per message
-MEMORY = os.environ.get("SIGNAL_MEMORY", os.path.expanduser("~/.local/share/qwen-signal/memory"))
+USERS = os.environ.get("SIGNAL_USERS", os.path.expanduser("~/.local/share/qwen-signal/users"))
+OLD_MEMORY = os.path.join(os.path.dirname(USERS), "memory")     # from before 2026-12-21, when there was one memory for all
+ACCOUNTS = os.environ.get("SIGNAL_ACCOUNTS", os.path.expanduser("~/.local/share/signal-cli/data/accounts.json"))
 MEMORY_CHARS = 14000    # of stored text per search given to the model
 MEMORY_HITS = 6         # entries per search
 ORIGINALS = 10          # files per message that can be sent back
@@ -69,7 +75,7 @@ KEEP_ORIGINAL = (r"\b(mit|samt|inklusive|incl\w*|with|plus|und|and|auch|also|kee
 NO_ORIGINAL = (r"\b(nicht|ohne|kein\w*|not|without|no|but not|don't|dont)\b\W+(\w+\W+){0,2}?(das |die |den |the )?"
                r"(foto\w*|bild\w*|photo\w*|picture\w*|image\w*|original\w*|datei\w*|file\w*|scan\w*|dokument\w*|document\w*)\b"
                r"|\b" + ORIGINAL_WORDS + r"\b[^.?!]{0,30}\b(nicht|not|don't|do not)\b")
-CALENDARS = os.environ.get("SIGNAL_CALENDARS", "/etc/qwen-calendar.conf")
+CALENDARS = os.environ.get("SIGNAL_CALENDARS", "/etc/qwen-calendar.d")
 TZ = os.environ.get("SIGNAL_TZ", "Europe/Berlin")   # the user's time zone; the server may run on UTC
 CALENDAR_CHARS = 10000
 MARK = "\U0001F916 "   # every answer starts with this; a message that starts with it is never taken as a question
@@ -98,13 +104,65 @@ SYSTEM_CALENDAR = (" You can read the user's calendar with the tool calendar (re
 SYSTEM_SEE = " You can see the pictures the user attaches. Say so when something in a picture is too small or unclear to read."
 FILE_BLOCK = re.compile(r"```file:([^\n`]+)\n(.*?)\n```", re.S)
 
-history = []            # the running conversation, [{"role": ..., "content": ...}]
 lock = threading.Lock() # one question at a time: the model has a single slot
 next_id = 0
 
 
 def log(*a):
     print(*a, file=sys.stderr, flush=True)
+
+
+class User:
+    """One linked Signal account: everything personal hangs on this object and is never looked up any other way."""
+    def __init__(self, uid):
+        if not re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", uid or ""):
+            raise ValueError("not a Signal ID")
+        self.uid = uid
+        self.memory = os.path.join(USERS, uid, "memory")
+        self.calendars = os.path.join(CALENDARS, uid + ".conf")
+        self.outbox = os.path.join(OUTBOX, uid)
+        self.history = []       # the running conversation, [{"role": ..., "content": ...}]
+
+
+users = {}              # Signal ID -> User
+
+
+def linked_accounts():
+    """{phone number: Signal ID} of the accounts linked to signal-cli."""
+    with open(ACCOUNTS, encoding="utf-8") as f:
+        return {a["number"]: a["uuid"].lower() for a in json.load(f)["accounts"] if a.get("number") and a.get("uuid")}
+
+
+def user_of(params):
+    """The User a received message belongs to; None when the account is not certain (then nothing personal is opened)."""
+    try:
+        uid = linked_accounts().get(params.get("account"))
+        source = ((params.get("envelope") or {}).get("sourceUuid") or "").lower()
+        if not uid or (source and source != uid):
+            return None
+        if uid not in users:
+            users[uid] = User(uid)
+        return users[uid]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        log("account not recognised:", type(e).__name__)
+        return None
+
+
+def move_old_memory():
+    """The memory from before there were several users goes to the linked account, if there is exactly one."""
+    if not os.path.isdir(OLD_MEMORY):
+        return
+    try:
+        ids = list(linked_accounts().values())
+    except (OSError, ValueError, KeyError):
+        ids = []
+    if len(ids) != 1 or os.path.exists(User(ids[0]).memory):
+        log("the old memory was NOT assigned to anybody (needs exactly one linked account without a memory):", OLD_MEMORY)
+        return
+    new = User(ids[0]).memory
+    os.makedirs(os.path.dirname(new), mode=0o700, exist_ok=True)
+    os.rename(OLD_MEMORY, new)
+    log("the old memory now belongs to the linked account")
 
 
 def rpc(proc, method, **params):
@@ -122,18 +180,23 @@ def say(proc, account, text, files=()):
         rpc(proc, "send", account=account, noteToSelf=True, message=(MARK if i == 0 else "") + text[i:i + 1800], **extra)
 
 
-def take_files(answer):
-    """(text without the file blocks, paths of the files written for sending)."""
-    os.makedirs(OUTBOX, mode=0o700, exist_ok=True)
-    for old in os.listdir(OUTBOX):          # signal-cli has long uploaded these
-        path = os.path.join(OUTBOX, old)
-        if time.time() - os.path.getmtime(path) > 3600:
+def clean_outboxes():
+    """Files written for sending, of all users, older than an hour: signal-cli has long uploaded them."""
+    for path in glob.glob(os.path.join(OUTBOX, "*", "*")) + glob.glob(os.path.join(OUTBOX, "[0-9]*-*")):
+        name = os.path.basename(path)
+        if re.fullmatch(r"\d+-(entry)?\d+", name) and time.time() - os.path.getmtime(path) > 3600:
             shutil.rmtree(path, ignore_errors=True)
+
+
+def take_files(u, answer):
+    """(text without the file blocks, paths of the files written for sending)."""
+    os.makedirs(u.outbox, mode=0o700, exist_ok=True)
+    clean_outboxes()
     paths = []
 
     def write(m):
         name = re.sub(r"[^A-Za-z0-9._ -]", "_", os.path.basename(m.group(1).strip()))[:80].lstrip(".") or "file.txt"
-        folder = os.path.join(OUTBOX, "%d-%d" % (time.time(), len(paths)))
+        folder = os.path.join(u.outbox, "%d-%d" % (time.time(), len(paths)))
         os.makedirs(folder, mode=0o700)
         path = os.path.join(folder, name)
         with open(path, "w", encoding="utf-8") as f:
@@ -227,9 +290,9 @@ MEMORY_TOOLS = [
 ]
 
 
-def memory_db():
-    os.makedirs(MEMORY, mode=0o700, exist_ok=True)
-    db = sqlite3.connect(os.path.join(MEMORY, "memory.db"), timeout=30)
+def memory_db(u):
+    os.makedirs(u.memory, mode=0o700, exist_ok=True)
+    db = sqlite3.connect(os.path.join(u.memory, "memory.db"), timeout=30)
     cols = [r[1] for r in db.execute("PRAGMA table_info(entries)")]
     if cols and "message" not in cols:
         db.executescript(MIGRATE)
@@ -257,7 +320,7 @@ def auto_text(originals):
     return "\n\n".join(out)
 
 
-def store(title, text, fields, originals, add_to=None, message="", keep_files=True):
+def store(u, title, text, fields, originals, add_to=None, message="", keep_files=True):
     """Saves an entry or adds to entry add_to; returns (entry number, title, number of originals stored now).
     message: the user's own words, kept exactly as written (the model's copy of long codes is not reliable).
     keep_files: False = only the automatically read text of the originals is stored, not the files."""
@@ -265,7 +328,7 @@ def store(title, text, fields, originals, add_to=None, message="", keep_files=Tr
     ocr = auto_text(originals)
     if isinstance(fields, dict):
         fields = "\n".join("%s: %s" % (k, v) for k, v in fields.items())
-    db = memory_db()
+    db = memory_db(u)
     try:
         with db:
             old = db.execute("SELECT title, text, fields, ocr, files, message FROM entries WHERE id = ?", (add_to,)).fetchone() if add_to else None
@@ -279,7 +342,7 @@ def store(title, text, fields, originals, add_to=None, message="", keep_files=Tr
                 n = db.execute("INSERT INTO entries (created, updated, title, text, fields, ocr, files, message) "
                                "VALUES (?, ?, ?, ?, ?, ?, '[]', ?)", (now, now, title, text, fields or "", ocr, message)).lastrowid
                 files = []
-            folder = os.path.join(MEMORY, "files", str(n))
+            folder = os.path.join(u.memory, "files", str(n))
             os.makedirs(folder, mode=0o700, exist_ok=True)
             for o in (originals if keep_files else []):
                 name = "%d-%s" % (len(files) + 1, re.sub(r"[^A-Za-z0-9._-]", "_", o["name"])[:60].lstrip(".") or "file")
@@ -291,9 +354,9 @@ def store(title, text, fields, originals, add_to=None, message="", keep_files=Tr
     return n, title, len(originals) if keep_files else 0
 
 
-def search(query):
+def search(u, query):
     words = re.findall(r"\w+", query or "")[:16]
-    db = memory_db()
+    db = memory_db(u)
     try:
         cols = "e.id, e.created, e.title, e.fields, e.text, e.ocr, e.files, e.message"
         if words:
@@ -326,19 +389,19 @@ def search(query):
     return "\n".join(out)
 
 
-def originals_of(n):
+def originals_of(u, n):
     """The original files of entry n, and the user's message as a text file (exact, for keys and codes); None: no such entry."""
-    db = memory_db()
+    db = memory_db(u)
     try:
         row = db.execute("SELECT files, message FROM entries WHERE id = ?", (n,)).fetchone()
     finally:
         db.close()
     if not row:
         return None
-    files = [os.path.join(MEMORY, f) for f in json.loads(row[0] or "[]")]
+    files = [os.path.join(u.memory, f) for f in json.loads(row[0] or "[]")]
     if row[1]:
-        os.makedirs(OUTBOX, mode=0o700, exist_ok=True)
-        folder = os.path.join(OUTBOX, "%d-entry%d" % (time.time(), n))
+        os.makedirs(u.outbox, mode=0o700, exist_ok=True)
+        folder = os.path.join(u.outbox, "%d-entry%d" % (time.time(), n))
         os.makedirs(folder, mode=0o700)
         path = os.path.join(folder, "entry-%d.txt" % n)
         with open(path, "w", encoding="utf-8") as f:
@@ -347,20 +410,20 @@ def originals_of(n):
     return files
 
 
-def forget(n):
-    db = memory_db()
+def forget(u, n):
+    db = memory_db(u)
     try:
         with db:
             row = db.execute("SELECT title FROM entries WHERE id = ?", (n,)).fetchone()
             db.execute("DELETE FROM entries WHERE id = ?", (n,))
     finally:
         db.close()
-    shutil.rmtree(os.path.join(MEMORY, "files", str(n)), ignore_errors=True)
+    shutil.rmtree(os.path.join(u.memory, "files", str(n)), ignore_errors=True)
     return row[0] if row else None
 
 
-def memory_list():
-    db = memory_db()
+def memory_list(u):
+    db = memory_db(u)
     try:
         total = db.execute("SELECT count(*) FROM entries").fetchone()[0]
         rows = db.execute("SELECT id, created, title FROM entries ORDER BY id DESC LIMIT 10").fetchall()
@@ -372,7 +435,7 @@ def memory_list():
         total, "\n".join("%d  %s  %s" % (n, c[:10], t) for n, c, t in rows))
 
 
-def use_memory(call, state):
+def use_memory(u, call, state):
     """Run one memory tool call of the model; state holds the originals of the message and what was saved and sent."""
     f = call.get("function") or {}
     try:
@@ -383,14 +446,14 @@ def use_memory(call, state):
                 return "Error: save_memory needs a title and the text."
             add_to = args.get("add_to") if isinstance(args.get("add_to"), int) else None
             keep = state["keep"] and args.get("keep_originals", True) is not False
-            n, title, nf = store(title[:200], text, args.get("fields") or "", state["originals"], add_to, state["message"], keep)
+            n, title, nf = store(u, title[:200], text, args.get("fields") or "", state["originals"], add_to, state["message"], keep)
             state["originals"], state["message"] = [], ""   # they go with the first entry of a message only
             state["saved"].append((n, title, nf, bool(add_to and n == add_to)))
             return "Saved as entry %d (%d original file(s) stored with it)." % (n, nf)
         if f.get("name") == "search_memory":
-            return search(str(args.get("query") or ""))
+            return search(u, str(args.get("query") or ""))
         if f.get("name") == "send_original":
-            files = originals_of(int(args.get("entry")))
+            files = originals_of(u, int(args.get("entry")))
             if files is None:
                 return "There is no entry %s." % args.get("entry")
             if not files:
@@ -415,10 +478,10 @@ CALENDAR_TOOL = {"type": "function", "function": {
 calendar_cache = {}     # address -> (time fetched, calendar data)
 
 
-def calendar_list():
-    """[(name, address)] from SIGNAL_CALENDARS; empty when there is none."""
+def calendar_list(u):
+    """[(name, address)] of this user; empty when there is none."""
     try:
-        with open(CALENDARS, encoding="utf-8") as f:
+        with open(u.calendars, encoding="utf-8") as f:
             lines = [l.strip() for l in f if l.strip() and not l.lstrip().startswith("#")]
     except OSError:
         return []
@@ -430,7 +493,7 @@ def calendar_list():
     return out
 
 
-def calendar(args):
+def calendar(u, args):
     import datetime as dt
     from zoneinfo import ZoneInfo
     import icalendar, recurring_ical_events
@@ -445,7 +508,7 @@ def calendar(args):
     end = min(end, start + dt.timedelta(days=800))
     words = [w.lower() for w in re.findall(r"\w+", str(args.get("query") or ""))]
     found = []
-    for name, url in calendar_list():
+    for name, url in calendar_list(u):
         got = calendar_cache.get(url)
         if not got or time.time() - got[0] > 300:
             try:
@@ -477,7 +540,7 @@ def calendar(args):
                 line += " | place: %s" % e.get("LOCATION")
             if e.get("DESCRIPTION"):
                 line += " | notes: %s" % re.sub(r"\s+", " ", str(e.get("DESCRIPTION")))[:300]
-            if len(calendar_list()) > 1:
+            if len(calendar_list(u)) > 1:
                 line += " [%s]" % name
             found.append((key, line))
     if not found:
@@ -514,18 +577,18 @@ def without_pictures(m):
     return dict(m, content="\n\n".join(p["text"] if p["type"] == "text" else "[a picture you can no longer see]" for p in m["content"]))
 
 
-def ask(question, pictures=(), originals=(), force_save=False):
+def ask(u, question, pictures=(), originals=(), force_save=False):
     """(answer, entries saved, original files to send)"""
     content = question
     if pictures:
         content = [{"type": "image_url", "image_url": {"url": p}} for p in pictures]
         content.append({"type": "text", "text": question or "(Picture without a question: say briefly what it shows, in the "
                                                             "language of our conversation or of the text in the picture.)"})
-    history.append({"role": "user", "content": content})
-    while len(history) > 1 and sum(size(m) for m in history) > HISTORY_CHARS:
-        del history[:2 if len(history) > 2 else 1]   # forget the oldest question and answer
+    u.history.append({"role": "user", "content": content})
+    while len(u.history) > 1 and sum(size(m) for m in u.history) > HISTORY_CHARS:
+        del u.history[:2 if len(u.history) > 2 else 1]   # forget the oldest question and answer
     web = web_tools()
-    cal = [CALENDAR_TOOL] if calendar_list() else []
+    cal = [CALENDAR_TOOL] if calendar_list(u) else []
     # a picture or file without a word like "save" is never stored, not even by the model's own choice
     memory_tools = MEMORY_TOOLS[1:] if originals and not force_save else MEMORY_TOOLS
     tools = memory_tools + cal + web
@@ -534,10 +597,10 @@ def ask(question, pictures=(), originals=(), force_save=False):
     now = dt.datetime.now(ZoneInfo(TZ))
     system = SYSTEM + " Now it is %s (%s)." % (now.strftime("%A, %Y-%m-%d %H:%M"), TZ) + SYSTEM_MEMORY + \
         (SYSTEM_CALENDAR if cal else "") + (SYSTEM_WEB if web else "")
-    if any(not isinstance(m["content"], str) for m in history) and can_see():
-        messages = [{"role": "system", "content": system + SYSTEM_SEE}] + history
+    if any(not isinstance(m["content"], str) for m in u.history) and can_see():
+        messages = [{"role": "system", "content": system + SYSTEM_SEE}] + u.history
     else:
-        messages = [{"role": "system", "content": system}] + [without_pictures(m) for m in history]
+        messages = [{"role": "system", "content": system}] + [without_pictures(m) for m in u.history]
     left = SEARCH_CHARS
     state = {"originals": list(originals) if force_save else [], "keep": keeps_original(question),
              "saved": [], "send": [], "message": question}
@@ -556,12 +619,12 @@ def ask(question, pictures=(), originals=(), force_save=False):
         for c in calls:
             if (c.get("function") or {}).get("name") == "calendar":
                 try:
-                    text = calendar(json.loads((c.get("function") or {}).get("arguments") or "{}"))
+                    text = calendar(u, json.loads((c.get("function") or {}).get("arguments") or "{}"))
                 except Exception as e:     # bad data in the calendar, missing package
                     log("calendar failed:", repr(e))
                     text = "Error: the calendar could not be read (%s)." % type(e).__name__
             elif (c.get("function") or {}).get("name") in ("save_memory", "search_memory", "send_original"):
-                text = use_memory(c, state)
+                text = use_memory(u, c, state)
             else:
                 text = use_web(c)[:max(left, 0)] if left > 0 else ""
                 left -= len(text)
@@ -571,9 +634,9 @@ def ask(question, pictures=(), originals=(), force_save=False):
     answer = (m.get("content") or "").strip()
     if not answer:
         answer = "(The model used up its answer length without an answer. Ask again, or shorter.)"
-        history.pop()
+        u.history.pop()
     else:
-        history.append({"role": "assistant", "content": answer})
+        u.history.append({"role": "assistant", "content": answer})
     return answer, state["saved"], state["send"]
 
 
@@ -590,11 +653,11 @@ def saved_lines(saved, originals):
     return "\n".join(lines)
 
 
-def save_without_model(text, originals):
+def save_without_model(u, text, originals):
     """The model is off: keep the message with the automatically read text, so that nothing is lost."""
     title = re.sub(r"\s+", " ", re.sub(r"^\W*" + SAVE_WORDS + r"\W*", "", text, flags=re.I)).strip()[:80] or \
         "Saved %s" % time.strftime("%Y-%m-%d %H:%M")
-    n, title, nf = store(title, text, "", originals, message=text, keep_files=keeps_original(text))
+    n, title, nf = store(u, title, text, "", originals, message=text, keep_files=keeps_original(text))
     return n, title, nf, False
 
 
@@ -618,43 +681,43 @@ def wants_saving(text, originals):
     return bool(re.match(r"\W*" + SAVE_WORDS + r"\b", text, re.I) or (originals and re.search(r"\b" + SAVE_WORDS + r"\b", text, re.I)))
 
 
-def handle(proc, account, text, pictures=(), originals=()):
+def handle(proc, u, account, text, pictures=(), originals=()):
     with lock:
         files = []
         try:
             command = text.strip().split()
             if text.strip() == "/new":
-                history.clear()
+                u.history.clear()
                 reply = "New conversation."
             elif text.strip() == "/memory":
-                reply = memory_list()
+                reply = memory_list(u)
             elif len(command) == 2 and command[0] == "/forget":
-                title = forget(int(command[1])) if command[1].isdigit() else None
+                title = forget(u, int(command[1])) if command[1].isdigit() else None
                 reply = "Entry %s deleted: %s" % (command[1], title) if title else "There is no entry %s." % command[1]
             elif text.strip() == "/status":
                 reply = model_state()
                 if not reply:
-                    reply = "Model: ok, %d messages in this conversation. Web search: %s. Pictures: %s. Calendar: %s. %s" % (
-                        len(history), "ok" if web_tools() else "not running", "ok" if can_see() else "only the text in them",
-                        "%d connected" % len(calendar_list()) if calendar_list() else "none", memory_list().split(".")[0] + ".")
+                    reply = "Model: ok, %d messages in this conversation. Web search: %s. Pictures: %s. Calendar: %s. %s\nYour ID: %s" % (
+                        len(u.history), "ok" if web_tools() else "not running", "ok" if can_see() else "only the text in them",
+                        "%d connected" % len(calendar_list(u)) if calendar_list(u) else "none", memory_list(u).split(".")[0] + ".", u.uid)
             elif model_state():
                 reply = model_state() or "The model has just started. Send the question again."
                 if wants_saving(text, originals):
-                    reply += "\n" + saved_lines([save_without_model(text, originals)], originals) + \
+                    reply += "\n" + saved_lines([save_without_model(u, text, originals)], originals) + \
                         "\n(Saved without the model, with the automatically read text. Ask about it when the model is back.)"
             else:
                 rpc(proc, "sendTyping", account=account, recipient=[account])
                 if None in pictures:       # the model came up between the two checks
                     reply = "The model has just started. Send the picture again."
                 else:
-                    answer, saved, send = ask(text, pictures, originals, wants_saving(text, originals))
-                    reply, files = take_files(answer)
+                    answer, saved, send = ask(u, text, pictures, originals, wants_saving(text, originals))
+                    reply, files = take_files(u, answer)
                     files += send
                     footer = saved_lines(saved, originals)
                     reply = reply + ("\n\n" + footer if footer else "")
         except (OSError, http.client.HTTPException) as e:
-            if history and history[-1]["role"] == "user":
-                history.pop()
+            if u.history and u.history[-1]["role"] == "user":
+                u.history.pop()
             reply = "The model is not reachable (%s)." % getattr(e, "reason", e)
         except sqlite3.Error as e:
             log("memory failed:", repr(e))
@@ -793,6 +856,7 @@ def note_to_self(params):
 def main():
     proc = subprocess.Popen([CLI, "--output=json", "jsonRpc"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             text=True, bufsize=1)
+    move_old_memory()
     clean_attachments()
     log("signal-bridge: waiting for Note to Self messages")
     for line in proc.stdout:
@@ -807,12 +871,15 @@ def main():
             continue
         params = msg.get("params") or {}
         got = note_to_self(params)
-        if got:
+        u = user_of(params) if got else None
+        if got and not u:
+            log("a message was ignored: its account is not certain")
+        if u:
             text, notes, pictures, originals = got
             if notes:
                 say(proc, params["account"], "\n".join(notes))
             if text or pictures:
-                threading.Thread(target=handle, args=(proc, params["account"], text, pictures, originals), daemon=True).start()
+                threading.Thread(target=handle, args=(proc, u, params["account"], text, pictures, originals), daemon=True).start()
     sys.exit(proc.wait() or 1)   # signal-cli ended: let systemd restart the bridge
 
 

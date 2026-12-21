@@ -10,8 +10,11 @@ if [ "${1:-}" = restore ]; then
   f=${2:-$(ls -1t "$DEST"/memory-*.tar.age | head -1)}; to=${3:-$HOME/qwen-memory-restore}
   [ -e "$to" ] && { echo "$to exists; give another folder."; exit 1; }
   mkdir -p -m 700 "$to"; age -d -i "$KEY" "$f" | tar -x -C "$to"
-  python3 -c 'import sqlite3, sys; d = sqlite3.connect(sys.argv[1]); print(d.execute("PRAGMA integrity_check").fetchone()[0], "-", d.execute("SELECT count(*) FROM entries").fetchone()[0], "entries")' "$to/memory/memory.db"
-  echo "Restored $(basename "$f") into $to/memory (to put it back: stop the bridge, copy the folder to its place, owner signal-bridge)."
+  # users/SIGNAL-ID/memory; copies from before 2026-12-21 have a single memory folder
+  find "$to" -name memory.db | sort | while IFS= read -r db; do
+    python3 -c 'import sqlite3, sys; d = sqlite3.connect(sys.argv[1]); print(sys.argv[2] + ":", d.execute("PRAGMA integrity_check").fetchone()[0], "-", d.execute("SELECT count(*) FROM entries").fetchone()[0], "entries")' "$db" "$(dirname "${db#"$to"/}")"
+  done
+  echo "Restored $(basename "$f") into $to (to put a memory back: stop the bridge, copy the folder to its place, owner signal-bridge)."
   exit 0
 fi
 [ -n "${FROM:-}" ] || { echo "FROM is not set in /etc/qwen-memory-pull.conf"; exit 1; }

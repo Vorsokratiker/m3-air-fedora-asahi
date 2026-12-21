@@ -52,13 +52,17 @@
     given to the model as text. Pictures are scaled down (`python3-pil`) and shown to the model when its server has a vision file; without one it gets only the text in them (tesseract, with reading
     errors). Ask for a file ("as an SVG file") and the answer comes with the file attached; text formats only.
   - Memory: send a photo or a file with "save" (or "keep", "speichern", "merken" ...) and the bridge keeps it in an SQLite
-    database next to it (`~/.local/share/qwen-signal/memory`: `memory.db` and the originals). The model reads the document and stores
+    database next to it (`~/.local/share/qwen-signal/users/SIGNAL-ID/memory`: `memory.db` and the originals). The model reads the document and stores
     its text and the important values (customer numbers, dates, amounts); `tesseract`/`pdftotext` read the originals as well, so a
     search still finds what the model misread. Later questions ("what is my customer number at ...?") make the model search the
     memory first, and it can send the original back. The bridge confirms every saved entry itself ("Saved as entry 17: ..."); a
     picture without such a word gets "(Not saved)". With the model off, a "save" message is still stored with the automatically
     read text. The model cannot delete; `/memory` lists the entries, `/forget N` deletes one. The database holds personal documents
     in clear text: keep that computer's disk safe.
+  - Several people: run `signal-link` once per person. Each linked Signal account has its own conversation, memory and calendars, kept
+    apart by its Signal ID (`/status` shows it); everybody writes in their own Note to Self. A message whose account is not certain is
+    ignored. Tell the person first: that computer decrypts all messages of their account, its administrator can read their memory,
+    and the backups of all memories open with the one private key.
   - Backup of the memory: `qwen-memory-backup` (+ `.service`, `.timer`, every 6 hours) on the bridge's computer writes an encrypted copy
     (database through SQLite's backup, plus the originals) to `/var/backups/qwen-memory`, only when something changed, the last 14.
     It encrypts with [age](https://age-encryption.org) for the public key in `/etc/qwen-memory-backup.pub`; the private key stays on
@@ -70,7 +74,7 @@
     (a password manager, a USB stick): without it the copies cannot be opened.
   - Calendar (read only): put the calendar's secret iCal address (Google Calendar in a browser: Settings, the calendar under
     "Settings for my calendars", "Integrate calendar", "Secret address in iCal format", ending in `/private-…/basic.ics`) into
-    `/etc/qwen-calendar.conf` (one per line, a name before it is optional; `chown root:signal-bridge`, `chmod 640`: the address
+    `/etc/qwen-calendar.d/SIGNAL-ID.conf` (one per line, a name before it is optional; `chown root:signal-bridge`, `chmod 640`: the address
     gives anyone read access) and install `python3-icalendar` and `python3-recurring-ical-events`. The model then answers
     "what do I have on Friday?" with the tool `calendar`; it cannot add or change appointments. The "public URL" (`…/embed?src=…`)
     does not work.
