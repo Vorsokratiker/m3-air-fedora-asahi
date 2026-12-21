@@ -43,7 +43,7 @@ Settings (environment): SIGNAL_CLI, QWEN_URL, SEARCH_URL, SIGNAL_MAX_TOKENS (400
 SIGNAL_FILE_CHARS (40000), SIGNAL_ATTACHMENTS (~/.local/share/signal-cli/attachments),
 SIGNAL_USERS (~/.local/share/qwen-signal/users: per person memory.db and the originals), SIGNAL_CALENDARS, SIGNAL_ADMIN, SIGNAL_TZ (Europe/Berlin).
 """
-import base64, glob, hashlib, http.client, io, json, os, re, shutil, sqlite3, subprocess, sys, threading, time, urllib.parse, urllib.request, urllib.error, uuid
+import base64, glob, hashlib, http.client, io, json, os, re, shutil, sqlite3, subprocess, sys, threading, unicodedata, time, urllib.parse, urllib.request, urllib.error, uuid
 
 CLI = os.environ.get("SIGNAL_CLI", "/usr/local/libexec/signal-cli")
 URL = os.environ.get("QWEN_URL", "http://127.0.0.1:8080")
@@ -67,6 +67,8 @@ OLD_MEMORY = os.path.join(os.path.dirname(USERS), "memory")     # from before 20
 ACCOUNTS = os.environ.get("SIGNAL_ACCOUNTS", os.path.expanduser("~/.local/share/signal-cli/data/accounts.json"))
 MEMORY_CHARS = 14000    # of stored text per search given to the model
 STATES = os.path.join(os.path.dirname(USERS), "states.json")   # which saved instructions fit, see load_instructions()
+LONG_TEXT = 4000        # longer entries: only the passages around the search words, not the beginning
+PASSAGES = 4500         # characters of passages per entry
 MEMORY_MORE = 5000      # a further hit is given in full only while the result stays below this
 MEMORY_HITS = 6         # entries per search
 ORIGINALS = 10          # files per message that can be sent back
@@ -470,10 +472,13 @@ def search(u, query):
             part += "The user's message, exactly as written:\n%s\n" % message[:3000]
         if fields:
             part += "Values:\n%s\n" % fields
-        body = text or ""
-        if ocr and len(body) < 2000:       # what the automatic reading found, as a check and for entries the model never read
-            body += "\nAutomatically read text of the originals (may contain reading errors):\n" + ocr
-        part += "Text:\n%s\n" % body[:max(min(left, 8000), 500)]
+        body, ocr = text or "", ocr or ""
+        if len(body) + len(ocr) > LONG_TEXT and words:
+            part += passages(body, ocr, words)
+        else:
+            if ocr and len(body) < 2000:   # what the automatic reading found, as a check and for entries the model never read
+                body += "\nAutomatically read text of the originals (may contain reading errors):\n" + ocr
+            part += "Text:\n%s\n" % body[:max(min(left, 8000), 500)]
         nf = len(json.loads(files or "[]")) + (1 if message else 0)
         part += "Originals: %d file(s)%s\n" % (nf, ", send_original can send them" if nf else "")
         if out and MEMORY_CHARS - left + len(part) > MEMORY_MORE:
@@ -484,6 +489,54 @@ def search(u, query):
     if more:
         out.append("Other entries that may fit (to read one, search for the words of its title): " + "; ".join(more))
     return "\n".join(out)
+
+
+def plain(s):
+    """Lower case without accents, as the search index compares (Kündigung = kundigung)."""
+    return "".join(c for c in unicodedata.normalize("NFKD", s.casefold()) if not unicodedata.combining(c))
+
+
+def passages(text, ocr, words):
+    """The parts of a long entry around the search words: the model's text and the automatically read text (which is
+    complete even where the model shortened a long document) in pieces of about 600 characters, the best pieces in their
+    order in the document, at most PASSAGES characters. Without any hit: the beginning."""
+    keys = [plain(w) for w in words]
+    pieces = []
+    for source, label in ((text, "the model's reading"), (ocr, "automatically read text, may contain reading errors")):
+        piece = ""
+        for line in source.splitlines(keepends=True):
+            while len(line) > 900:                  # very long lines (PDF without line breaks)
+                pieces.append((label, piece + line[:600])) if piece else pieces.append((label, line[:600]))
+                piece, line = "", line[600:]
+            if len(piece) + len(line) > 600 and piece:
+                pieces.append((label, piece))
+                piece = ""
+            piece += line
+        if piece.strip():
+            pieces.append((label, piece))
+
+    def score(p):
+        found = re.findall(r"\w+", plain(p))
+        hit = [k for k in keys if any(f.startswith(k) for f in found)]
+        return len(set(hit)) * 10 + sum(f.startswith(k) for f in found for k in keys)
+    ranked = sorted(((score(p[1]), i) for i, p in enumerate(pieces)), reverse=True)
+    chosen, size = [], 0
+    for s, i in ranked:
+        if s == 0 or size + len(pieces[i][1]) > PASSAGES:
+            continue
+        chosen.append(i)
+        size += len(pieces[i][1])
+    if not chosen:
+        return "Text (beginning; the search words are not in the text itself):\n%s\n" % (text or ocr)[:3000]
+    out, last = [], None
+    for i in sorted(chosen):
+        label, p = pieces[i]
+        if label != last:
+            out.append("[%s]" % label)
+            last = label
+        out.append(p.strip())
+    return ("Text: a long document (%d characters); only the passages around the search words, in their order. Search again with "
+            "other words for other parts:\n%s\n" % (len(text) + len(ocr), "\n[...]\n".join(out)))
 
 
 def originals_of(u, n):
