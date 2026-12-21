@@ -85,6 +85,9 @@
     `/etc/qwen-calendar.d/SIGNAL-ID.key.json` (same owner and mode; needs `python3-cryptography`). No consent screen or publishing is
     needed. The model only proposes; the bridge shows the appointment and creates it after a plain "ja" or "yes", anything else drops
     it. Changing and deleting are not built in, although the shared permission would allow them.
+  - A new conversation starts without reading the instructions again (10 s): the bridge saves the model's state after them once, made
+    with a neutral question, and loads it back in 0.4 s. The files (`signal-*.slot`, about 310 MB each, one per set of tools) lie in the
+    model server's `--slot-save-path` and can be deleted at any time.
   - Good to know: apart from the web search, the memory and the calendar it is plain chat. The model has one slot, so a question from Signal pushes a Qwen Code conversation
     out of the server's cache (full re-read afterwards). Signal unlinks a device that fetches no messages for about a month.
     signal-cli keeps the account's keys in `~/.local/share/signal-cli`.
