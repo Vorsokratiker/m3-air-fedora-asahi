@@ -30,7 +30,7 @@ The model cannot delete anything; /memory lists the last entries, /forget N dele
 Calendar (read only): the secret iCal addresses in SIGNAL_CALENDARS (/etc/qwen-calendar.conf, one per line, optionally a
 name before it) are fetched (at most every 5 minutes) and the model can list appointments with the tool calendar.
 Repeating appointments are expanded (python3-icalendar, python3-recurring-ical-events). The model cannot change them.
-Settings (environment): SIGNAL_CLI, QWEN_URL, SEARCH_URL, SIGNAL_MAX_TOKENS (4000), SIGNAL_HISTORY_CHARS (60000),
+Settings (environment): SIGNAL_CLI, QWEN_URL, SEARCH_URL, SIGNAL_MAX_TOKENS (4000), SIGNAL_TEMPERATURE (0.6), SIGNAL_HISTORY_CHARS (60000),
 SIGNAL_FILE_CHARS (40000), SIGNAL_ATTACHMENTS (~/.local/share/signal-cli/attachments),
 SIGNAL_MEMORY (~/.local/share/qwen-signal/memory: memory.db and the originals), SIGNAL_CALENDARS, SIGNAL_TZ (Europe/Berlin).
 """
@@ -42,6 +42,8 @@ SEARCH_URL = os.environ.get("SEARCH_URL", "http://127.0.0.1:8090/search-tool")
 TOOL_ROUNDS = 8         # model calls per question that may use tools (web, memory)
 SEARCH_CHARS = 24000    # of web text per question: the context is shared with the conversation
 MAX_TOKENS = int(os.environ.get("SIGNAL_MAX_TOKENS", "4000"))
+# At 1.0 the strongly compressed model invents German words ("Fleischerlagune"); 0.6 gave about half as many odd words.
+TEMPERATURE = float(os.environ.get("SIGNAL_TEMPERATURE", "0.6"))
 OUTBOX = os.path.expanduser("~/.cache/qwen-signal")
 HISTORY_CHARS = int(os.environ.get("SIGNAL_HISTORY_CHARS", "60000"))
 FILE_CHARS = int(os.environ.get("SIGNAL_FILE_CHARS", "40000"))
@@ -541,7 +543,7 @@ def ask(question, pictures=(), originals=(), force_save=False):
              "saved": [], "send": [], "message": question}
     for n in range(1, TOOL_ROUNDS + 1):
         body = {"messages": messages, "max_tokens": MAX_TOKENS,
-                "temperature": 1.0, "top_p": 0.95, "top_k": 20, "chat_template_kwargs": {"reasoning_effort": "low"}}
+                "temperature": TEMPERATURE, "top_p": 0.95, "top_k": 20, "chat_template_kwargs": {"reasoning_effort": "low"}}
         if force_save and not state["saved"] and n <= 2:      # the fixed rule: this message is saved
             body.update(tools=MEMORY_TOOLS[:1], tool_choice="required")
         else:
