@@ -59,7 +59,9 @@
     picture without such a word gets "(Not saved)". With the model off, a "save" message is still stored with the automatically
     read text. The model cannot delete; `/memory` lists the entries, `/forget N` deletes one. The database holds personal documents
     in clear text: keep that computer's disk safe.
-  - Several people: run `signal-link` once per person. Each linked Signal account has its own conversation, memory and calendars, kept
+  - Several people: set `SIGNAL_ADMIN=` in `/etc/qwen-signal.conf` to your Signal ID (`/status` shows it). Then you, and only you, can write
+    `/adduser` or ask the model to add someone: the bridge sends a QR code for the new person to scan (needs `qrencode`), no restart
+    needed. Or run `signal-link` on that computer once per person. Each linked Signal account has its own conversation, memory and calendars, kept
     apart by its Signal ID (`/status` shows it); everybody writes in their own Note to Self. A message whose account is not certain is
     ignored. Tell the person first: that computer decrypts all messages of their account, its administrator can read their memory,
     and the backups of all memories open with the one private key.

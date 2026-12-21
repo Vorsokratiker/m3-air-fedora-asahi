@@ -30,13 +30,15 @@ The model cannot delete anything; /memory lists the last entries, /forget N dele
 Several people: every Signal account linked to this signal-cli (signal-link, once per person) has its own conversation,
 memory and calendars, kept apart by the account's Signal ID (UUID): SIGNAL_USERS/ID/memory and SIGNAL_CALENDARS/ID.conf.
 Each person writes in their own Note to Self. /status shows the ID.
+Adding a person: the account in SIGNAL_ADMIN (its Signal ID), and only that one, writes /adduser or asks the model for it.
+The bridge answers with a QR code that the new person scans; it works at once, without a restart. No SIGNAL_ADMIN: nobody can.
 
 Calendar (read only): the secret iCal addresses in SIGNAL_CALENDARS/ID.conf (/etc/qwen-calendar.d, one per line, optionally a
 name before it) are fetched (at most every 5 minutes) and the model can list appointments with the tool calendar.
 Repeating appointments are expanded (python3-icalendar, python3-recurring-ical-events). The model cannot change them.
 Settings (environment): SIGNAL_CLI, QWEN_URL, SEARCH_URL, SIGNAL_MAX_TOKENS (4000), SIGNAL_TEMPERATURE (0.6), SIGNAL_HISTORY_CHARS (60000),
 SIGNAL_FILE_CHARS (40000), SIGNAL_ATTACHMENTS (~/.local/share/signal-cli/attachments),
-SIGNAL_USERS (~/.local/share/qwen-signal/users: per person memory.db and the originals), SIGNAL_CALENDARS, SIGNAL_TZ (Europe/Berlin).
+SIGNAL_USERS (~/.local/share/qwen-signal/users: per person memory.db and the originals), SIGNAL_CALENDARS, SIGNAL_ADMIN, SIGNAL_TZ (Europe/Berlin).
 """
 import base64, glob, http.client, io, json, os, re, shutil, sqlite3, subprocess, sys, threading, time, urllib.request, urllib.error
 
@@ -78,6 +80,7 @@ NO_ORIGINAL = (r"\b(nicht|ohne|kein\w*|not|without|no|but not|don't|dont)\b\W+(\
 CALENDARS = os.environ.get("SIGNAL_CALENDARS", "/etc/qwen-calendar.d")
 TZ = os.environ.get("SIGNAL_TZ", "Europe/Berlin")   # the user's time zone; the server may run on UTC
 CALENDAR_CHARS = 10000
+ADMIN = os.environ.get("SIGNAL_ADMIN", "").strip().lower()     # Signal ID of the one account that may add people
 MARK = "\U0001F916 "   # every answer starts with this; a message that starts with it is never taken as a question
 SYSTEM = ("You are a helpful assistant running on the user's own laptop. The user writes from a phone messenger: "
           "answer in the user's language, briefly, in plain text without Markdown tables. "
@@ -106,6 +109,8 @@ FILE_BLOCK = re.compile(r"```file:([^\n`]+)\n(.*?)\n```", re.S)
 
 lock = threading.Lock() # one question at a time: the model has a single slot
 next_id = 0
+rpc_lock = threading.Lock()
+waiting = {}            # request number -> function(result, error) for the answer of signal-cli
 
 
 def log(*a):
@@ -121,6 +126,7 @@ class User:
         self.memory = os.path.join(USERS, uid, "memory")
         self.calendars = os.path.join(CALENDARS, uid + ".conf")
         self.outbox = os.path.join(OUTBOX, uid)
+        self.show_link = False  # the model asked for the QR code for a new person
         self.history = []       # the running conversation, [{"role": ..., "content": ...}]
 
 
@@ -165,12 +171,15 @@ def move_old_memory():
     log("the old memory now belongs to the linked account")
 
 
-def rpc(proc, method, **params):
-    """Send one JSON-RPC request to signal-cli; answers are only logged when they are errors."""
+def rpc(proc, method, then=None, **params):
+    """Send one JSON-RPC request to signal-cli; the answer goes to then(result, error), without it only errors are logged."""
     global next_id
-    next_id += 1
-    proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": next_id, "method": method, "params": params}) + "\n")
-    proc.stdin.flush()
+    with rpc_lock:
+        next_id += 1
+        if then:
+            waiting[next_id] = then
+        proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": next_id, "method": method, "params": params}) + "\n")
+        proc.stdin.flush()
 
 
 def say(proc, account, text, files=()):
@@ -178,6 +187,64 @@ def say(proc, account, text, files=()):
     for i in range(0, len(text), 1800):   # long answers in several messages
         extra = {"attachment": list(files)} if files and i == 0 else {}
         rpc(proc, "send", account=account, noteToSelf=True, message=(MARK if i == 0 else "") + text[i:i + 1800], **extra)
+
+
+def is_admin(u):
+    return bool(ADMIN) and u.uid == ADMIN
+
+
+WELCOME = ("Hallo! Du bist jetzt mit dem Assistenten verbunden. Schreib ihm einfach hier in \"Notiz an mich\". Du hast dein eigenes "
+           "Gedächtnis; andere Nutzer sehen es nicht.\n\n"
+           "Wichtig: Der Server des Assistenten ist jetzt ein verknüpftes Gerät und empfängt alle deine Signal-Nachrichten. Der "
+           "Assistent beachtet nur \"Notiz an mich\", aber wer den Server verwaltet, könnte technisch an Nachrichten und Gedächtnis "
+           "gelangen. Trennen kannst du ihn jederzeit: Einstellungen, Gekoppelte Geräte.\n\n"
+           "(English: write to the assistant here in Note to Self. Its server is now a linked device and receives all your Signal "
+           "messages; unlink it any time under Settings, Linked devices.)\n\n/status  /new  /memory  /forget N")
+
+
+def add_user(proc, u, account):
+    """Show the administrator a QR code; whoever scans it links their Signal account to this bridge."""
+    if not is_admin(u):
+        say(proc, account, "Only the administrator can add people.")
+        return
+    folder = os.path.join(u.outbox, "%d-%d" % (time.time(), 1000 + next_id))
+
+    def linked(result, error):
+        shutil.rmtree(folder, ignore_errors=True)
+        number = (result or {}).get("number")
+        if error or not number:
+            log("linking failed")          # the message can contain a phone number
+            why = str((error or {}).get("message") or "")
+            say(proc, account, "This account is already linked." if "exist" in why.lower() else
+                "Nobody was added: the QR code expired or was not accepted. /adduser shows a new one.")
+            return
+        try:
+            uid = linked_accounts().get(number)
+        except (OSError, ValueError, KeyError):
+            uid = None
+        say(proc, account, "%s is now linked and has their own empty memory.\nTheir ID: %s" % (number, uid or "see /status in their chat"))
+        say(proc, number, WELCOME)
+
+    def show(result, error):
+        uri = (result or {}).get("deviceLinkUri")
+        if error or not uri:
+            log("startLink failed")
+            say(proc, account, "Signal gave no link code. Try /adduser again in a minute.")
+            return
+        try:
+            os.makedirs(folder, mode=0o700)
+            path = os.path.join(folder, "add-user.png")
+            subprocess.run(["qrencode", "-t", "PNG", "-s", "12", "-m", "4", "-o", path], input=uri, text=True, check=True, timeout=20)
+        except (OSError, subprocess.SubprocessError) as e:
+            log("QR code failed:", type(e).__name__)
+            say(proc, account, "The QR code could not be made (%s)." % type(e).__name__)
+            return
+        rpc(proc, "finishLink", then=linked, deviceLinkUri=uri, deviceName="Qwen assistant")
+        say(proc, account, "The new person scans this code with their phone: Signal, Settings, Linked devices, Link new device. "
+            "It is valid only for a short time.\n\nTell them first: this server will then receive all their Signal messages, "
+            "and its administrator could read them and their memory.", [path])
+
+    rpc(proc, "startLink", then=show)
 
 
 def clean_outboxes():
@@ -475,6 +542,11 @@ CALENDAR_TOOL = {"type": "function", "function": {
         "end": {"type": "string", "description": "Last day, YYYY-MM-DD"},
         "query": {"type": "string", "description": "Optional: only appointments containing one of these words (title, place, notes)"}},
         "required": ["start", "end"]}}}
+ADD_USER_TOOL = {"type": "function", "function": {
+    "name": "add_user",
+    "description": "Show the user a QR code with which another person links their Signal account to this assistant. Only when the "
+                   "user clearly asks to add a new person or user.",
+    "parameters": {"type": "object", "properties": {}}}}
 calendar_cache = {}     # address -> (time fetched, calendar data)
 
 
@@ -591,7 +663,8 @@ def ask(u, question, pictures=(), originals=(), force_save=False):
     cal = [CALENDAR_TOOL] if calendar_list(u) else []
     # a picture or file without a word like "save" is never stored, not even by the model's own choice
     memory_tools = MEMORY_TOOLS[1:] if originals and not force_save else MEMORY_TOOLS
-    tools = memory_tools + cal + web
+    tools = memory_tools + cal + web + ([ADD_USER_TOOL] if is_admin(u) else [])
+    u.show_link = False
     import datetime as dt
     from zoneinfo import ZoneInfo
     now = dt.datetime.now(ZoneInfo(TZ))
@@ -623,6 +696,10 @@ def ask(u, question, pictures=(), originals=(), force_save=False):
                 except Exception as e:     # bad data in the calendar, missing package
                     log("calendar failed:", repr(e))
                     text = "Error: the calendar could not be read (%s)." % type(e).__name__
+            elif (c.get("function") or {}).get("name") == "add_user":
+                u.show_link = is_admin(u)       # never on the model's word alone; add_user() checks again
+                text = ("The bridge sends the QR code right after your answer. Tell the user only that it follows." if u.show_link
+                        else "Error: only the administrator can add people.")
             elif (c.get("function") or {}).get("name") in ("save_memory", "search_memory", "send_original"):
                 text = use_memory(u, c, state)
             else:
@@ -682,6 +759,9 @@ def wants_saving(text, originals):
 
 
 def handle(proc, u, account, text, pictures=(), originals=()):
+    if text.strip() == "/adduser":      # needs no model, so it does not wait for one
+        add_user(proc, u, account)
+        return
     with lock:
         files = []
         try:
@@ -726,6 +806,9 @@ def handle(proc, u, account, text, pictures=(), originals=()):
             log("question failed:", repr(e))
             reply = "Something went wrong with this question (%s)." % type(e).__name__
         say(proc, account, reply, files)
+        if u.show_link:
+            u.show_link = False
+            add_user(proc, u, account)
         for o in originals:       # signal-cli keeps every attachment; what was meant to stay is in the memory now
             try:
                 os.remove(o["path"])
@@ -863,6 +946,13 @@ def main():
         try:
             msg = json.loads(line)
         except ValueError:
+            continue
+        then = waiting.pop(msg.get("id"), None) if "method" not in msg else None
+        if then:
+            try:
+                then(msg.get("result"), msg.get("error"))
+            except Exception as e:     # keep the bridge alive
+                log("handling an answer of signal-cli failed:", type(e).__name__)
             continue
         if "error" in msg:
             log("signal-cli error:", json.dumps(msg["error"])[:300])
