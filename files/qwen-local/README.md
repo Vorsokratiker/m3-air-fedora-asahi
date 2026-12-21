@@ -80,6 +80,11 @@
     gives anyone read access) and install `python3-icalendar` and `python3-recurring-ical-events`. The model then answers
     "what do I have on Friday?" with the tool `calendar`; it cannot add or change appointments. The "public URL" (`…/embed?src=…`)
     does not work.
+  - Creating appointments (optional): make a Google Cloud project, enable the Google Calendar API, create a service account with a JSON
+    key, share the calendar with the account's address ("Make changes to events") and put the key into
+    `/etc/qwen-calendar.d/SIGNAL-ID.key.json` (same owner and mode; needs `python3-cryptography`). No consent screen or publishing is
+    needed. The model only proposes; the bridge shows the appointment and creates it after a plain "ja" or "yes", anything else drops
+    it. Changing and deleting are not built in, although the shared permission would allow them.
   - Good to know: apart from the web search, the memory and the calendar it is plain chat. The model has one slot, so a question from Signal pushes a Qwen Code conversation
     out of the server's cache (full re-read afterwards). Signal unlinks a device that fetches no messages for about a month.
     signal-cli keeps the account's keys in `~/.local/share/signal-cli`.
