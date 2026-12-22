@@ -102,7 +102,9 @@
   - In the chat page (once per browser): Settings, General, "Enable MCP"; then under MCP "Add New Server" with the address of `/search-tool`.
 - `memory-tool` + `qwen-memory-web.service`: the Signal bridge's memory and calendar for the chat page, an MCP server like `search-tool`
   on `127.0.0.1:8095/memory-tool` of the computer that runs the bridge. Tools: `search_memory`, `save_memory`, `list_memory`, `calendar`
-  (read only; creating appointments, deleting entries and sending originals stay in Signal). It loads the bridge itself as a module,
+  and `create_appointment` (deleting entries and sending originals stay in Signal). An appointment is only proposed: the
+  model gets a link to a confirmation page, and only its button (a same-origin POST by the same login, once, within an hour)
+  creates it; an image the model puts into its answer can only fetch the page. It loads the bridge itself as a module,
   so a search finds exactly what it finds in Signal. Who asks comes from the proxy's login in `Remote-User` (the proxy must remove a
   `Remote-User` sent by the browser and set it from the login, e.g. Caddy `forward_auth ... copy_headers Remote-User`);
   `/etc/qwen-memory-web.conf` (root:signal-bridge 640) maps login names to Signal IDs, `webname = <Signal ID>` per line. Logins not
