@@ -108,6 +108,11 @@
   `/etc/qwen-memory-web.conf` (root:signal-bridge 640) maps login names to Signal IDs, `webname = <Signal ID>` per line. Logins not
   listed get nothing. Set the chat page's origin in `MEMORY_TOOL_ORIGINS` (drop-in). In the chat page add `/memory-tool` as a second
   MCP server. Pictures attached in the chat page are not kept, only what the model writes.
+  The administrator's login (mapped to `SIGNAL_ADMIN`) also gets `add_user`: "add a user" in the chat page creates a chat page
+  login (the person sets the password with "reset password" and then a second factor) with its own empty memory. memory-tool only
+  drops a request into `/var/lib/qwen-web-adduser/requests` (signal-bridge 700; `results` root:signal-bridge 750); `web-adduser.path`
+  starts `web-adduser` as root, which checks name, email and display name, adds the user to Authelia's user file (Authelia needs
+  `authentication_backend.file.watch: true`, so nobody is logged out) and the memory mapping. In Signal, /adduser stays the QR code.
 - `qwen-lid-lock.service`: started and stopped with `qwen-server.service`; while the server runs, closing the lid does not put the
   laptop to sleep. Install it in `/etc/systemd/system` too. With the lid closed the laptop cools worse, so the model slows down sooner.
 - `qwen-state.py`: keeps the model state after Qwen Code's instructions in `~/.cache/qwen-local` (private folder; the files also hold the first
