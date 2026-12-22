@@ -1,6 +1,6 @@
 #!/bin/bash
 # qwen-server: Qwen4-35B-A3B 2.6bpw on the G15 GPU as a system service (qwen-server.service), port 8080 on this machine only.
-# Settings from /etc/qwen-server.conf: MODEL, CTX (32768), CKPT (4), NGL (99), QWEN_STATE_DIR.
+# Settings from /etc/qwen-server.conf: MODEL, CTX (32768), SLOTS (1), CKPT (4), NGL (99), QWEN_STATE_DIR.
 # MMPROJ: the model's vision file (mmproj-*.gguf); empty = the model reads only text. IMAGE_TOKENS (768): larger pictures are
 # scaled down to this many tokens (about 0.8 megapixels). LLAMA_MTMD_FA=on (patched llama-server): the vision part does not build
 # the full attention table, which took up to 1 GB, although the language model runs with -fa off.
@@ -24,7 +24,10 @@ if [ -n "$MMPROJ" ] && [ -r "$MMPROJ" ]; then
   export LLAMA_MTMD_FA=${LLAMA_MTMD_FA:-on}
   set -- "$@" --mmproj "$MMPROJ" --image-max-tokens "${IMAGE_TOKENS:-768}"
 elif [ -n "$MMPROJ" ]; then echo "Vision file $MMPROJ not found, starting without vision."; fi
-exec "$B/llama-server" -m "$M" --host 127.0.0.1 --port 8080 -c "${CTX:-32768}" -np 1 -cram 0 \
+# SLOTS (1): conversations kept at the same time. With 2 or more they share the CTX tokens (--kv-unified) and a request
+# goes to the slot holding the longest matching beginning, so people taking turns are not read again.
+NP=${SLOTS:-1}; [ "$NP" -gt 1 ] && set -- "$@" --kv-unified
+exec "$B/llama-server" -m "$M" --host 127.0.0.1 --port 8080 -c "${CTX:-32768}" -np "$NP" -cram 0 \
   --ctx-checkpoints "${CKPT:-4}" -ngl "${NGL:-99}" -fa off --lazy-mode on --jinja --slot-save-path "$S" "$@" \
   --dry-multiplier "${DRY:-0.8}" --dry-base 1.75 --dry-allowed-length 8 --dry-penalty-last-n 512 \
   --reasoning-budget "${THINK_BUDGET:-3000}" \
