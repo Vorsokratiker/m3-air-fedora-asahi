@@ -100,6 +100,14 @@
   proxy with one, on the same host name as the chat page, and set that origin in `SEARCH_TOOL_ORIGINS`.
   - Install `search-tool` as `/usr/local/libexec/search-tool` and the unit in `/etc/systemd/system`; `qwen-server.service` starts it.
   - In the chat page (once per browser): Settings, General, "Enable MCP"; then under MCP "Add New Server" with the address of `/search-tool`.
+- `memory-tool` + `qwen-memory-web.service`: the Signal bridge's memory and calendar for the chat page, an MCP server like `search-tool`
+  on `127.0.0.1:8095/memory-tool` of the computer that runs the bridge. Tools: `search_memory`, `save_memory`, `list_memory`, `calendar`
+  (read only; creating appointments, deleting entries and sending originals stay in Signal). It loads the bridge itself as a module,
+  so a search finds exactly what it finds in Signal. Who asks comes from the proxy's login in `Remote-User` (the proxy must remove a
+  `Remote-User` sent by the browser and set it from the login, e.g. Caddy `forward_auth ... copy_headers Remote-User`);
+  `/etc/qwen-memory-web.conf` (root:signal-bridge 640) maps login names to Signal IDs, `webname = <Signal ID>` per line. Logins not
+  listed get nothing. Set the chat page's origin in `MEMORY_TOOL_ORIGINS` (drop-in). In the chat page add `/memory-tool` as a second
+  MCP server. Pictures attached in the chat page are not kept, only what the model writes.
 - `qwen-lid-lock.service`: started and stopped with `qwen-server.service`; while the server runs, closing the lid does not put the
   laptop to sleep. Install it in `/etc/systemd/system` too. With the lid closed the laptop cools worse, so the model slows down sooner.
 - `qwen-state.py`: keeps the model state after Qwen Code's instructions in `~/.cache/qwen-local` (private folder; the files also hold the first
