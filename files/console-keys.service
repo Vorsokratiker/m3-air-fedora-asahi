@@ -1,0 +1,10 @@
+[Unit]
+Description=Brightness and volume keys on the text console
+
+[Service]
+ExecStart=/usr/local/libexec/console-keys
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,118 @@
+#!/usr/bin/python3 -I
+# Brightness and volume keys on the text console. KDE handles these keys on
+# the desktop; on the text console nothing does. This service reads the
+# built-in keyboard (without taking it away from the console) and, while no
+# KDE session (kwin_wayland) runs:
+#   brightness down/up  screen backlight in 16 steps (log scale), sysfs
+#   mute/volume down/up the default PipeWire output of each logged-in user
+#                       (wpctl as that user, 5 % steps, at most 100 %)
+#
+# Install as /usr/local/libexec/console-keys with console-keys.service.
+import glob, os, pwd, select, struct, subprocess, sys, time
+
+KEYBOARD = "Apple MTP keyboard"
+EV_KEY = 1
+KEY_MUTE, KEY_VOLDOWN, KEY_VOLUP = 113, 114, 115
+KEY_BRIGHTDOWN, KEY_BRIGHTUP = 224, 225
+EVENT = struct.Struct("llHHi")   # struct input_event on 64-bit
+STEPS = 16
+
+def log(*a):
+    print(*a, flush=True)
+
+def find_keyboard():
+    for name in glob.glob("/sys/class/input/event*/device/name"):
+        try:
+            if open(name).read().strip() == KEYBOARD:
+                return "/dev/input/" + name.split("/")[4]
+        except OSError:
+            pass
+    return None
+
+def desktop_running():
+    for comm in glob.glob("/proc/[0-9]*/comm"):
+        try:
+            if open(comm).read().strip() == "kwin_wayland":
+                return True
+        except OSError:
+            pass
+    return False
+
+def backlight():
+    paths = sorted(glob.glob("/sys/class/backlight/*"))
+    return paths[0] if paths else None
+
+def brightness(up):
+    bl = backlight()
+    if not bl:
+        return
+    top = int(open(bl + "/max_brightness").read())
+    now = int(open(bl + "/brightness").read())
+    # level i of STEPS is top ** (i / STEPS): even steps to the eye
+    levels = sorted({max(1, round(top ** (i / STEPS))) for i in range(STEPS + 1)})
+    if up:
+        new = next((v for v in levels if v > now), top)
+    else:
+        new = next((v for v in reversed(levels) if v < now), levels[0])
+    with open(bl + "/brightness", "w") as f:
+        f.write(str(new))
+    log(f"brightness {now} -> {new} of {top}")
+
+def volume(code):
+    args = {KEY_MUTE: ["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"],
+            KEY_VOLDOWN: ["set-volume", "@DEFAULT_AUDIO_SINK@", "5%-"],
+            KEY_VOLUP: ["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%+"]}[code]
+    for run in glob.glob("/run/user/[0-9]*"):
+        uid = int(os.path.basename(run))
+        if not os.path.exists(run + "/pipewire-0"):
+            continue
+        user = pwd.getpwuid(uid)
+        if code != KEY_MUTE:   # unmute when the volume changes, as KDE does
+            subprocess.run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"],
+                           user=uid, group=user.pw_gid, env={"XDG_RUNTIME_DIR": run},
+                           timeout=5, capture_output=True)
+        r = subprocess.run(["wpctl"] + args, user=uid, group=user.pw_gid,
+                           env={"XDG_RUNTIME_DIR": run}, timeout=5,
+                           capture_output=True, text=True)
+        if r.returncode:
+            log(f"wpctl for {user.pw_name}: {r.stderr.strip()}")
+
+def main():
+    while True:
+        dev = find_keyboard()
+        if not dev:
+            time.sleep(5)
+            continue
+        log("reading", dev)
+        try:
+            fd = os.open(dev, os.O_RDONLY)
+            with os.fdopen(fd, "rb", buffering=0) as f:
+                while True:
+                    data = f.read(EVENT.size * 64)
+                    if not data:
+                        break
+                    for i in range(0, len(data) - EVENT.size + 1, EVENT.size):
+                        _, _, typ, code, value = EVENT.unpack_from(data, i)
+                        # value 1 = press, 2 = auto-repeat while held
+                        if typ != EV_KEY or value not in (1, 2):
+                            continue
+                        if code not in (KEY_MUTE, KEY_VOLDOWN, KEY_VOLUP,
+                                        KEY_BRIGHTDOWN, KEY_BRIGHTUP):
+                            continue
+                        if code == KEY_MUTE and value == 2:
+                            continue
+                        if desktop_running():
+                            continue
+                        try:
+                            if code in (KEY_BRIGHTDOWN, KEY_BRIGHTUP):
+                                brightness(code == KEY_BRIGHTUP)
+                            else:
+                                volume(code)
+                        except Exception as e:
+                            log("key", code, "failed:", e)
+        except OSError as e:
+            log(dev, e)
+        time.sleep(1)
+
+if __name__ == "__main__":
+    main()
