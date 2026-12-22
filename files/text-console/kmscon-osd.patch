@@ -1,0 +1,318 @@
+--- a/src/terminal.c
++++ b/src/terminal.c
+@@ -31,6 +31,10 @@
+  */
+ 
+ #include <errno.h>
++#include <stddef.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <unistd.h>
+ #include <inttypes.h>
+ #include <libtsm.h>
+ #include <stdio.h>
+@@ -114,6 +118,15 @@
+ 	bool cursor_blinking;
+ 
+ 	struct kmscon_asciinema *asciinema;
++
++	/* on-screen display for the volume and brightness keys (see osd_event) */
++	int osd_fd;
++	struct ev_fd *osd_evfd;
++	struct ev_timer *osd_timer;
++	bool osd_visible;
++	bool osd_brightness;
++	bool osd_muted;
++	unsigned int osd_percent;
+ };
+ 
+ #define BLINK_TIMER_NS (500 * 1000 * 1000) // Blinking interval 500ms
+@@ -311,6 +324,129 @@
+ 	scr->enabled = false;
+ }
+ 
++/*
++ * On-screen display: a box at the bottom with a label and a bar of 16
++ * segments, drawn over the text after each redraw while it is visible.
++ * Every change of the box redraws the whole screen (display_set_need_redraw),
++ * so damage tracking never leaves parts of an old box behind.
++ */
++#define OSD_SEGMENTS 16
++#define OSD_HIDE_NS (1500 * 1000 * 1000ULL)
++
++static void osd_fill(struct display *disp, struct video_buffer *solid, unsigned int x,
++		     unsigned int y, unsigned int w, unsigned int h, uint8_t r, uint8_t g,
++		     uint8_t b)
++{
++	struct video_blend_req req = {
++		.buf = solid, .x = x, .y = y, .w = w, .h = h,
++		.fr = r, .fg = g, .fb = b, .br = r, .bg = g, .bb = b,
++	};
++
++	if (w && h)
++		display_blend(disp, &req);
++}
++
++static size_t osd_label(const struct kmscon_terminal *term, uint32_t *out, size_t max)
++{
++	char text[48];
++	const unsigned char *p;
++	size_t n = 0;
++
++	if (term->osd_brightness)
++		snprintf(text, sizeof(text), "Helligkeit  %u %%", term->osd_percent);
++	else if (term->osd_muted)
++		snprintf(text, sizeof(text), "Ton aus");
++	else
++		snprintf(text, sizeof(text), "Lautst\xc3\xa4rke  %u %%", term->osd_percent);
++
++	/* UTF-8 to code points (the labels need only 1- and 2-byte sequences) */
++	for (p = (const unsigned char *)text; *p && n < max; ++p) {
++		if (*p >= 0xc0 && *p < 0xe0 && (p[1] & 0xc0) == 0x80) {
++			out[n++] = ((p[0] & 0x1f) << 6) | (p[1] & 0x3f);
++			++p;
++		} else {
++			out[n++] = *p;
++		}
++	}
++	return n;
++}
++
++static void draw_osd(struct screen *scr)
++{
++	struct kmscon_terminal *term = scr->term;
++	struct kmscon_font *font = scr->txt->font;
++	struct kmscon_font_attr attr = {.bold = true};
++	struct video_buffer *solid;
++	struct kmscon_glyph *glyph;
++	struct video_blend_req req;
++	unsigned int sw, sh, fw, fh, bw, bh, bx, by, pad, segw, gap, barx, bary, barh;
++	unsigned int i, n, filled, tx;
++	uint32_t label[32];
++
++	if (!term->osd_visible || !font || scr->txt->orientation != OR_NORMAL)
++		return;
++
++	sw = display_get_width(scr->disp);
++	sh = display_get_height(scr->disp);
++	fw = font->width;
++	fh = font->height;
++	pad = fh / 2;
++	bw = fw * 24;
++	bh = fh * 2 + pad * 3;
++	if (bw + 2 > sw || bh + fh * 2 > sh)
++		return;
++	bx = (sw - bw) / 2;
++	by = sh - bh - fh * 3;
++
++	solid = malloc(sizeof(*solid) + (size_t)bw * bh);
++	if (!solid)
++		return;
++	solid->width = bw;
++	solid->height = bh;
++	memset(solid->data, 255, (size_t)bw * bh);
++
++	/* box with a light frame */
++	osd_fill(scr->disp, solid, bx, by, bw, bh, 150, 150, 150);
++	osd_fill(scr->disp, solid, bx + 2, by + 2, bw - 4, bh - 4, 30, 30, 30);
++
++	/* label, centered in the first line */
++	n = osd_label(term, label, sizeof(label) / sizeof(*label));
++	tx = bx + (bw - n * fw) / 2;
++	for (i = 0; i < n; ++i, tx += fw) {
++		glyph = kmscon_font_render(font, &attr, label[i]);
++		if (!glyph)
++			continue;
++		memset(&req, 0, sizeof(req));
++		req.buf = &glyph->buf;
++		req.x = tx;
++		req.y = by + pad;
++		req.w = glyph->buf.width;
++		req.h = glyph->buf.height;
++		req.fr = req.fg = req.fb = 235;
++		req.br = req.bg = req.bb = 30;
++		display_blend(scr->disp, &req);
++		free(glyph);
++	}
++
++	/* bar of OSD_SEGMENTS segments in the second line */
++	gap = fw / 4 ? fw / 4 : 1;
++	segw = (bw - 2 * pad - (OSD_SEGMENTS - 1) * gap) / OSD_SEGMENTS;
++	barx = bx + (bw - (segw * OSD_SEGMENTS + gap * (OSD_SEGMENTS - 1))) / 2;
++	barh = fh / 2;
++	bary = by + pad * 2 + fh + (fh - barh) / 2;
++	filled = (term->osd_percent * OSD_SEGMENTS + 50) / 100;
++	if (term->osd_percent && !filled)
++		filled = 1;
++	for (i = 0; i < OSD_SEGMENTS; ++i) {
++		uint8_t c = i < filled ? (term->osd_muted ? 120 : 235) : 70;
++
++		osd_fill(scr->disp, solid, barx + i * (segw + gap), bary, segw, barh, c, c, c);
++	}
++	free(solid);
++}
++
++static void osd_destroy(struct kmscon_terminal *term);
++
+ static void do_redraw_screen(struct screen *scr)
+ {
+ 	struct tsm_screen_attr attr;
+@@ -333,6 +469,7 @@
+ 	kmscon_text_draw(scr->txt, scr->term->console, scr->term->cursor_blinking);
+ 	draw_pointer(scr);
+ 	kmscon_text_render(scr->txt);
++	draw_osd(scr);
+ 
+ 	ret = display_swap(scr->disp);
+ 	if (ret && ret != -EBUSY)
+@@ -1382,6 +1519,7 @@
+ 	log_debug("free terminal object %p", term);
+ 
+ 	terminal_close(term);
++	osd_destroy(term);
+ 	rm_all_screens(term);
+ 	ev_eloop_rm_timer(term->blink_timer);
+ 	ev_eloop_rm_timer(term->blink_cursor);
+@@ -1437,6 +1575,133 @@
+ 	kmscon_pty_write(term->pty, u8, len);
+ }
+ 
++static void osd_redraw(struct kmscon_terminal *term)
++{
++	struct screen *scr;
++
++	dlist_for_each_entry(scr, &term->screens, list)
++	{
++		display_set_need_redraw(scr->disp);
++	}
++	redraw_all(term);
++}
++
++static void osd_hide_event(struct ev_timer *timer, uint64_t count, void *data)
++{
++	struct kmscon_terminal *term = data;
++
++	ev_timer_disable(term->osd_timer);
++	if (!term->osd_visible)
++		return;
++	term->osd_visible = false;
++	osd_redraw(term);
++}
++
++/* one line per change: "volume <percent> [muted]" or "brightness <percent>" */
++static void osd_command(struct kmscon_terminal *term, const char *line)
++{
++	struct itimerspec hide = {
++		.it_value = {OSD_HIDE_NS / 1000000000ULL, OSD_HIDE_NS % 1000000000ULL},
++	};
++	unsigned int percent;
++	char what[16], muted[16] = "";
++
++	if (sscanf(line, "%15s %u %15s", what, &percent, muted) < 2)
++		return;
++	if (percent > 100)
++		percent = 100;
++	if (!strcmp(what, "volume"))
++		term->osd_brightness = false;
++	else if (!strcmp(what, "brightness"))
++		term->osd_brightness = true;
++	else
++		return;
++	term->osd_percent = percent;
++	term->osd_muted = !term->osd_brightness && !strcmp(muted, "muted");
++	term->osd_visible = true;
++	ev_timer_update(term->osd_timer, &hide);
++	ev_timer_enable(term->osd_timer);
++	osd_redraw(term);
++}
++
++static void osd_event(struct ev_fd *fd, int mask, void *data)
++{
++	struct kmscon_terminal *term = data;
++	char buf[64];
++	union {
++		struct cmsghdr align;
++		char buf[CMSG_SPACE(sizeof(struct ucred))];
++	} control;
++	struct iovec iov = {.iov_base = buf, .iov_len = sizeof(buf) - 1};
++	struct msghdr msg = {
++		.msg_iov = &iov, .msg_iovlen = 1,
++		.msg_control = control.buf, .msg_controllen = sizeof(control.buf),
++	};
++	struct cmsghdr *cmsg;
++	struct ucred *cred = NULL;
++	ssize_t len;
++
++	while ((len = recvmsg(term->osd_fd, &msg, MSG_DONTWAIT)) >= 0) {
++		for (cmsg = CMSG_FIRSTHDR(&msg); cmsg; cmsg = CMSG_NXTHDR(&msg, cmsg))
++			if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_CREDENTIALS)
++				cred = (struct ucred *)CMSG_DATA(cmsg);
++		/* only root may show something */
++		if (cred && cred->uid == 0) {
++			buf[len] = 0;
++			osd_command(term, buf);
++		}
++		cred = NULL;
++		msg.msg_controllen = sizeof(control.buf);
++	}
++}
++
++/*
++ * Abstract datagram socket "@kmscon-osd/vt<N>", one message per change.
++ * Abstract, so no file is needed (SELinux gives kmscon no place in /run);
++ * senders other than root are ignored (SCM_CREDENTIALS).
++ */
++static void osd_init(struct kmscon_terminal *term, unsigned int vtnr)
++{
++	struct itimerspec off = {0};
++	struct sockaddr_un addr = {.sun_family = AF_UNIX};
++	socklen_t addrlen;
++	int one = 1, n;
++
++	term->osd_fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
++	if (term->osd_fd < 0)
++		goto err;
++	n = snprintf(addr.sun_path + 1, sizeof(addr.sun_path) - 1, "kmscon-osd/vt%u", vtnr);
++	addrlen = offsetof(struct sockaddr_un, sun_path) + 1 + n;
++	if (setsockopt(term->osd_fd, SOL_SOCKET, SO_PASSCRED, &one, sizeof(one)) ||
++	    bind(term->osd_fd, (struct sockaddr *)&addr, addrlen))
++		goto err_fd;
++	if (ev_eloop_new_timer(term->eloop, &term->osd_timer, &off, osd_hide_event, term))
++		goto err_fd;
++	if (ev_eloop_new_fd(term->eloop, &term->osd_evfd, term->osd_fd, EV_READABLE, osd_event,
++			    term))
++		goto err_timer;
++	return;
++
++err_timer:
++	ev_eloop_rm_timer(term->osd_timer);
++	term->osd_timer = NULL;
++err_fd:
++	close(term->osd_fd);
++	term->osd_fd = -1;
++err:
++	log_warn("no on-screen display for vt%u: %d", vtnr, errno);
++}
++
++static void osd_destroy(struct kmscon_terminal *term)
++{
++	if (term->osd_fd < 0)
++		return;
++	ev_eloop_rm_fd(term->osd_evfd);
++	ev_eloop_rm_timer(term->osd_timer);
++	close(term->osd_fd);
++	term->osd_fd = -1;
++}
++
+ struct kmscon_terminal *terminal_new(struct kmscon_session *session, unsigned int vtnr,
+ 				     struct conf_ctx *conf_ctx, struct ev_eloop *eloop,
+ 				     struct input *input, const char *seat_name)
+@@ -1535,6 +1800,8 @@
+ 			log_warn("cannot load asciicast %s: %d", term->conf->asciicast, ret);
+ 	}
+ 
++	osd_init(term, vtnr);
++
+ 	ev_eloop_ref(term->eloop);
+ 	input_ref(term->input);
+ 	log_debug("new terminal object %p", term);
