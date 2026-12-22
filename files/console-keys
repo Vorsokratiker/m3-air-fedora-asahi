@@ -7,10 +7,10 @@
 #   mute/volume down/up the default PipeWire output of each logged-in user
 #                       (wpctl as that user, 5 % steps, at most 100 %),
 #                       then the volume-change sound at the new volume as
-#                       KDE does (not when muting). The speakers sleep after
-#                       about 5 s of silence and lose the first part of what
-#                       wakes them, so after a pause the sound is played with
-#                       WAKE_S of silence in front (made with ffmpeg at start).
+#                       KDE does (not when muting). After a pause the first
+#                       sound is often lost: speakersafetyd 2.0.1 sometimes
+#                       panics when the speakers wake ("Negative power, bad
+#                       ivsense data?") and they stay locked ~1.2 s.
 # Each change is also shown on the screen when the console is our patched
 # kmscon (files/text-console): one message to each "@kmscon-osd/vt<N>".
 #
@@ -26,23 +26,6 @@ STEPS = 16
 SOUNDS = ["/usr/share/sounds/ocean/stereo/audio-volume-change.oga",
           "/usr/share/sounds/freedesktop/stereo/audio-volume-change.oga"]
 players = {}   # uid -> running pw-play, stopped when the next step comes
-WAKE_S = 0.5     # silence in front of the sound when the speakers sleep
-AWAKE_S = 4      # a sound within this many seconds kept them awake
-PADDED = "/run/console-keys/wake.wav"
-last_sound = 0.0
-
-def make_padded(sound):
-    os.makedirs(os.path.dirname(PADDED), exist_ok=True)
-    r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-t", str(WAKE_S),
-                        "-i", "anullsrc=r=48000:cl=stereo", "-i", sound, "-filter_complex",
-                        "[1:a]aresample=48000[s];[0:a][s]concat=n=2:v=0:a=1", PADDED],
-                       capture_output=True, text=True, timeout=30)
-    if r.returncode:
-        log("ffmpeg:", r.stderr.strip())
-        return False
-    os.chmod(PADDED, 0o644)
-    os.chmod(os.path.dirname(PADDED), 0o755)
-    return True
 
 def log(*a):
     print(*a, flush=True)
@@ -133,11 +116,6 @@ def volume(code):
             pass
         sound = next((x for x in SOUNDS if os.path.exists(x)), None)
         if sound and "MUTED" not in muted:
-            global last_sound
-            now = time.monotonic()
-            if now - last_sound > AWAKE_S and (os.path.exists(PADDED) or make_padded(sound)):
-                sound = PADDED
-            last_sound = now
             old = players.pop(uid, None)
             if old and old.poll() is None:
                 old.kill()
