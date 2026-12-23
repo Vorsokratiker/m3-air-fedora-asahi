@@ -162,7 +162,7 @@ fetch them. The other changes are files in this repository.
 | [scripts/build-m1n1-display.sh](scripts/build-m1n1-display.sh) | Builds Fedora's own m1n1 plus upstream's display patch and m1n1-0001 (GPU memory regions) in a throwaway container, with Fedora's spec and flags. |
 | [scripts/backup-boot.sh](scripts/backup-boot.sh), [docs/RECOVERY.md](docs/RECOVERY.md) | Backs up the boot loader, including a copy that macOS or Recovery can restore without Linux, and the steps to do that. |
 | [scripts/install-display.sh](scripts/install-display.sh) | The Fedora version of upstream's display installer (which targets Arch's mkinitcpio): the m1n1 and device trees via Fedora's `update-m1n1`, the startup service, and per-entry kernel options. |
-| [files/qwen-local](files/qwen-local/README.md) | A local LLM: Qwen4-35B-A3B on the GPU through OpenCL as a model server in text mode, with Qwen Code, a Signal bridge, a chat page and install scripts for the server and the laptop (`files/qwen-local/install`). The llama.cpp patch it needs: [tests/opencl/llama.cpp](tests/opencl/llama.cpp/README.md); how the speed was reached: [docs/LLM-SPEED.md](docs/LLM-SPEED.md). |
+| [files/qwen-host-g15](files/qwen-host-g15/README.md) | The local LLM: Qwen4-35B-A3B on the GPU through OpenCL in text mode. The model server, Signal bridge, chat page with login, memory and install scripts are their own repository, [qwen-home](https://github.com/Vorsokratiker/qwen-home); this folder is its host profile for this machine (llama.cpp and Mesa build paths, GPU variables, the unit's G15 dependencies, `text-mode`). |
 
 ## Status
 
@@ -189,7 +189,7 @@ First tested 2026-11-29, last updated 2026-12-23, on a MacBook Air M3 13",
   ([tests/opencl/llama.cpp](tests/opencl/llama.cpp/README.md)); no Vulkan yet.
 - **Local LLM:** Qwen4-35B-A3B generates about 22.9 tokens/s on the GPU in
   text mode (empty context)
-  ([files/qwen-local](files/qwen-local/README.md),
+  ([qwen-home](https://github.com/Vorsokratiker/qwen-home) with [files/qwen-host-g15](files/qwen-host-g15/README.md),
   [docs/LLM-SPEED.md](docs/LLM-SPEED.md)).
 - **Camera:** works in Kamoso with the camera patch. The kernel log says
   `using temporal filter 0 on J613/J615 firmware 14.7`.

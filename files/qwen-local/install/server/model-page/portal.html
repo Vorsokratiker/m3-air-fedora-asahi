@@ -1,1 +1,0 @@
-{{$extra := include "/portal-extra.html"}}{{httpInclude (print "/__portal" .OriginalReq.RequestURI) | replace "</body>" (print $extra "</body>")}}
