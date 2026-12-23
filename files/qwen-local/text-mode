@@ -1,3 +1,6 @@
 #!/bin/bash
 # text-mode: choose the plain text console for the next start only; the start after that is the normal desktop again.
-sudo grub2-reboot 26621ae276134459a1e66018e2343ee1-7.2.2-display-driver-g15-text && echo "The next start goes into text mode. Restart now with: systemctl reboot"
+# The boot entry is the one whose file name ends in -text (/boot/loader/entries/*-text.conf; made with the driver install).
+e=$(sudo sh -c 'ls -t /boot/loader/entries/*-text.conf 2>/dev/null' | head -1)
+[ -n "$e" ] || { echo "No text-mode boot entry (/boot/loader/entries/*-text.conf)."; exit 1; }
+e=${e##*/}; sudo grub2-reboot "${e%.conf}" && echo "The next start goes into text mode. Restart now with: systemctl reboot"

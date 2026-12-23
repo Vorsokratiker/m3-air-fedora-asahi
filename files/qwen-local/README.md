@@ -1,11 +1,33 @@
 # Qwen Code with the local Qwen4-35B model
 
+## Install with the scripts
+
+Two scripts set everything below up and keep it up to date; the sections after this one describe the parts.
+
+- `install/install-server.sh` on the always-on server (Ubuntu 24.04 or newer): Headscale, Caddy, the login portal with the chat page,
+  the Signal bridge, the memory and calendar tool, chat page logins and the encrypted memory backup.
+- `install/install-laptop.sh` on the laptop with the model (Fedora Asahi, after the GPU driver, the llama.cpp build and the text-mode
+  boot entry from the main README): `qwen-server`, the chat template, the web search tool, the lid lock, `text-mode`, joining the
+  network and fetching the memory backups.
+
+Each reads its settings from `/etc/qwen-install/server.conf` or `laptop.conf`; the first run copies the example
+(`install/*.conf.example`) there and stops so you can fill it in. Add `--check` to see what would change without changing anything.
+Running a script again is the update: it writes only the files whose content differs, keeps the old copies in
+`/var/backups/qwen-install/DATE` and restarts only what changed. The laptop script never restarts the running model (it says when to).
+The server script makes its own secrets in `/etc/qwen-install/secrets` (an existing setup's are taken over) and asks for the first
+chat page password; your logins, memories, calendars and `/etc/qwen-signal.conf` are created once and then left alone.
+
+Order for a new setup: server script, then the laptop script (it asks for a key from `add-device` on the server), then the server
+script once more (it puts the laptop's network address into the access rules and the chat page), then `signal-link` on the server.
+
+By hand instead: the unit files here name the user `user` (home `/home/user`); put in yours.
+
 - `qwen-local`: starts the model on the GPU and Qwen Code in the current folder, stops the model on exit. Needs about 13 GB of free memory (text mode).
 - `serve-gpu.sh`: the server alone. `text-mode`: choose the text console for the next start only. `qwen-settings.json`: `~/.qwen/settings.json`.
 - `qwen-server` + `qwen-server.service`: the model as a system service in text mode. Install the script as `/usr/local/libexec/qwen-server` and the
   unit in `/etc/systemd/system`, and add `systemd.wants=qwen-server.service` to the text-mode boot entry's options; the desktop entry does not
   start it (too little memory next to the desktop). It listens on `127.0.0.1:8080` with a 32768-token context; other settings go into
-  `/etc/qwen-server.conf` (`MODEL=`, `CTX=`). `qwen-local` uses the running service and leaves it running. To reach it from your other devices
+  `/etc/qwen-server.conf` (`G15_BUILD=`, `MODEL=`, `CTX=`, see the head of `qwen-server`). `qwen-local` uses the running service and leaves it running. To reach it from your other devices
   over Tailscale or Headscale: `tailscale serve --bg --tcp 8080 tcp://127.0.0.1:8080` (kept across restarts; tailnet only).
 - Less running next to the model: `systemd.mask=UNIT` options on the text-mode boot entry switch services off for that entry only. I mask the
   crash reporter (`abrt*`), printing (`cups*`), `ModemManager`, `avahi-daemon`, `switcheroo-control` (together about 27 MB) and the timers

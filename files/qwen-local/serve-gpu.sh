@@ -1,7 +1,7 @@
 #!/bin/bash
 # serve-gpu.sh [extra llama-server options]: Qwen4-35B-A3B 2.6bpw on the GPU, port 8080, local machine only. CTX= context (8192).
 ulimit -c 0
-W=/home/skreyer/codex/g15-build; B=$W/llama.cpp/build-cl/bin
+W=${G15_BUILD:-$HOME/codex/g15-build}; B=$W/llama.cpp/build-cl/bin
 M=${MODEL:-$W/models/qwen4-35b-a3b/Qwen4-35B-A3B-Ora-2.6bpw-00001-of-00002.gguf}
 systemctl --user reset-failed llama-gpu.scope 2>/dev/null
 exec systemd-run --user --scope -q -u llama-gpu -p MemoryMax=${MEM:-13900M} -p MemorySwapMax=0 choom -n 900 -- \

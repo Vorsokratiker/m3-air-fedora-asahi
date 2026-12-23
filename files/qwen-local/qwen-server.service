@@ -10,7 +10,7 @@ StartLimitIntervalSec=300
 StartLimitBurst=3
 
 [Service]
-User=skreyer
+User=user
 EnvironmentFile=-/etc/qwen-server.conf
 ExecStart=/usr/local/libexec/qwen-server
 MemoryMax=14500M

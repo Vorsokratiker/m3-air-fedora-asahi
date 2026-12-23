@@ -1,5 +1,5 @@
 #!/bin/bash
 # signal-cli with the ARM Linux build of Signal's native library (the official package has none for this machine).
-D=/home/skreyer/codex/g15-build/signal
+D=${G15_BUILD:-$HOME/codex/g15-build}/signal
 export JAVA_OPTS="-Djava.library.path=$D/native ${JAVA_OPTS:-}"
 exec "$D/signal-cli-0.14.11/bin/signal-cli" "$@"

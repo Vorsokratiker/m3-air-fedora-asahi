@@ -8,7 +8,8 @@ You need a [Headscale](https://headscale.net) server with the laptop in its netw
 (`tailscale serve --bg --tcp 8080 tcp://127.0.0.1:8080`).
 
 - Fill in your server and your laptop at the top of `install-linux.sh` and `install-windows.ps1`. The placeholders do not work.
-- Copy `add-device` to `/usr/local/sbin` on the Headscale server and set `OWNER` (your Headscale user) and `KEEP` in it.
+- `add-device` on the Headscale server: `install-server.sh` (in `../install`) puts it there; by hand, copy it to `/usr/local/sbin` and
+  set `OWNER` (your Headscale user) and `KEEP` in it.
 - Limit what devices may do with an access policy in Headscale. Without one, every device reaches every port of every other:
 
       {
