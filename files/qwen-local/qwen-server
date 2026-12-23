@@ -26,8 +26,8 @@ if [ -n "$MMPROJ" ] && [ -r "$MMPROJ" ]; then
 elif [ -n "$MMPROJ" ]; then echo "Vision file $MMPROJ not found, starting without vision."; fi
 # SLOTS (1): conversations kept at the same time. With 2 or more they share the CTX tokens (--kv-unified) and a request
 # goes to the slot holding the longest matching beginning, so people taking turns are not read again.
-# IDENTITY: system message for requests that bring none (the chat page), e.g. which model this is; the template adds it
-[ -n "$IDENTITY" ] && set -- "$@" --chat-template-kwargs "$(python3 -c 'import json,sys; print(json.dumps({"default_system": sys.argv[1]}))' "$IDENTITY")"
+# IDENTITY: which model this is; the template adds it to every request (chat page, Signal, Qwen Code) as a system message
+[ -n "$IDENTITY" ] && set -- "$@" --chat-template-kwargs "$(python3 -c 'import json,sys; print(json.dumps({"identity": sys.argv[1]}))' "$IDENTITY")"
 NP=${SLOTS:-1}; [ "$NP" -gt 1 ] && set -- "$@" --kv-unified
 exec "$B/llama-server" -m "$M" --host 127.0.0.1 --port 8080 -c "${CTX:-32768}" -np "$NP" -cram 0 \
   --ctx-checkpoints "${CKPT:-4}" -ngl "${NGL:-99}" -fa off --lazy-mode on --jinja --slot-save-path "$S" "$@" \

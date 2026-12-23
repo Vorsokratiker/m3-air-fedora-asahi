@@ -89,11 +89,9 @@ TZ = os.environ.get("SIGNAL_TZ", "Europe/Berlin")   # the user's time zone; the 
 CALENDAR_CHARS = 10000
 ADMIN = os.environ.get("SIGNAL_ADMIN", "").strip().lower()     # Signal ID of the one account that may add people
 MARK = "\U0001F916 "   # every answer starts with this; a message that starts with it is never taken as a question
-MODEL_NAME = os.environ.get("SIGNAL_MODEL_NAME", "Qwen4-35B-A3B (Ora version, compressed to 2.6 bits per weight)")   # also in /etc/caddy/model-page/setup.html
-OWNER = os.environ.get("SIGNAL_OWNER", "").strip()   # first name of the laptop's owner, for "running on NAME's laptop"
-SYSTEM = ("You are " + MODEL_NAME + ", a helpful assistant running on " + (OWNER + "'s laptop" if OWNER else "the user's own laptop")
-          + ". When asked who or which model you are, say "
-          "exactly that; never invent another name. The user writes from a phone messenger (Signal): "
+# Which model this is and whose laptop: IDENTITY in /etc/qwen-server.conf on the laptop, added to every request there.
+SYSTEM = ("You are a helpful assistant. "
+          "The user writes from a phone messenger (Signal): "
           "answer in the user's language, briefly, in plain text without Markdown tables. "
           "You can send the user a file, but only when they ask for a file: write its complete content in a block that "
           "starts with a line ```file:NAME.EXT and ends with a line ```. It is delivered as an attachment. "
