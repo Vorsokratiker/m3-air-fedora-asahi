@@ -668,7 +668,10 @@ Rebuild after a Fedora lsp-plugins update, or delete the drop-in.
 Fedora updates leave the G15 kernel alone, and `update-m1n1` keeps the J613
 m1n1, but the G15 Mesa and the VA-API driver link Fedora libraries (LLVM's
 `libLLVM.so.N` disappears with every LLVM major version), and an lsp-plugins
-update makes the patched speaker plugin stale. Before rebooting, run:
+update makes the patched speaker plugin stale. A grub2 update can also
+replace the kernel options of every boot entry with Fedora's defaults: the
+text-mode entry then starts the desktop, and Fedora's kernels load the display
+driver. Before rebooting, run:
 
 ```sh
 ~/g15/m3-air-fedora-asahi/scripts/check-after-upgrade.sh

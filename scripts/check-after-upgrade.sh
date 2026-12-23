@@ -19,11 +19,15 @@
 #   - the VA-API driver for Chrome's hardware video decoding, likewise;
 #   - m1n1/U-Boot updates rewrite boot.bin; it must keep the J613 m1n1;
 #   - kernel updates rewrite the boot entries; the G15 entry must survive;
+#   - a grub2 update can replace the kernel options of every boot entry with
+#     Fedora's defaults (seen 2026-12-23, grub2 2.12-84): text mode then
+#     starts the desktop, and Fedora's kernels load the display driver;
 #   - an lsp-plugins update makes the patched speaker plugin stale;
 #   - an updated browser package may bring new .desktop entries.
 set -uo pipefail
 
 fails=0 warns=0
+entries=${G15_ENTRIES:-/boot/loader/entries}    # another folder only for testing
 ok()   { printf '  ok    %s\n' "$*"; }
 warn() { printf '  WARN  %s\n' "$*"; warns=$((warns + 1)); }
 fail() { printf '  FAIL  %s\n' "$*"; fails=$((fails + 1)); }
@@ -123,7 +127,7 @@ else
 fi
 
 section "G15 kernel and its boot entry"
-entry=$($SUDO sh -c 'ls /boot/loader/entries/*-display-driver-g15.conf 2>/dev/null' | head -1)
+entry=$($SUDO sh -c 'ls "$1"/*-display-driver-g15.conf 2>/dev/null' sh "$entries" | head -1)
 if [[ -z $entry ]]; then
     fail "the G15 boot entry is gone: rerun scripts/install-kernel.sh"
 else
@@ -139,6 +143,53 @@ newest=$(rpm -q --last kernel-16k-core kernel-core 2>/dev/null | head -1 | awk '
 ok "default boot: $default (newest Fedora kernel: ${newest:-?})"
 if [[ $(uname -r) == *-display-driver-g15 ]]; then
     ok "running the G15 kernel"
+fi
+
+section "Kernel options in the boot entries"
+display=; [[ -e /usr/local/lib/j613-display/m1n1.bin ]] && display=1
+options() { $SUDO sed -n 's/^options[[:space:]]*//p' "$1" | tr '\n' ' '; }
+has() { [[ " $1 " == *" $2 "* ]]; }
+# running: options the running G15 kernel was started with that no G15 entry has any more
+running=; [[ $(uname -r) == *-display-driver-g15 ]] && running=$(sed 's/BOOT_IMAGE=[^ ]* *//' /proc/cmdline)
+best= bestfile=
+while read -r f; do
+    [[ -n $f ]] || continue
+    n=$(basename "$f" .conf); n=${n#*-} o=$(options "$f") bad=
+    title=$($SUDO sed -n 's/^title[[:space:]]*//p' "$f")
+    case $n in
+    *-display-driver-g15*)
+        if [[ $n == *-text ]]; then
+            has "$o" systemd.unit=multi-user.target || bad+=" systemd.unit=multi-user.target"
+        elif ! has "$o" systemd.unit=graphical.target && ! has "$o" systemd.unit=multi-user.target; then
+            bad+=" systemd.unit=graphical.target"
+        fi
+        [[ -z $display ]] || has "$o" modprobe.blacklist=sn201202x || bad+=" modprobe.blacklist=sn201202x"
+        if [[ -n $bad ]]; then
+            fail "\"$title\" lost kernel options:$bad"
+            echo "        Put them (and any of your own) back at the end of the options line in"
+            echo "        $f"
+        else
+            ok "\"$title\""
+        fi
+        if [[ -n $running ]]; then
+            gone=; for a in $running; do has "$o" "$a" || gone+=" $a"; done
+            if [[ -z $bestfile ]] || (( ${#gone} < ${#best} )); then best=$gone bestfile=$f; fi
+        fi ;;
+    *rescue*) ;;
+    *)
+        [[ -n $display ]] || continue
+        if has "$o" module_blacklist=appledrm; then ok "\"$title\""
+        else
+            warn "\"$title\" has no module_blacklist=appledrm (Fedora's kernel would load the display driver):"
+            echo "        sudo grubby --update-kernel=/boot$($SUDO sed -n 's/^linux[[:space:]]*//p' "$f") --args=module_blacklist=appledrm"
+        fi ;;
+    esac
+done < <($SUDO sh -c 'ls "$1"/*.conf 2>/dev/null' sh "$entries")
+if [[ -n $best ]]; then
+    warn "the running kernel was started with options that no G15 entry has now:"
+    printf '%s\n' $best | sed 's/^/          /'
+    echo "        If you did not remove them yourself, an update did. Nearest entry:"
+    echo "        $bestfile"
 fi
 
 section "Speakers (patched LSP loudness compensation)"
