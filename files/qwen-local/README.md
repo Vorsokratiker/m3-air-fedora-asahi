@@ -59,6 +59,8 @@
     picture without such a word gets "(Not saved)". With the model off, a "save" message is still stored with the automatically
     read text. The model cannot delete; `/memory` lists the entries, `/forget N` deletes one. The database holds personal documents
     in clear text: keep that computer's disk safe.
+  - The model's name: the bridge tells the model it is `SIGNAL_MODEL_NAME` (default: the Qwen4 build used here), so it stops inventing
+    names; `SIGNAL_OWNER=` (a first name) in `/etc/qwen-signal.conf` makes it say "running on NAME's laptop". Change it after a model swap.
   - Several people: set `SIGNAL_ADMIN=` in `/etc/qwen-signal.conf` to your Signal ID (`/status` shows it). Then you, and only you, can write
     `/adduser` or ask the model to add someone: the bridge sends a QR code for the new person to scan (needs `qrencode`), no restart
     needed. Or run `signal-link` on that computer once per person. Each linked Signal account has its own conversation, memory and calendars, kept
