@@ -18,4 +18,3 @@ Other sgx values: power-gates 0x165, 0x166; gpu-num-perf-states 13; perf-state-c
 ## ANE
 
 `ane@0`: main MMIO 0x3_1000_0000 + 32 MiB, so the GPU firmware's `ANE0Doorbell` (0x3_1145_c000) is inside the ANE block (offset 0x145_c000). Power gate 0x185, IRQ 524, DART `dart,t8110` at 0x3_1180_0000.
-Full table: [m3-npu-research docs/hw/adt-ane.md](https://github.com/Vorsokratiker/m3-npu-research/blob/main/docs/hw/adt-ane.md).

@@ -6,7 +6,7 @@ If neither Linux entry starts afterwards, put the backup that
 and your files are not affected. Keep these steps on your phone.
 
 Before you start, note your Linux EFI partition's label: `backup-boot.sh`
-prints it (for example `EFI - PIRAT`; Linux shows it as `nvme0n1p4`).
+prints it (for example `EFI - FEDORA`; Linux shows it as `nvme0n1p4`).
 
 ## 1. Start macOS or Recovery
 
@@ -27,14 +27,14 @@ ls /Volumes                    # it shows up as /Volumes/EFI - …
 ## 3. Put the old boot.bin back
 
 ```sh
-cd "/Volumes/EFI - PIRAT/m1n1"     # your label
+cd "/Volumes/EFI - FEDORA/m1n1"     # your label
 ls -l                              # boot.bin.before-j613-display must be there
 cp boot.bin.before-j613-display boot.bin.restore-new
 sync
 mv boot.bin.restore-new boot.bin
 sync
 cd /
-diskutil unmount "/Volumes/EFI - PIRAT"
+diskutil unmount "/Volumes/EFI - FEDORA"
 ```
 
 Keep `boot.bin.before-j613-display`.

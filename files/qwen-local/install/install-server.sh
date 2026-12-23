@@ -104,7 +104,7 @@ print(d or "")' "$1" "$2" 2>/dev/null || true; }
 
 # ---------------------------------------------------------------------------------------------------------------------------
 step "Packages"
-pkgs="caddy python3 python3-yaml python3-icalendar python3-recurring-ical-events python3-cryptography poppler-utils
+pkgs="caddy python3 python3-yaml python3-pil python3-icalendar python3-recurring-ical-events python3-cryptography poppler-utils
       tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng qrencode age curl ca-certificates openssl"
 missing=$(for p in $pkgs; do dpkg -s "$p" >/dev/null 2>&1 || echo "$p"; done)
 java_ok() { command -v java >/dev/null && [ "$(java -XshowSettings:properties -version 2>&1 | sed -n 's/.*java.specification.version = //p')" -ge 21 ] 2>/dev/null; }

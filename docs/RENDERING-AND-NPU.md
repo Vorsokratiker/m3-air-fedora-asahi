@@ -14,7 +14,7 @@ section records what was measured and fixed on the laptop, with dates;
 mesa-0004) are the commits on branch `g15-j613` of
 [Vorsokratiker/linux](https://github.com/Vorsokratiker/linux/commits/g15-j613)
 and [Vorsokratiker/mesa](https://github.com/Vorsokratiker/mesa/commits/g15-j613).
-Estimates and inferences say so. Last updated 2026-12-11.
+Estimates and inferences say so. Last updated 2026-12-23.
 
 Paths in `code` are files in
 [m3_gpu at 232d2d8](https://github.com/vartia-ai/m3_gpu/tree/232d2d8eb645ee19ac0d25ec381c015440151def)
@@ -23,29 +23,33 @@ unless they name Gravity Mesa or m1n1; function and parameter names are in
 
 ## Summary
 
-State on 2026-12-11:
+State on 2026-12-23:
 
 - **Most rendering workarounds are gone.** KWin uses buffer modifiers
   (mesa-0002), thin, small and stencil-only targets and R8/RG8/A8/RGB10A2
   render (mesa-0003 to mesa-0006, kernel 0006), transform feedback works
   (mesa-0007), and the GPU's memory regions come from Apple's device tree
-  (m1n1-0001, kernel 0007). What remains needs pieces the G15 driver still
-  lacks, most of which exist for the M4 in Gravity Mesa: RGBA16F and several
-  render targets, MSAA, robustness ([section 8](#8-the-pieces-in-order)).
+  (m1n1-0001, kernel 0007), RGBA16F and several render targets work
+  (kernel 0018, mesa-0031), and so does real 2x/4x MSAA (kernel 0019/0021,
+  mesa-0037). What remains needs robustness and hang recovery
+  ([section 8](#8-the-pieces-in-order)).
 - **GPU compute works in GL contexts** (kernel 0008/0009, mesa-0008 to
   mesa-0015): many workgroups, up to 1024 invocations, 32 KiB threadgroup
-  memory, spills, atomics, dependent dispatches in one job. OpenCL (rusticl)
-  and Vulkan (Honeykrisp on Apple9) are the next large pieces
+  memory, spills, atomics, dependent dispatches in one job. OpenCL 3.1
+  (rusticl) runs too (mesa-0043 to mesa-0082), and llama.cpp's OpenCL
+  backend runs models on the GPU: Qwen4-35B-A3B generates about 22.9
+  tokens/s. Vulkan (Honeykrisp on Apple9) is the next large piece
   ([section 5](#5-compute)).
 - **Submission is no longer the bottleneck it was.** The 300 µs wait after
   each render is gone (0010), a render no longer clears 7 MiB (0013),
   compute jobs of one client run up to 3 in flight (0015) and renders of one
   queue up to 2 (0016): glmark2 went from about 690 to about 2500 with the
   desktop on the CPU ([section 1](#1-job-submission-the-wait-and-jobs-in-flight)).
-- **The GPU clock reaches its top state** since the firmware's clock check is
-  off (0012, about 4x for compute), and since 0025 at its full nominal clock:
+- **The GPU clock reaches its top state at its full nominal clock** (0025):
   with the PMGR domain `pms_c1ppt` off, the hardware had skipped a quarter
-  of the cycles ([section 5](#5-compute)).
+  of the cycles, and the firmware's clock check then held the clock low.
+  0012 had turned that check off; 0026 turns it back on, as macOS has it
+  ([section 5](#5-compute)).
 - **Robustness:** the per-client memory leak is fixed (0011); hangs the
   firmware does not report still need a reboot, and the GPU stays powered
   in system sleep ([section 7](#7-hangs-robustness-and-suspend)).
@@ -64,8 +68,8 @@ State on 2026-12-11:
 | `ASAHI_G15_FAKE_ROBUSTNESS` | No robust buffer access, no reset status | Bounds-checked accesses; reset status once hangs recover | 7 |
 | `GSK_RENDERER=cairo` | GTK4's GL renderer draws blank windows | Trace the refusal with `AGX_G15_TRACE_TARGET=1`, then the matching piece | - |
 | Ghostty on the CPU | Needs desktop GL 4.3 | MSAA, compute and timestamps on the way to GL 3.x and 4.x | 4, 5 |
-| No GPU machine learning | No compute path | Compute, then OpenCL or Vulkan | 5 |
-| CPU renderer by default on the Apple display driver | A black GPU desktop there cannot be left | Pieces 1 and 4 of [section 8](#8-the-pieces-in-order), then the GPU by default | 9 |
+| No GPU machine learning | No compute path | **Done** (compute in GL contexts, mesa-0008 to mesa-0042; OpenCL through rusticl, mesa-0043 to mesa-0082): llama.cpp runs models on the GPU | 5 |
+| CPU renderer by default on the Apple display driver | A black GPU desktop there cannot be left | Pieces 1 and 4 of [section 8](#8-the-pieces-in-order) are done and the GPU desktop runs there, but the session generator still starts the CPU renderer unless `~/.config/g15-plasma-gpu` or `g15-plasma-gpu-once` asks for the GPU | 9 |
 
 ## 1. Job submission: the wait, and jobs in flight
 
@@ -189,15 +193,15 @@ programs:
 `g15_persist_fixed=2` restores the old behaviour.
 
 **More than one job in flight** (tried 2026-12-07, not adopted). Holding q4
-+0x074 at 1 while a client lives (macOS's value: active clients, not
-pending jobs) worked but gained nothing, so the per-job cost is not
-firmware idling. Letting a second job of the same VM into the slot
-(`g15_inflight=2`, branch `row15-q4hold`) did not crash, but no job
-overlapped: a render cannot start while its queue's previous render is in
-flight, because the TVB windows, user status and UMA coherency epoch exist
-once per queue. Overlap needs per-render copies of that state. What
-remains after 0013 is the firmware's ~160 µs pickup and ~70 µs completion
-path, which only overlap would hide.
++0x074 at 1 while a client lives (macOS's value: active clients, not pending
+jobs) worked but gained nothing, so the per-job cost is not firmware idling.
+Letting a second job of the same VM into the slot (`g15_inflight=2`, a local
+experiment branch, not published) did not crash, but no job overlapped: a
+render cannot start while its queue's previous render is in flight, because
+the TVB windows, user status and UMA coherency epoch exist once per queue.
+Overlap needs per-render copies of that state. What remains after 0013 is
+the firmware's ~160 µs pickup and ~70 µs completion path, which only overlap
+would hide.
 
 **What limits glmark2 now (2026-12-12, kernel 0019, mesa-0032).** On the
 GPU desktop, glmark2-es2-wayland scores 3477 at 800x600 and 2887 at
@@ -253,12 +257,12 @@ the ordering rules it needs (passes that read or write the previous pass's
 targets must stay ordered).
 
 **Two queue pairs do not help; macOS is 3.5x faster on one queue
-(2026-12-12).** Kernel branch `row19-pairs` (renders of two queues of a VM
-in flight, the second queue's TVB at page IDs + 512 in VA windows 6-9) and
-Mesa branch `row19-ctx-queue` (one kernel queue per context) ran two
-threads of 64x64 render passes cleanly (73,000 jobs, all checks pass), but
-at 169-202 µs per pass, as one queue (172 µs). The same passes natively in
-macOS (`gpu-matmul rburst`, 3000 passes over 8 targets):
+(2026-12-12).** Two local experiment branches (not published), one in the
+kernel (renders of two queues of a VM in flight, the second queue's TVB at
+page IDs + 512 in VA windows 6-9) and one in Mesa (one kernel queue per
+context), ran two threads of 64x64 render passes cleanly (73,000 jobs, all
+checks pass), but at 169-202 µs per pass, as one queue (172 µs). The same
+passes natively in macOS (`gpu-matmul rburst`, 3000 passes over 8 targets):
 
 | | macOS | Linux |
 |---|---|---|
@@ -272,10 +276,10 @@ back-to-back passes on one queue and Linux does not: the floor is in what
 Linux sends, not in the hardware. Pi run R's `rburst 50` phase traces how
 macOS submits them.
 
-**Two compute commands on one ring** (first try 2026-12-10, hung).
-Ordinary GL compute has no per-queue state of that kind, so it can test the
-firmware alone. Branch `row15-overlap` lets ordinary compute jobs of one VM
-share the slot (debugfs `asahi/g15_inflight`, runtime limit). With
+**Two compute commands on one ring** (first try 2026-12-10, hung). Ordinary
+GL compute has no per-queue state of that kind, so it can test the firmware
+alone. A local experiment branch (not published) let ordinary compute jobs
+of one VM share the slot (debugfs `asahi/g15_inflight`, runtime limit). With
 `g15-compute stream 2000 8` (independent dispatches, one submission each),
 1,838 publications found the ring still holding an unfinished command, so
 the firmware does take a second command. After about 0.5 s it raised a GPU
@@ -294,7 +298,7 @@ running one, with 1 µs gaps between jobs. A queued command looks exactly
 like a lone one: one kick per command, no Barrier, its own event-control
 state (count 1), the stamp +0x100 per command, and the work item and
 microsequence identical apart from addresses, counters and job ids
-(measured; analyses in `traces/pi/trace-20261210-*-queue-extra`). So the
+(measured; the traces and analyses are not in the repository). So the
 hang came from the Linux side. The one value Linux writes for a new compute
 command that the running one shares is the compute UMA pool's coherency
 epoch: Linux wrote mirror + 1, and the firmware copies a command's value
@@ -778,59 +782,29 @@ Two causes, each worth a factor of about 3 to 4:
    1024 matmul 52.7 -> 34.9 ms; memory-bound variant 1 unchanged. piglit
    glsl-1.10/1.20 unchanged. Left: loop control (about 6 instructions per
    iteration) and memory access in the matmul kernels.
-2. **The GPU clock stays at its lowest state.** The firmware's perf state
-   (`pstate_actual/tgt/cur` in debugfs `asahi/g15_accounting`, sampled
-   every 20 ms) stays at state 1, 338 MHz, under full compute load and
-   under full render load alike, with only brief jumps (to 3, 4, 7 or 8).
-   The state indexes distinct voltage levels: 1 = 338 MHz, 8 = 1338 MHz.
-   Identical jobs take either 34.8 ms (state 1) or 10.1 ms (near the top),
-   nothing between; a single workgroup slows by the same factor, so it is
-   the clock, not the core count. Not thermal: the SMC heatpipe power
-   reads about 2 W under load. This also slows the desktop.
+2. **The GPU clock stayed at its lowest state** (fixed). Under full load
+   the firmware's perf state (`pstate_actual/tgt/cur` in debugfs
+   `asahi/g15_accounting`) stayed at state 1, 338 MHz, instead of state 8,
+   1338 MHz; identical jobs took 34.8 ms or 10.1 ms, nothing between. Not
+   thermal. Two causes:
+   - **The PMGR power domain `pms_c1ppt`** (kernel 0025, 2026-12-14). Linux
+     turned it off after boot as unused, and with it off the clock
+     generator skipped one cycle in four: 993 instead of 1338 MHz at state
+     8. macOS forces it on at boot; 0025 marks it `apple,always-on`. ALU
+     test job 85 -> 63 ms, matmul with the matrix instruction 2167 -> 2712
+     GFLOPS (bench v14, N=2048).
+   - **The firmware's clock check** ("UT engagement", q4 +0x7d0). It only
+     raises its cap while the measured clock reaches the table value, so
+     with the skipped cycles the cap froze at the state active when the
+     load began. Kernel 0012 (2026-12-05) turned the check off: a 2048
+     matmul 331 -> 84 ms. With the full clock the check passes, so 0026
+     turns it back on by default, as macOS has it: top state within ~40 ms
+     of a load, same ALU test job time.
 
-   Tried without effect (kernel parameter `g15_perf_boost`, off by
-   default, not in the patches): writing the ADT boost words into q4 after
-   init (+0x98 min util 90, +0x9c CE step 50, +0xa4 valid 1), and in
-   addition +0x90 performance target 800. The firmware accepts them and
-   everything keeps working, but the target stays at 1. These words match
-   macOS at init (zero); whether macOS changes them at runtime is not
-   known. That the firmware raises its target briefly when the GPU is
-   nearly idle but not under load suggests it does not count our work as
-   utilisation (counters not set up, a power model that believes it is at
-   its limit, or a runtime message macOS sends and Linux does not).
-
-   **Fixed 2026-12-05 (kernel 0012): the GPU reaches its top state.** The
-   firmware's clock check (gated by q4 +0x7d0, "UT engagement") measures
-   the GPU clock and only raises its cap while the measured clock reaches
-   the table value. On Linux the measured clock is a constant 0.74x of
-   nominal, so the cap froze at the state active when the load began.
-   0012 turns the check off (macOS leaves it on): pstate 8 under load, a
-   2048 matmul 331 -> 84 ms, idle draw unchanged at 3.4 W.
-   `asahi.g15_ut_engagement=1` restores the old behaviour.
-
-   **Left: the hardware skips about a quarter of the cycles.** The clock
-   generator's pass mask stays at 0xeee (9 of 12 cycles); macOS measures
-   the full clock with the same iBoot and firmware. Hypervisor traces show
-   macOS passing through the same state for milliseconds after each GPU
-   power-on, and Linux stuck in it at OPP 1. The word that would release
-   it (0x290e1c800) belongs to the power-management (PMP) firmware, and
-   CPU writes to it froze the laptop; the PMP's own GPU vote did not
-   release it either.
-
-   **Fixed 2026-12-14 (kernel 0025): the PMGR power domain `pms_c1ppt`.**
-   macOS forces three PMGR domains on at boot that Linux turned off as
-   unused: `dwi`, `pms_c1ppt` and `soc_rc`. Switching them on one at a
-   time under load: `dwi` changed nothing; `pms_c1ppt` lifted the skip at
-   once, without a clock change (993 -> 1338 MHz at pstate 8, skip ratio
-   0.328 -> 0, ALU test job 85 -> 63 ms); switching it off brought the
-   skip back. 0025 marks it `apple,always-on` in the device tree. After a
-   boot with no register writes: 1338 MHz, matmul with the matrix
-   instruction 2167 -> 2712 GFLOPS (bench v14, N=2048). With the full
-   clock the firmware's clock check passes, so 0026 turns UT engagement
-   back on by default (macOS's value): top state within ~40 ms of a load,
-   same 63 ms ALU test job as with it off. The clock-generator
-   status words (0x290e1c800 and the others) keep their values; they were
-   status, not the cause.
+   Tried without effect on the way: ADT boost words written into q4 (a
+   `g15_perf_boost` experiment, not on the branch), the PMP's own GPU vote,
+   and the clock-generator status words such as 0x290e1c800 (status, not
+   the cause; CPU writes to it froze the laptop).
 
    **Found 2026-12-15: a second limiter, "SE" (ADT `apple,se-*`).** It
    looks at the GPU's idle gaps and lowers the clock when there are many
@@ -857,12 +831,11 @@ Two causes, each worth a factor of about 3 to 4:
 | The fixed compute register set, for example `0x12091 = 0x1c` ("likely a resource/uniform limit"), checked against macOS jobs with more resources and threadgroup memory | kernel | macOS capture |
 | Recovery from compute jobs that the firmware never times out; today an endless compute shader needs a reboot | kernel | macOS capture of a long-running compute job and of what macOS does when its watchdog fires |
 | (**partly done**, mesa-0016: GL timer queries from CPU timestamps; firmware timestamps not yet) Timestamps (`ts.*` is ENODEV), for GL timer queries and Vulkan timestamps | kernel, Mesa | macOS capture |
-| OpenCL: rusticl on the Gallium driver | Mesa | tests on the laptop |
+| (**done**, mesa-0043 to mesa-0082) OpenCL: rusticl on the Gallium driver | Mesa | tests on the laptop |
 | Vulkan: Honeykrisp ported to Apple9, shared with the M4 | Mesa | port |
 
-llama.cpp, for example, needs the first five rows and then one of the two
-APIs: its Vulkan backend is the usual one on Linux GPUs; its OpenCL backend
-is tuned for Qualcomm Adreno GPUs.
+llama.cpp runs here on OpenCL, with a patch for this GPU
+([tests/opencl/llama.cpp](../tests/opencl/llama.cpp/README.md)).
 
 **Feasibility.** Possible: the compiler and the launch ABI exist and run on
 the M4, and the G15 kernel already executes compute jobs. The risks are the
@@ -993,8 +966,8 @@ day to day. Sizes are rough judgements, not time estimates.
 | 7 | Tile-buffer state from the command: RGBA16F, several targets (**done**: kernel 0018, blocks per tile from the sample size, checked against macOS trace run Q; mesa-0031, up to 8 targets / 32 bytes per pixel and RGBA16F by default, multi-target clears; Chrome runs without `--force-color-profile=srgb` since 2026-12-12) | kernel, Mesa | Chrome's colour-profile switch | macOS capture | M |
 | 8 | Compute in GL contexts (**done**, 0008, mesa-0008, on by default since mesa-0014), spill memory (**done**, mesa-0010/0011), most of the M4 compute ABI (**done**, mesa-0009/0012); textures in compute, compute registers | Mesa, kernel | no GPU compute, glmark2's terrain scene refused | tests, port | L |
 | 9 | Recovery from hangs the firmware does not report | kernel | the reboot after a hang | macOS capture | L |
-| 10 | OpenCL (rusticl): **runs**; llama.cpp's OpenCL backend runs models on the GPU (patch in `tests/opencl/llama.cpp`: Qwen2.5-0.5B Q4_0 1350 t/s prompt, 102 t/s generation vs CPU 446/21.6; 1.5B Q4_K_M 494 t/s prompt vs CPU 102, 54 t/s generation vs CPU 24.8) (mesa-0043 queue priority, mesa-0044 gate, `__local` memory, write tracking; OpenCL 3.1, `tests/opencl/cltest.c` passes). OpenCL-CTS after mesa-0055 (narrow `__local` accesses, wide vectors, narrow integer compares, half rounding modes, subgroup shuffles): basic 74 pass / 0 fail / 0 crash (38 skip: images, fp64, optional), buffers 104/104, events 30/30, half 13/13, select 22/22, relationals 17/17, compiler 75/75, api 131 pass, subgroups 12 of 12 run (6 skip). Open: `__local` atomics (shared atomic encoding unknown; atomics and non-uniform atomics tests),  fast subgroup shuffles (now unrolled 32-lane loops; reductions are native since mesa-0059), half `sign(-0)`,  image support, the 32 KiB `__local` reservation (occupancy) | Mesa | no OpenCL | tests | M |
-| 11 | Vulkan (Honeykrisp on Apple9) | Mesa | no Vulkan, so no llama.cpp on the GPU | port | L |
+| 10 | OpenCL (rusticl): **runs** (mesa-0043 to mesa-0082; OpenCL 3.1, `tests/opencl/cltest.c` passes). llama.cpp's OpenCL backend runs models on the GPU (patch in `tests/opencl/llama.cpp`): Qwen2.5-0.5B Q4_0 2412 t/s prompt (pp512), 122.3 t/s generation; 1.5B Q4_K_M 764 / 59.7 t/s; Qwen4-35B-A3B about 22.9 t/s generation. OpenCL-CTS after mesa-0055: basic 74 pass / 0 fail / 0 crash (38 skip: images, fp64, optional), buffers 104/104, events 30/30, half 13/13, select 22/22, relationals 17/17, compiler 75/75, api 131 pass, subgroups 12 of 12 run (6 skip); `__local` atomics (**done**, mesa-0073 to mesa-0078: atomics 13/13, c11_atomics 33 of 34) and half `sign(-0)` (**done**, mesa-0077). Open: fast subgroup shuffles (now unrolled 32-lane loops; reductions are native since mesa-0059), image support, the 32 KiB `__local` reservation (occupancy) | Mesa | no OpenCL | tests | M |
+| 11 | Vulkan (Honeykrisp on Apple9) | Mesa | no Vulkan (llama.cpp uses OpenCL, row 10) | port | L |
 | 12 | MSAA (**done**: colour 0019, mesa-0032; depth/stencil 0021, mesa-0034; on by default mesa-0037; multisample disable mesa-0038; 4x RGBA32F 0022, mesa-0039; alpha-to-one mesa-0040; alpha-to-coverage mesa-0041) | kernel, Mesa | `ASAHI_G15_FAKE_MSAA` | macOS capture | L |
 | 13 | Timestamps: GL timer queries (**done**, mesa-0016, from CPU timestamps); firmware timestamps | kernel, Mesa | no timer queries | macOS capture | M |
 | 14 | Robust buffer access and reset status | Mesa, kernel | `ASAHI_G15_FAKE_ROBUSTNESS` | new work, after row 9 | M |
@@ -1002,7 +975,7 @@ day to day. Sizes are rough judgements, not time estimates.
 | 16 | GPU suspend (measured: the powered GPU adds nothing to the ~1.5 W sleep drain, section 7; low priority) | kernel | power drawn in system sleep | macOS capture | L |
 | 17 | (**done**) GPU clock: ~~the firmware stays at its lowest perf state~~ (**done**, 0012, about 4x); ~~the hardware cycle skip (0.74x of nominal)~~ (**done**, 0025: PMGR domain `pms_c1ppt` kept on, 1.33x) (section 5). It slows GPU-bound work (compute, glmark2's heavy scenes, high resolutions) but explains little of glmark2's score at 800x600 (row 19) | kernel | none; a quarter of the GPU's speed | macOS traces, PMP firmware analysis | M |
 | 18 | Compiler loop code: ~~loop-invariant loads, copies at loop boundaries~~ (**done**, mesa-0013); ~~shared loads serialized on their index register~~ (**done**, mesa-0017, 268 → 289 GFLOPS); ~~shared loads on one completion slot~~ (**done**, mesa-0018, → 371 GFLOPS); ~~scalar shared loads~~ (**done**, vec2/vec4, mesa-0019, → 532 GFLOPS); ~~occupancy via a register count in the launch~~ (macOS has none either, trace run Q); ~~constant address arithmetic~~ (**done**, shared-load offsets, mesa-0020); ~~loop unrolling~~ (**done**, mesa-0021, → 680 GFLOPS); ~~the extra wait copies~~ (not the cost: Apple's wait instruction is no faster; the cost was exposed load latency, **done** with an early-load schedule, mesa-0022, → 802 GFLOPS); ~~shared-load results only in r0-r63~~ (**done**, mesa-0023, 8x8 per thread 888 → 925 GFLOPS); more than 96 registers per thread (not possible: r96+ times out in firmware); ~~tile-fill address arithmetic~~ (partly **done**, word indices, mesa-0024, → 964 GFLOPS; ~~store offset field~~ **done**, 13 bits at bit 77, mesa-0025, → 968 GFLOPS); ~~loop-end copies~~ **done**, mesa-0026/0027 (constants per block, evictions in use range, accumulator chains kept in place; loop end 45 → 4 instructions; 13-bit load offsets; → 991 GFLOPS); ~~tile-fill address arithmetic~~ **done**, strength-reduction pass, mesa-0028, → 1030 GFLOPS; ~~matrix multiply-add instruction~~ **done**, `GL_MESA_simdgroup_matrix`, mesa-0029, → 1954 GFLOPS; ~~scalar shared-memory tile fill~~ **done**, vec4 shared stores and canonical shared addresses, mesa-0030, shared-tiled multiply-add 914 → 1870 GFLOPS; ~~loads held behind each matrix multiply-add~~ **done**, scheduling, mesa-0042, → 2167 GFLOPS | Mesa | unrolled shaders | tests on the laptop | M |
-| 19 | Per-frame floor: ~0.27 ms of every glmark2 frame at 800x600 does not scale with GPU work (section 1, 2026-12-12). Measured (step 1): KWin adds 0.02-0.09 ms; CPU waste removed (**done**, 0020 profile cache, mesa-0033 getenv once) without changing the frame time, so the rest is the firmware round trip per render. Still open: measure where it goes now (`g15_job_timing` with 0016's two renders in flight; Mesa flush to ioctl, kernel, firmware pickup, completion to fence, Wayland/KWin), and get the native macOS figure for the same kind of frame (back-to-back small render passes in Metal) as the target. Then candidates: TA of the next pass while the previous 3D runs on one queue pair (run P: macOS does this), two queue pairs per client as macOS alternates (run O), more renders in flight, and shorter pickup/completion paths | kernel, Mesa | none; the main limit of glmark2-style workloads (many small frames) | tests on the laptop, native macOS reference, existing runs O/P | M-L |
+| 19 | Per-frame floor: ~0.27 ms of every glmark2 frame at 800x600 does not scale with GPU work (section 1, 2026-12-12). Measured (step 1): KWin adds 0.02-0.09 ms; CPU waste removed (**done**, 0020 profile cache, mesa-0033 getenv once) without changing the frame time, so the rest is the firmware round trip per render. Still open: measure where it goes now (`g15_job_timing` with 0016's two renders in flight; Mesa flush to ioctl, kernel, firmware pickup, completion to fence, Wayland/KWin), and get the native macOS figure for the same kind of frame (back-to-back small render passes in Metal) as the target. Then candidates: TA of the next pass while the previous 3D runs on one queue pair (run P: macOS does this), more renders in flight, and shorter pickup/completion paths; two queue pairs per client (run O) were tried and do not help (section 1) | kernel, Mesa | none; the main limit of glmark2-style workloads (many small frames) | tests on the laptop, native macOS reference, existing runs O/P | M-L |
 
 GL 3.x and 4.x, which Ghostty and other apps need, follow from rows 8, 12
 and 13 plus geometry and tessellation shaders, which Asahi's Mesa runs as
@@ -1013,20 +986,6 @@ work, so the "macOS capture" rows have a known method. The first steps need
 none: the wait is measured (section 1), the plasmashell refusal is traced
 (section 3), and rows 1 to 5 are done; Chrome draws page content and
 canvases on the GPU again.
-
-Outside the GPU, the same browsing session found a video-decoder problem:
-seeking on arte.tv failed, with `avd … Frame processing timed out` and
-`H0 00 error` in the kernel log and `vaBeginPicture failed` in Chrome's
-log. Traced 2026-12-02: not H.264 and not the seek. On a seek ARTE's
-player switches from H.264 to its 1080p HEVC stream, and every HEVC frame
-timed out because libva-v4l2-request set the slice's `bit_size` to the
-payload only, while the AVD driver reads it as the whole slice (header
-included) and so got each slice cut short by its header length. GStreamer's
-`v4l2slh265dec` decoded the same stream, which placed the bug in
-libva-v4l2-request. Fixed in
-`patches/libva-v4l2-request-0001-apple-avd-chrome.patch`: all 1002 frames
-of a 40 s ARTE HEVC clip now match `v4l2slh265dec`, and Chrome plays HEVC
-with seeks and an H.264 to HEVC switch without errors.
 
 ## 9. The display path
 
@@ -1043,10 +1002,12 @@ frame. This repository's numbers fit: `es2gears_wayland` runs at about
 read rate has not been measured.
 
 The fix is the Apple display driver path, which scans out the GPU's linear
-BGRA8 buffer without a copy. Its session runs on the CPU renderer by default
-because a black GPU desktop there cannot be left; pieces 1 and 4 of
-section 8 remove the two known causes (compressed layouts and 10-bit
-targets), after which the GPU can be the default. Its other limits (replug,
+BGRA8 buffer without a copy. Pieces 1 and 4 of section 8 removed the two
+known causes of a black GPU desktop there (compressed layouts and 10-bit
+targets), and the GPU desktop runs on it. The session still starts on the
+CPU renderer by default, because a black GPU desktop there cannot be left;
+`~/.config/g15-plasma-gpu` (or `g15-plasma-gpu-once` for one boot) asks for
+the GPU (README, step 12). Its other limits (replug,
 plug orientation, HBR2 only, in the README) are display-driver work outside
 this document.
 
@@ -1078,19 +1039,18 @@ m3_gpu does not use the ANE. It touches it in two places.
 The ANE runs fixed graphs of tensor operations, compiled ahead of time on
 macOS. It has no rasterizer, texture sampler or blending, so it cannot take
 over compositing, browser rendering or any piece above. It can take
-machine-learning work, which today runs on the CPU only, because the G15
-driver has no compute path yet (section 5):
+machine-learning work. Local LLMs already run on the GPU through OpenCL
+(section 5; Qwen4-35B-A3B generates about 22.9 tokens/s); other machine
+learning still runs on the CPU:
 
-| Work | Today | With an ANE driver, and compute in the G15 driver |
+| Work | Today | With an ANE driver |
 |---|---|---|
-| Local LLM prefill | CPU | ANE, in fixed blocks of 64 to 128 tokens |
-| Local LLM decode | CPU | GPU through Vulkan or OpenCL, or the ANE checking the draft tokens of speculative decoding |
+| Local LLM prefill | GPU (OpenCL) | ANE, in fixed blocks of 64 to 128 tokens |
+| Local LLM decode | GPU (OpenCL) | the ANE checking the draft tokens of speculative decoding |
 | Speech to text (Whisper) | CPU | Unproven: in allbilly/ane's design on an M1, the ANE path took 723 ms against 307 ms on the CPU under Linux (379 ms of it reading results through a write-combined mapping) and 484 ms against 369 ms under macOS |
 | Camera effects (background blur, framing) | not available | ANE, in a pipeline from the camera through the ANE to a virtual camera (v4l2loopback); the camera needs this repository's patch 0002 |
 
-Linux has no ANE driver for M3 yet. The driver work is planned in
-[m3-npu-research](https://github.com/Vorsokratiker/m3-npu-research), and its
-plan takes the compute pieces of section 5 as a track of its own.
+Linux has no ANE driver for M3 yet.
 
 ### What m3_gpu gives the ANE work
 

@@ -23,11 +23,17 @@ script once more (it puts the laptop's network address into the access rules and
 By hand instead: the unit files here name the user `user` (home `/home/user`); put in yours.
 
 - `qwen-local`: starts the model on the GPU and Qwen Code in the current folder, stops the model on exit. Needs about 13 GB of free memory (text mode).
-- `serve-gpu.sh`: the server alone. `text-mode`: choose the text console for the next start only. `qwen-settings.json`: `~/.qwen/settings.json`.
+  Put it anywhere in your `PATH` (for example `~/.local/bin`). It runs `serve-gpu.sh` and `qwen-state.py` from the folder `agent-test` inside
+  the build folder (the llama.cpp build and the models, `G15_BUILD` in `qwen-server`), so copy both there; the line `D=` at the top of
+  `qwen-local` names that folder.
+- `serve-gpu.sh`: the server alone, in a user scope `llama-gpu.scope` with a memory limit. `text-mode`: choose the text console for the next
+  start only (`/usr/local/bin`). `qwen-settings.json`: `~/.qwen/settings.json`.
 - `qwen-server` + `qwen-server.service`: the model as a system service in text mode. Install the script as `/usr/local/libexec/qwen-server` and the
   unit in `/etc/systemd/system`, and add `systemd.wants=qwen-server.service` to the text-mode boot entry's options; the desktop entry does not
   start it (too little memory next to the desktop). It listens on `127.0.0.1:8080` with a 32768-token context; other settings go into
-  `/etc/qwen-server.conf` (`G15_BUILD=`, `MODEL=`, `CTX=`, see the head of `qwen-server`). `qwen-local` uses the running service and leaves it running. To reach it from your other devices
+  `/etc/qwen-server.conf` (`G15_BUILD=`, `MODEL=`, `CTX=` and more; the full list is at the head of `qwen-server`). `SLOTS=` is the number
+  of conversations the server keeps at the same time (default 1). Two were measured: the memory was at its limit and reading a prompt
+  took about 20 % longer, so it stays at 1. `qwen-local` uses the running service and leaves it running. To reach it from your other devices
   over Tailscale or Headscale: `tailscale serve --bg --tcp 8080 tcp://127.0.0.1:8080` (kept across restarts; tailnet only).
 - Less running next to the model: `systemd.mask=UNIT` options on the text-mode boot entry switch services off for that entry only. I mask the
   crash reporter (`abrt*`), printing (`cups*`), `ModemManager`, `avahi-daemon`, `switcheroo-control` (together about 27 MB) and the timers
@@ -50,58 +56,66 @@ By hand instead: the unit files here name the user `user` (home `/home/user`); p
   `-1` = no limit). Without it a hard task used the whole answer length on thinking, and Qwen Code showed "thought for 4m" and no answer.
 - Repetition breaker: `qwen-server` starts llama-server with DRY sampling (`DRY=` in `/etc/qwen-server.conf`, `0` = off), which stops
   word loops such as "proportional proportional ..." that appeared deep in a long conversation.
-- `signal-bridge` + `qwen-signal.service` + `signal-cli-wrapper`: talk to the model from the phone in Signal's "Note to Self" chat.
-  [signal-cli](https://github.com/AsamK/signal-cli) is linked to your Signal account as an additional device (like Signal Desktop);
-  the bridge takes what you write to yourself, asks the server and posts the answer (it starts with a robot face) into the same chat.
-  The phone needs no VPN: both sides only connect outwards to Signal. Messages to and from other people are ignored.
-  - Install: unpack signal-cli 0.14.11 (needs Java 21 or newer) into `g15-build/signal/`. Its package has no ARM Linux build of Signal's
-    native library: put `libsignal_jni.so` for the same libsignal version (0.108.8) into `g15-build/signal/native/`, either built from
-    [Signal's source](https://github.com/signalapp/libsignal) or from the community builds at
-    [exquo/signal-libs-build](https://github.com/exquo/signal-libs-build) (a third party; this library handles your Signal keys).
-    Install `signal-cli-wrapper` as `/usr/local/libexec/signal-cli`, `signal-bridge` as `/usr/local/libexec/signal-bridge` and the unit in
-    `/etc/systemd/system`. For attachments: `dnf install poppler-utils tesseract tesseract-langpack-deu tesseract-langpack-eng`.
-  - Link once: `/usr/local/libexec/signal-cli link -n "laptop model"` prints a link code; show it as a QR code
-    (`qrencode -t UTF8 '<code>'`) and scan it on the phone under Settings, Linked devices. The code is valid for a few minutes only.
-    To start the bridge together with the model, add `qwen-signal.service` to `Wants=` in `qwen-server.service`; without a linked account
-    the unit does not start.
-  - Or on another computer that is always on (what I use now; saves the laptop 250 to 320 MB): `qwen-signal-remote.service` + `signal-link`.
-    The bridge then answers "not running right now" while the model is off. Install Java, signal-cli, `signal-bridge` (same paths) and the
-    unit there, `signal-link` into `/usr/local/sbin`, and create a system user `signal-bridge` with the home folder
-    `/var/lib/signal-bridge`. `/etc/qwen-signal.conf` holds `QWEN_URL=` and `SEARCH_URL=` with the laptop's tailnet address. `signal-link`
-    shows the QR code and starts the unit. On x86-64, signal-cli brings its own native library. Run only one of the two bridges, or every
-    message gets two answers. That computer receives and decrypts all messages of the Signal account, so choose one you trust.
+- `signal-bridge` + `signal-cli-wrapper` + `qwen-signal-remote.service` or `qwen-signal.service`: talk to the model from the phone in
+  Signal's "Note to Self" chat. [signal-cli](https://github.com/AsamK/signal-cli) is linked to your Signal account as an additional
+  device (like Signal Desktop); the bridge takes what you write to yourself, asks the server and posts the answer (it starts with a robot
+  face) into the same chat. The phone needs no VPN: both sides only connect outwards to Signal. Messages to and from other people are
+  ignored. Run only one of the two bridges below, or every message gets two answers.
+  - On a computer that is always on (what I use, and what `install-server.sh` sets up; saves the laptop 250 to 320 MB):
+    `qwen-signal-remote.service` + `signal-link`. The bridge answers "not running right now" while the model is off. Install Java 21 or
+    newer and signal-cli 0.14.11 (on x86-64 it brings its own native library) with its command at `/usr/local/libexec/signal-cli`,
+    `signal-bridge` as `/usr/local/libexec/signal-bridge`, the unit in `/etc/systemd/system` and `signal-link` in `/usr/local/sbin`, and
+    create a system user `signal-bridge` with the home folder `/var/lib/signal-bridge`. The unit reads `/etc/qwen-signal.conf`
+    (`EnvironmentFile=`): `QWEN_URL=` and `SEARCH_URL=` with the laptop's tailnet address, `SIGNAL_ADMIN=` (below) and any other setting
+    from the head of `signal-bridge`. `signal-link` shows the QR code and starts the unit. That computer receives and decrypts all
+    messages of the Signal account, so choose one you trust.
+  - Or on the laptop: `qwen-signal.service`, started and stopped with the model. Unpack signal-cli 0.14.11 (needs Java 21 or newer) into
+    `g15-build/signal/`. Its package has no ARM Linux build of Signal's native library: put `libsignal_jni.so` for the same libsignal
+    version (0.108.8) into `g15-build/signal/native/`, either built from [Signal's source](https://github.com/signalapp/libsignal) or
+    from the community builds at [exquo/signal-libs-build](https://github.com/exquo/signal-libs-build) (a third party; this library
+    handles your Signal keys). Install `signal-cli-wrapper` as `/usr/local/libexec/signal-cli`, `signal-bridge` as
+    `/usr/local/libexec/signal-bridge` and the unit in `/etc/systemd/system`. Link once: `/usr/local/libexec/signal-cli link -n "laptop
+    model"` prints a link code; show it as a QR code (`qrencode -t UTF8 '<code>'`) and scan it on the phone under Settings, Linked
+    devices. The code is valid for a few minutes only. To start the bridge together with the model, add `qwen-signal.service` to
+    `Wants=` in `qwen-server.service`; without a linked account the unit does not start. This unit reads no settings file: for
+    `SIGNAL_ADMIN=` and the other settings add `EnvironmentFile=/etc/qwen-signal.conf` or `Environment=` lines in a drop-in
+    (`systemctl edit qwen-signal`).
+  - For attachments the bridge needs `pdftotext`, `tesseract` with German and English data and, for pictures, Python's PIL (Fedora:
+    `dnf install poppler-utils tesseract tesseract-langpack-deu tesseract-langpack-eng python3-pillow`; Ubuntu: `poppler-utils
+    tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng python3-pil`).
   - In the chat: `/new` starts a new conversation, `/status` says whether the model is reachable. Attached text files and PDFs are
-    given to the model as text. Pictures are scaled down (`python3-pil`) and shown to the model when its server has a vision file; without one it gets only the text in them (tesseract, with reading
-    errors). Ask for a file ("as an SVG file") and the answer comes with the file attached; text formats only.
-  - Memory: send a photo or a file with "save" (or "keep", "speichern", "merken" ...) and the bridge keeps it in an SQLite
-    database next to it (`~/.local/share/qwen-signal/users/SIGNAL-ID/memory`: `memory.db` and the originals). The model reads the document and stores
-    its text and the important values (customer numbers, dates, amounts); `tesseract`/`pdftotext` read the originals as well, so a
-    search still finds what the model misread. Later questions ("what is my customer number at ...?") make the model search the
-    memory first, and it can send the original back. The bridge confirms every saved entry itself ("Saved as entry 17: ..."); a
-    picture without such a word gets "(Not saved)". With the model off, a "save" message is still stored with the automatically
+    given to the model as text. Pictures are scaled down and shown to the model when its server has a vision file; without one it gets
+    only the text in them (tesseract, with reading errors). Ask for a file ("as an SVG file") and the answer comes with the file attached; text formats only.
+  - Memory: send a photo or a file with "save" (or "keep", "speichern", "merken" ...) and the bridge stores what is in it in an SQLite
+    database next to it (`~/.local/share/qwen-signal/users/SIGNAL-ID/memory/memory.db` of the bridge's user; on the server
+    `/var/lib/signal-bridge/...`). The model reads the document and stores its text and the important values (customer numbers, dates,
+    amounts); `tesseract`/`pdftotext` read it as well, so a search still finds what the model misread. The picture or file itself is kept
+    only when you ask for it ("mit Foto", "das Foto auch speichern", "keep the photo"); otherwise only the information from it is saved.
+    Later questions ("what is my customer number at ...?") make the model search the memory first, and it can send a kept original
+    back. The bridge confirms every saved entry itself ("Saved as entry 17: ..."); a picture without such a word gets "(Not saved)". With the model off, a "save" message is still stored with the automatically
     read text. The model cannot delete; `/memory` lists the entries, `/forget N` deletes one. The database holds personal documents
     in clear text: keep that computer's disk safe.
   - The model's name: `IDENTITY="..."` in `/etc/qwen-server.conf` on the laptop (which model, whose laptop). The chat template adds
     it to every request, from the chat page, Signal and Qwen Code, so it stops inventing names. Change it after a model swap.
-  - Several people: set `SIGNAL_ADMIN=` in `/etc/qwen-signal.conf` to your Signal ID (`/status` shows it). Then you, and only you, can write
+  - Several people: set `SIGNAL_ADMIN=` in the bridge's settings (`/etc/qwen-signal.conf`, see above) to your Signal ID (`/status` shows it). Then you, and only you, can write
     `/adduser` or ask the model to add someone: the bridge sends a QR code for the new person to scan (needs `qrencode`), no restart
     needed. Or run `signal-link` on that computer once per person. Each linked Signal account has its own conversation, memory and calendars, kept
     apart by its Signal ID (`/status` shows it); everybody writes in their own Note to Self. A message whose account is not certain is
     ignored. Tell the person first: that computer decrypts all messages of their account, its administrator can read their memory,
     and the backups of all memories open with the one private key.
-  - Backup of the memory: `qwen-memory-backup` (+ `.service`, `.timer`, every 6 hours) on the bridge's computer writes an encrypted copy
+  - Backup of the memory: `qwen-memory-backup` (in `/usr/local/sbin`, + `.service`, `.timer`, every 6 hours) on the bridge's computer writes an encrypted copy
     (database through SQLite's backup, plus the originals) to `/var/backups/qwen-memory`, only when something changed, the last 14.
     It encrypts with [age](https://age-encryption.org) for the public key in `/etc/qwen-memory-backup.pub`; the private key stays on
     the laptop (`age-keygen -o ~/.config/qwen-memory/backup-key.txt`, then `age-keygen -y` for the public one), so the copies are
     useless to anyone without it. `/etc/qwen-memory-backup.conf`: `READER=` the login that may fetch them. On the laptop
-    `qwen-memory-pull` (+ `.service` with your login in `User=`, `.timer`, hourly while it is on) fetches them over SSH
+    `qwen-memory-pull` (in `/usr/local/bin`, + `.service` with your login in `User=`, `.timer`, hourly while it is on) fetches them over SSH
     (`/etc/qwen-memory-pull.conf`: `FROM=login@server`) into `~/backups/qwen-memory` and keeps 90. `qwen-memory-pull restore`
     decrypts the newest into `~/qwen-memory-restore` and checks the database. Keep a second copy of the private key somewhere safe
     (a password manager, a USB stick): without it the copies cannot be opened.
   - Calendar (read only): put the calendar's secret iCal address (Google Calendar in a browser: Settings, the calendar under
     "Settings for my calendars", "Integrate calendar", "Secret address in iCal format", ending in `/private-…/basic.ics`) into
     `/etc/qwen-calendar.d/SIGNAL-ID.conf` (one per line, a name before it is optional; `chown root:signal-bridge`, `chmod 640`: the address
-    gives anyone read access) and install `python3-icalendar` and `python3-recurring-ical-events`. The model then answers
+    gives anyone read access; for the bridge on the laptop use your login's group) and install `python3-icalendar` and `python3-recurring-ical-events`. The model then answers
     "what do I have on Friday?" with the tool `calendar`; it cannot add or change appointments. The "public URL" (`…/embed?src=…`)
     does not work.
   - Creating appointments (optional): make a Google Cloud project, enable the Google Calendar API, create a service account with a JSON
@@ -112,8 +126,8 @@ By hand instead: the unit files here name the user `user` (home `/home/user`); p
   - A new conversation starts without reading the instructions again (10 s): the bridge saves the model's state after them once, made
     with a neutral question, and loads it back in 0.4 s. The files (`signal-*.slot`, about 310 MB each, one per set of tools) lie in the
     model server's `--slot-save-path` and can be deleted at any time.
-  - Good to know: apart from the web search, the memory and the calendar it is plain chat. The model has one slot, so a question from Signal pushes a Qwen Code conversation
-    out of the server's cache (full re-read afterwards). Signal unlinks a device that fetches no messages for about a month.
+  - Good to know: apart from the web search, the memory and the calendar it is plain chat. The server keeps one conversation (`SLOTS=1`),
+    so a question from Signal pushes a Qwen Code conversation out of the server's cache (full re-read afterwards). Signal unlinks a device that fetches no messages for about a month.
     signal-cli keeps the account's keys in `~/.local/share/signal-cli`.
   - Web search: while `qwen-search.service` (below) runs, the model can search and read pages for a question. Only the question and the
     answer stay in the conversation, not the pages. `/status` in the chat shows whether the search is running.
@@ -125,7 +139,7 @@ By hand instead: the unit files here name the user `user` (home `/home/user`); p
   - Install `search-tool` as `/usr/local/libexec/search-tool` and the unit in `/etc/systemd/system`; `qwen-server.service` starts it.
   - In the chat page (once per browser): Settings, General, "Enable MCP"; then under MCP "Add New Server" with the address of `/search-tool`.
 - `memory-tool` + `qwen-memory-web.service`: the Signal bridge's memory and calendar for the chat page, an MCP server like `search-tool`
-  on `127.0.0.1:8095/memory-tool` of the computer that runs the bridge. Tools: `search_memory`, `save_memory`, `list_memory`, `calendar`
+  on `127.0.0.1:8095/memory-tool` of the computer that runs the bridge (install as `/usr/local/libexec/memory-tool`). Tools: `search_memory`, `save_memory`, `list_memory`, `calendar`
   and `create_appointment` (deleting entries and sending originals stay in Signal). An appointment is only proposed: the
   model gets a link to a confirmation page, and only its button (a same-origin POST by the same login, once, within an hour)
   creates it; an image the model puts into its answer can only fetch the page. It loads the bridge itself as a module,
@@ -137,7 +151,8 @@ By hand instead: the unit files here name the user `user` (home `/home/user`); p
   The administrator's login (mapped to `SIGNAL_ADMIN`) also gets `add_user`: "add a user" in the chat page creates a chat page
   login (the person sets the password with "reset password" and then a second factor) with its own empty memory. memory-tool only
   drops a request into `/var/lib/qwen-web-adduser/requests` (signal-bridge 700; `results` root:signal-bridge 750); `web-adduser.path`
-  starts `web-adduser` as root, which checks name, email and display name, adds the user to Authelia's user file (Authelia needs
+  starts `web-adduser.service`, which runs `/usr/local/libexec/web-adduser` as root (install both units in `/etc/systemd/system`, enable the
+  `.path` unit). It checks name, email and display name, adds the user to Authelia's user file (Authelia needs
   `authentication_backend.file.watch: true`, so nobody is logged out) and the memory mapping. In Signal, /adduser stays the QR code.
 - `qwen-lid-lock.service`: started and stopped with `qwen-server.service`; while the server runs, closing the lid does not put the
   laptop to sleep. Install it in `/etc/systemd/system` too. With the lid closed the laptop cools worse, so the model slows down sooner.

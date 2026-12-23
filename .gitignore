@@ -2,3 +2,4 @@ __pycache__/
 *.log
 .claude/settings.local.json
 traces/
+scripts/orchestrate/

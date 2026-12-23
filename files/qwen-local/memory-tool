@@ -3,10 +3,10 @@
 no sessions), like search-tool, on the computer that runs the bridge (qwen-memory-web.service).
 
 Tools: search_memory, save_memory, list_memory (the person's own memory, the same one the bridge uses in Signal) and
-calendar (read only). Creating appointments, deleting entries and sending originals stay in Signal, where the bridge asks
-for a yes or sends files. create_appointment only proposes: it returns a link to a confirmation page (GET shows the
-appointment, only the button there, a POST from the same origin by the same login, creates it; an image the model puts
-into its answer can only fetch the page). Links work once and for an hour. The administrator (the login mapped to SIGNAL_ADMIN) also gets add_user: a new login for the chat
+calendar (read only), and create_appointment. Deleting entries (/forget N) and sending originals stay in
+Signal. create_appointment only proposes: it returns a link to a confirmation page, and the appointment is created
+after a click there (GET shows the appointment, only the button there, a POST from the same origin by the same login,
+creates it; an image the model puts into its answer can only fetch the page). Links work once and for an hour. The administrator (the login mapped to SIGNAL_ADMIN) also gets add_user: a new login for the chat
 page, created by web-adduser (root) from a request file, with its own empty memory.
 
 Who is asking comes from the login in front of the page: Caddy asks Authelia and passes the user name in Remote-User

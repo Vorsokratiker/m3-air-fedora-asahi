@@ -102,85 +102,41 @@ ASAHI_G15_GRAPHICS=1 RUSTICL_ENABLE=asahi OCL_ICD_FILENAMES=~/g15/mesa-cl/lib/li
 GGML_OPENCL_ALLOW_UNKNOWN=1 ./build-cl/bin/llama-bench -m model.gguf -ngl 99 -fa 0
 ```
 
-Measured 2026-12-13 (Qwen2.5-0.5B-Instruct Q4_0, `llama-bench -p 128 -n 32`):
+From 2026-12-13 to 2026-12-15, Qwen2.5-0.5B-Instruct Q4_0 and
+Qwen2.5-1.5B-Instruct Q4_K_M went from slower than the CPU to about twice
+its speed (tokens per second, prompt pp128 / generation; generation is tg32
+at first, tg512 / tg256 with mesa-0060 and tg64 after that, so the steps are
+not exactly comparable):
 
-| | prompt pp128 | generation tg32 |
+| | 0.5B Q4_0 | 1.5B Q4_K_M |
 |---|---|---|
-| CPU (`-ngl 0`) | 446 t/s | 21.6 t/s |
-| G15 GPU (`-ngl 99`) | 679 t/s | 29.6 t/s |
+| CPU (`-ngl 0`) | 446 / 21.6 | 102 / 24.8 |
+| first GPU runs (2026-12-13 and 12-14) | 679 / 29.6 | 74 / 11.9 |
+| mesa-0060 (full clock, subgroup reductions, early submission) | 918 / 48.0 | 313 / 18.0 |
+| mesa-0061 to 0064, two new `q4_K` kernels | | 399 / 28 |
+| mesa-0065 to 0067, new matrix and matrix-vector kernels | 1201 / 62 | 470 / 34 |
+| mesa-0068 to 0070, concurrent launches | 1350 / 96 | 494 / 49.8 |
 
-Perplexity on 12 KB of text (`-c 256`): CPU 36.757, GPU 36.739.
-
-Qwen2.5-1.5B-Instruct Q4_K_M (mesa-0058, 2026-12-14):
-
-| | prompt pp128 | generation tg32 |
-|---|---|---|
-| CPU (`-ngl 0`) | 102 t/s | 24.8 t/s |
-| G15 GPU (`-ngl 99`) | 74 t/s | 11.9 t/s |
-
-Perplexity: CPU 25.468, GPU 25.328. K-quants are still slower on the GPU:
-the tiled `q4_K` matmul reaches about 190 GFLOPS (dequantization inside the
-tile load) and the matrix-vector kernels about 30 GB/s.
-`test-backend-ops -o MUL_MAT`: every supported case passes (f32, f16,
-bf16, q4_0..q8_0, k-quants, iq-quants, q1_0, mxfp4). All ops: 11778 pass
-before the PAD and argsort fixes; after them the remaining failures are
-`MUL_MAT_ID` with `q4_0` at one token (the MoE decode kernel
-`kernel_mul_mv_id_q4_0_f32_8x_flat`, cause not found yet) and one `f16`
-ADD at 1.09e-7 against a 1e-7 limit.
-
-Measured 2026-12-15 with mesa-0060 (full clock, native subgroup reductions,
-early submission; on battery, mean of two runs). Generation is over 512
-and 256 tokens, so it is not directly comparable with tg32 above:
-
-| | prompt pp128 | generation |
-|---|---|---|
-| 0.5B Q4_0 | 918 t/s | 48.0 t/s (tg512) |
-| 1.5B Q4_K_M | 313 t/s | 18.0 t/s (tg256) |
-
-The 1.5B prompt speed was 99 t/s until the patch stopped the tiled matmul
-kernels (q2_0, q2_K to q5_K, iq*) from taking the Intel tile: rusticl
-advertises `cl_intel_required_subgroup_size`, so they used 8x8 outputs per
-thread. With 4x8, as in the `q4_0` kernel, it is 258 t/s; unpacking `q4_K`
-one tile row at a time (one scale lookup per 16 weights instead of per 4)
-gives 313. `test-backend-ops -o MUL_MAT`: 2611 pass, 0 fail.
-
-With mesa-0061 to mesa-0064 and two new `q4_K` kernels, 1.5B Q4_K_M reaches
-399 t/s (pp128), 437 t/s (pp512) and 28 t/s (tg64), so generation is now
-faster than on the CPU (24.8). The matrix-vector kernel uses vector loads and
-converts the weights in place; the prompt kernel uses the matrix instruction
-(`cl_mesa_simdgroup_matrix`). Perplexity is unchanged.
-
-With mesa-0065 to mesa-0067, matrix kernels for `q6_K`, `q8_0` and `q4_0`,
-and rewritten matrix-vector kernels for `q4_0`, `q4_K`, `q6_K` and `q8_0`
-(2026-12-15, on the charger, median of 8 runs; generation varies by about
-15% between runs):
-
-| | pp128 | pp512 | tg64 | tg256 |
-|---|---|---|---|---|
-| 0.5B Q4_0 | 1201 | 1444 | 62 | 62 |
-| 1.5B Q4_K_M | 470 | 507 | 34 | 39 |
-
-The matrix-vector kernels read 74 to 85 GB/s on large matrices; a plain read
-loop reaches 85. `test-backend-ops -o MUL_MAT`: 2609 pass, 0 fail.
-
-With mesa-0068 to mesa-0070 and concurrent launches (2026-12-15, on the
-charger, medians; runs agree within about 3%):
-
-| | pp128 | pp512 | tg64 |
-|---|---|---|---|
-| 0.5B Q4_0 | 1350 | 1473 | 96 |
-| 1.5B Q4_K_M | 494 | 511 | 49.8 |
+The largest single step for the 1.5B prompt (99 to 313 t/s) came from
+keeping the tiled matmul kernels (q2_0, q2_K to q5_K, iq*) off the Intel
+tile: rusticl advertises `cl_intel_required_subgroup_size`, so they used 8x8
+outputs per thread. They now use 4x8, as the `q4_0` kernel does, and `q4_K`
+is unpacked one tile row at a time. The `q4_K` matrix-vector kernel uses
+vector loads and converts the weights in place, the prompt kernel uses the
+matrix instruction (`cl_mesa_simdgroup_matrix`). `test-backend-ops -o
+MUL_MAT` passed at every step, and perplexity did not change. Today's
+figures are further down and in the main README.
 
 Concurrent launches: the backend uses an out-of-order queue, tracks which
 memory the nodes of the graph read and write, and puts a barrier only where
 two nodes overlap. It also moves nodes forward so that independent ones (the
 Q, K and V branches) run side by side. Both follow llama.cpp's Metal backend.
 `GGML_OPENCL_CONCURRENT=0` and `GGML_OPENCL_REORDER=0` turn them off,
-`GGML_CL_ORDER=1` prints which nodes wait. Graphs with `MUL_MAT_ID` (MoE) are
-not reordered. The backend also no longer waits for a queue that is already
-empty, and small tensor writes are copied and queued instead of blocking: 14
-blocking calls between two tokens cost 0.7 ms. Without any waiting, which gives wrong results, generation
-would reach 124 and 61 t/s; that measurement was made before mesa-0070.
+`GGML_CL_ORDER=1` prints which nodes wait. Graphs with `MUL_MAT_ID` (expert
+models) have their own switch, `GGML_OPENCL_REORDER_MOE` (see above). The
+backend also no longer waits for a queue that is already empty, and small
+tensor writes are copied and queued instead of blocking: 14 blocking calls
+between two tokens cost 0.7 ms.
 
 `test-backend-ops` over all ops finishes since mesa-0073 (`TOP_K` needs
 `__local` atomics): 14660 of 14664 pass. The four failures are three `bf16`
@@ -238,10 +194,7 @@ For the cost in place, use `GGML_CL_TWICE=name,name` with `GGML_CL_TIMES=8`:
 the kernels are launched 8 more times, and the added token time divided by 8
 is their cost. `GGML_CL_SKIP=name,name` leaves them out.
 
-Open: flash attention (needs images), and generation speed. Launch overhead is small
-(6-7 us per dependent dispatch, one submit per token); per token most time
-goes to the `q8_0` output projection (151936 x 896, about 11 ms, 13 GB/s)
-and, before mesa-0059, the subgroup reductions.
+Open: flash attention (needs images).
 
 **Faster prompts (2026-12-16).** Tokens per second, `-fa off`, on the charger,
 medians:
@@ -272,7 +225,8 @@ and the mean error is 25% larger. Other OpenCL devices may be less exact.
 Without any `add` and `rope` a token would take only 3% less time, so the
 small kernels are done.
 
-Generation is about 107 and 55 (54 before `rope`). Perplexity is unchanged with
+Generation was then about 107 and 55 t/s (54 before `rope`); with mesa-0080 it is
+122.3 and 59.7 (0.5B / 1.5B). Perplexity is unchanged with
 batches and with one token per step. `test-backend-ops`: `MUL_MAT` 2777 pass
 (150 new cases with permuted inputs and tiles that are not full), `ROPE` 690,
 `CPY` 149, `CONT` 85, 0 fail. Over all ops the known failures above remain.
@@ -284,11 +238,13 @@ of memory free; `-lzm on -lm mmap` leaves the 11.5 GB n-gram table on the SSD):
 |---|---|---|
 | first run on the GPU | 69 t/s | 6.5 t/s |
 | with the new kernels and mesa-0080 | 180 t/s | 15.7 t/s |
-| with `QWEN4-SPEED-PLAN.md`, steps 2 to 4, and mesa-0082 | 183 t/s | 20.9 t/s |
-| with `QWEN4-BANDWIDTH-PLAN.md` (2026-12-20) | 192 t/s | 22.4 t/s |
+| graph reordering, state written into the cache, mesa-0082 | 183 t/s | 20.9 t/s |
+| the three changes below (2026-12-20) | 192 t/s | 22.4 t/s |
 
-`QWEN4-BANDWIDTH-PLAN.md` brought three changes, each with an off switch
-(the old way back), measured as time per token in the same session:
+The last round brought three changes, each with an off switch
+(the old way back), measured as time per token in the same session. The
+comparison with macOS, the lists of what did not work and how to measure on
+this laptop are in [`docs/LLM-SPEED.md`](../../../docs/LLM-SPEED.md).
 
 - `GGML_OPENCL_ARGSORT_RANK=0`: the expert choice (`argsort` of 256 values)
   counts for each value how many come before it, one launch, instead of a
@@ -302,7 +258,8 @@ of memory free; `-lzm on -lm mmap` leaves the 11.5 GB n-gram table on the SSD):
   sign table: 0.95 ms. The results are bit for bit the same as with the table
   (checked with fixed test data, `G15_DUMP=file test-backend-ops ...`).
 
-Together 46.4 to 43.8 ms per token: 22.9 instead of 21.6 t/s at an empty
+Together 46.4 to 43.8 ms per token (median of repeated runs, so a little
+above the single `tg64` run in the table): 22.9 instead of 21.6 t/s at an empty
 context, 21.0 instead of 20.1 at 8000 tokens and 19.4 instead of 18.2 at
 16000. Against the old build over 3 x 1024 tokens, one token per step, the
 KL divergence is 0.0004 and the most likely token is the same in 99.3 %

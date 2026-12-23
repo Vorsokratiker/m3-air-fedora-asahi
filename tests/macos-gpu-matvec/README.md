@@ -1,13 +1,16 @@
 # Run U: matrix-vector kernels on macOS
 
-Generating text is slower on Linux than on macOS (Qwen 1.5B: 18 ms per token
-instead of 13). Most of that time goes into multiplying a vector by the model
-weights. This test records how macOS does it:
+Generating text was slower on Linux than on macOS when this test was written
+(Qwen 1.5B: 18 ms per token instead of 13). Most of that time goes into
+multiplying a vector by the model weights. This test records how macOS does it:
 
 - the GPU code Apple's compiler makes from llama.cpp's kernels and from our own
 - the time per launch for the matrix sizes of both Qwen models
 - all matrix-vector launches of one 1.5B token
 - read speed and instruction rates, to compare with Linux
+
+Results: see [`docs/LLM-SPEED.md`](../../docs/LLM-SPEED.md) (Linux against macOS
+with the same kernel, and the memory speed that the run turned up).
 
 It needs a normal macOS start and no tracing, hypervisor or model files. It only
 writes into its own folder.
@@ -29,8 +32,8 @@ writes into its own folder.
    failed, the file is still useful.
 4. Bring `run-u-out.tgz` back to Linux in one of these ways:
    - USB stick (FAT or exFAT): copy the file onto it.
-   - Raspberry Pi with `serve.py` from run T running:
-     `curl --data-binary @run-u-out.tgz "http://pi.local:8000/up?name=run-u-out.tgz"`
+   - Or any upload server on your network that you run yourself (the one used
+     for run T, `serve.py`, is not in this repository).
 5. Shut down, hold the power button again and choose Fedora.
 
 Optional: `sh run-u.sh MODELDIR` also runs `llama-bench`, if it is installed and
