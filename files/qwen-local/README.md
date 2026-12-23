@@ -61,6 +61,8 @@
     in clear text: keep that computer's disk safe.
   - The model's name: the bridge tells the model it is `SIGNAL_MODEL_NAME` (default: the Qwen4 build used here), so it stops inventing
     names; `SIGNAL_OWNER=` (a first name) in `/etc/qwen-signal.conf` makes it say "running on NAME's laptop". Change it after a model swap.
+    The chat page gets the same from `IDENTITY="..."` in `/etc/qwen-server.conf` on the laptop: the chat template adds it to requests
+    without a system message of their own, so it does not appear in the page (a system message set in the page shows in every chat).
   - Several people: set `SIGNAL_ADMIN=` in `/etc/qwen-signal.conf` to your Signal ID (`/status` shows it). Then you, and only you, can write
     `/adduser` or ask the model to add someone: the bridge sends a QR code for the new person to scan (needs `qrencode`), no restart
     needed. Or run `signal-link` on that computer once per person. Each linked Signal account has its own conversation, memory and calendars, kept

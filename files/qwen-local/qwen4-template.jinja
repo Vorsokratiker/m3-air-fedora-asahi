@@ -121,6 +121,18 @@
     {{- render_tools(tools) -}}
 {%- endif -%}
 {{- '<|im_end|>\n' -}}
+{#- qwen-server: default_system (from IDENTITY in /etc/qwen-server.conf) for requests without a system message of their own,
+    e.g. the llama chat page, which would otherwise show its configured system message in every new chat -#}
+{%- set default_system = default_system | default(none) -%}
+{%- set own = namespace(system=false) -%}
+{%- for message in messages -%}
+    {%- if message.get('role') in ('system', 'developer') -%}
+        {%- set own.system = true -%}
+    {%- endif -%}
+{%- endfor -%}
+{%- if default_system and not own.system -%}
+    {{- '<|im_start|>system\n' + default_system + '<|im_end|>\n' -}}
+{%- endif -%}
 {#- Sort text-only tool-result runs only when every explicit tool_call_id resolves. -#}
 {%- set order = namespace(messages=[], call_ids=[], pending=[], unresolved=false) -%}
 {%- for message in messages + [none] -%}
