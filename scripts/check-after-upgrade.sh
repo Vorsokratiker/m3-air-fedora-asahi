@@ -127,17 +127,20 @@ else
 fi
 
 section "G15 kernel and its boot entry"
-entry=$($SUDO sh -c 'ls "$1"/*-display-driver-g15.conf 2>/dev/null' sh "$entries" | head -1)
-if [[ -z $entry ]]; then
-    fail "the G15 boot entry is gone: rerun scripts/install-kernel.sh"
-else
+found=
+while read -r entry; do
+    [[ -n $entry ]] || continue
+    found=1
     kver=$(basename "$entry" .conf); kver=${kver#*-}
     ok "boot entry $(basename "$entry")"
-    $SUDO test -s /boot/g15/Image || fail "/boot/g15/Image missing: rerun scripts/install-kernel.sh"
-    [[ -d /lib/modules/$kver/kernel ]] || fail "/lib/modules/$kver missing: rerun scripts/install-kernel.sh"
-    $SUDO test -s /boot/g15/initramfs.img \
-        || warn "no initramfs under /boot/g15"
-fi
+    # each G15 kernel has its own folder under /boot; the entry names it
+    image=/boot$($SUDO sed -n 's/^linux[[:space:]]*//p' "$entry")
+    initrd=/boot$($SUDO sed -n 's/^initrd[[:space:]]*\([^[:space:]]*\).*/\1/p' "$entry")
+    $SUDO test -s "$image" || fail "$image missing: reinstall kernel $kver (scripts/install-kernel.sh)"
+    [[ -d /lib/modules/$kver/kernel ]] || fail "/lib/modules/$kver missing: reinstall kernel $kver (scripts/install-kernel.sh)"
+    $SUDO test -s "$initrd" || warn "no initramfs $initrd"
+done < <($SUDO sh -c 'ls "$1"/*-display-driver-g15.conf 2>/dev/null' sh "$entries")
+[[ -n $found ]] || fail "the G15 boot entry is gone: rerun scripts/install-kernel.sh"
 default=$($SUDO grubby --default-kernel 2>/dev/null)
 newest=$(rpm -q --last kernel-16k-core kernel-core 2>/dev/null | head -1 | awk '{print $1}')
 ok "default boot: $default (newest Fedora kernel: ${newest:-?})"
