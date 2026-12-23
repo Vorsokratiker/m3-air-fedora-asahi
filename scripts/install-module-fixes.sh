@@ -20,9 +20,9 @@
 #   g15_pmp_cpu.ko        the CPUs' memory requests to the PMP (0029); rerun
 #                         install-plasma-session.sh for the g15-load that uses it
 set -euo pipefail
-release=7.2.2-display-driver-g15
+release=7.2.15-display-driver-g15
 mods=/usr/lib/modules/$release/kernel
-initrd=/boot/g15/initramfs.img
+initrd=/boot/g15-7.2.15/initramfs.img
 tag=orig-before-fixes
 list=(
     drivers/media/platform/apple/isp/apple-isp.ko
@@ -42,7 +42,7 @@ rebuild_initrd() {
         echo "rebuilding $initrd (it contains a changed module)"
         cp -p "$initrd" "$initrd.before-fixes" 2>/dev/null || true
         dracut --force --kver "$release" --add 'asahi-firmware' --add-drivers 'btrfs' \
-            --omit-drivers 'asahi g15_dt_overlay' "$initrd"
+            --omit-drivers 'asahi g15_dt_overlay appledrm reset-apple-cio' "$initrd"
     fi
 }
 
@@ -88,4 +88,4 @@ for rel in "${list[@]}"; do
 done
 depmod "$release"; rebuild_initrd
 modinfo -k "$release" thunderbolt_apple >/dev/null
-echo 'Modules installed. Reboot into "Fedora Asahi – M3 GPU-Test".'
+echo 'Modules installed. Reboot into "Fedora Asahi – M3 GPU-Test 7.2.15".'

@@ -15,7 +15,7 @@
 #     points /etc/sysconfig/update-m1n1 at them (backup: .before-j613-display),
 #     so package updates keep them; update-m1n1 then rewrites
 #     /boot/efi/m1n1/boot.bin. Both kernels boot with the G15 device trees.
-#  2. j613-display.service, which runs only on the G15 kernel.
+#  2. j613-display.service, which runs only on a G15 kernel (any version).
 #  3. Kernel command lines: the G15 entry gets modprobe.blacklist=sn201202x
 #     (the service loads it once the display route exists; a system-wide
 #     blacklist would break USB-C on Fedora's kernel, which also has it).
@@ -26,8 +26,10 @@
 #     removed from earlier installs: with mesa-0004 the G15 Mesa
 #     renders into the 10-bit (AR30) buffers KWin picks.
 set -euo pipefail
-G15=7.2.2-display-driver-g15
-G15_IMAGE=/boot/g15/Image
+files=$(cd -- "$(dirname -- "$0")/../files" && pwd)
+G15=7.2.15-display-driver-g15
+G15_IMAGE=/boot/g15-7.2.15/Image
+. "$files/../scripts/boot-entries.sh"
 LIB=/usr/local/lib/j613-display
 CONF=/etc/sysconfig/update-m1n1
 CONF_BAK=$CONF.before-j613-display
@@ -43,10 +45,14 @@ if [[ ${1:-} == --undo ]]; then
     systemctl disable j613-display.service 2>/dev/null || true
     rm -f /etc/systemd/system/j613-display.service /usr/local/libexec/j613-display-start \
           /usr/local/libexec/j613-display-check-reservations
-    rm -rf /var/lib/j613-display
+    rm -rf /var/lib/j613-display /etc/systemd/system/j613-display.service.d
     systemctl daemon-reload
-    [[ -e $G15_IMAGE ]] && grubby --update-kernel="$G15_IMAGE" \
-        --remove-args='modprobe.blacklist=sn201202x appledrm.no_10bit_formats=1'
+    for image in /boot/g15*/Image; do      # every installed G15 kernel
+        for i in $(g15_entries "$image"); do
+            grubby --update-kernel="$i" \
+                --remove-args='modprobe.blacklist=sn201202x appledrm.no_10bit_formats=1'
+        done
+    done
     for k in $(stock_kernels); do grubby --update-kernel="$k" --remove-args='module_blacklist=appledrm'; done
     if [[ -e $CONF_BAK ]]; then
         cp -p "$CONF_BAK" "$CONF"
@@ -115,18 +121,22 @@ install -d -m 0755 /usr/local/libexec /var/lib/j613-display
 install -m 0755 "$display/start" /usr/local/libexec/j613-display-start
 install -m 0755 "$display/check-reservations.py" /usr/local/libexec/j613-display-check-reservations
 install -m 0644 "$display/j613-display.service" /etc/systemd/system/j613-display.service
+install -D -m 0644 "$files/j613-display-any-g15-kernel.conf" \
+    /etc/systemd/system/j613-display.service.d/20-any-g15-kernel.conf
 echo "$G15" > /var/lib/j613-display/kernel-release
 systemctl daemon-reload
 systemctl enable j613-display.service
 
 # --- 3. kernel command lines ---
-grubby --update-kernel="$G15_IMAGE" --args='modprobe.blacklist=sn201202x' \
-    --remove-args='appledrm.no_10bit_formats=1'
+for i in $(g15_entries "$G15_IMAGE"); do
+    grubby --update-kernel="$i" --args='modprobe.blacklist=sn201202x' \
+        --remove-args='appledrm.no_10bit_formats=1'
+done
 for k in $(stock_kernels); do grubby --update-kernel="$k" --args='module_blacklist=appledrm'; done
 echo
 grubby --info=ALL | grep -E '^(kernel|args)='
 echo
 echo 'Done. Connect the monitor or hub to the FRONT USB-C port (the one nearer to you),'
-echo 'boot "Fedora Asahi – M3 GPU-Test", then check:'
+echo 'boot "Fedora Asahi – M3 GPU-Test 7.2.15", then check:'
 echo '  sudo /usr/local/libexec/j613-display-check-reservations'
 echo '  systemctl status j613-display.service'

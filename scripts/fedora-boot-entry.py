@@ -17,7 +17,7 @@ actions.add_argument("--update-desktop", action="store_true")
 args = parser.parse_args()
 release = os.uname().release
 entries = Path("/boot/loader/entries")
-test_release = "7.2.2-display-driver-g15"
+test_release = "7.2.15-display-driver-g15"
 sources = []
 for path in entries.glob("*.conf"):
     lines = path.read_text().splitlines()
@@ -55,7 +55,7 @@ if args.check_desktop or args.update_desktop:
     previous = target.read_text()
     installed = previous.splitlines(keepends=True)
     boot_images = [line.split()[1:] for line in installed if line.split()[:1] == ["linux"]]
-    if boot_images != [["/g15/Image"]] or not any(
+    if boot_images != [["/g15-7.2.15/Image"]] or not any(
         line.split() == ["version", test_release] for line in installed
     ):
         raise SystemExit("Der installierte Starteintrag ist kein G15-Testeintrag.")
@@ -95,12 +95,15 @@ old_initrd = "/initramfs-" + release + ".img"
 initrd_paths = lines[fields["initrd"][0]].split()[1:]
 if initrd_paths.count(old_initrd) != 1:
     raise SystemExit("Das Initramfs des laufenden Kernels ist nicht eindeutig.")
-initrd_paths[initrd_paths.index(old_initrd)] = "/g15/initramfs.img"
-for key, value in dict(title="Fedora Asahi – M3 GPU-Test", version=test_release,
-                       linux="/g15/Image", initrd=" ".join(initrd_paths)).items():
+initrd_paths[initrd_paths.index(old_initrd)] = "/g15-7.2.15/initramfs.img"
+for key, value in dict(title="Fedora Asahi – M3 GPU-Test 7.2.15", version=test_release,
+                       linux="/g15-7.2.15/Image", initrd=" ".join(initrd_paths)).items():
     lines[fields[key][0]] = key + " " + value
 test_options = "modprobe.blacklist=asahi"
 option_index = fields["options"][0]
+# install-display.sh keeps Fedora's kernels off the Apple display driver with
+# this option; the G15 kernel needs the driver.
+lines[option_index] = re.sub(r"\s+module_blacklist=appledrm(?=\s|$)", "", lines[option_index])
 lines[option_index] = graphical_options(lines[option_index] + " " + test_options)
 data = "\n".join(lines) + "\n"
 if args.verify:

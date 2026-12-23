@@ -20,8 +20,9 @@ patch lets **Firefox and Chrome render on the G15 GPU**.
 
 What it adds on top of upstream:
 
-The kernel and Mesa fixes are commits on branch `g15-j613` of
-[Vorsokratiker/linux](https://github.com/Vorsokratiker/linux/commits/g15-j613) and [Vorsokratiker/mesa](https://github.com/Vorsokratiker/mesa/commits/g15-j613), one per fix, with
+The kernel is Linux **7.2.15**. The kernel fixes are commits on branch
+`g15-j613-7.2.15` of [Vorsokratiker/linux](https://github.com/Vorsokratiker/linux/commits/g15-j613-7.2.15), the Mesa fixes on branch
+`g15-j613` of [Vorsokratiker/mesa](https://github.com/Vorsokratiker/mesa/commits/g15-j613), one per fix, with
 its number in the subject ("… (0006)", "… (mesa-0004)"); README steps 4 and 5
 fetch them. The other changes are files in this repository.
 
@@ -145,7 +146,7 @@ fetch them. The other changes are files in this repository.
 | Mesa mesa-0082 | Converting the upper 16 bits of a word from half to full float needs no shift any more. OpenCL kernels with packed half-float tables run up to 9 % faster. `ASAHI_G15_UPPER_HALF=0` turns it off. |
 | [container/Containerfile](container/Containerfile) | A Fedora 45 build container with the exact Rust 1.98.1 the kernel needs. |
 | [scripts/fix-mesa-runpath.sh](scripts/fix-mesa-runpath.sh) | KWin has the `cap_sys_nice` capability, so it ignores `LD_LIBRARY_PATH` and never found the G15 Mesa. This bakes the library path into the Mesa files. It also moves aside an old bundled `libexpat` that broke Python programs. |
-| [scripts/install-kernel.sh](scripts/install-kernel.sh) | Installs the kernel, a dracut initramfs and a separate GRUB entry, *"Fedora Asahi – M3 GPU-Test"*. |
+| [scripts/install-kernel.sh](scripts/install-kernel.sh) | Installs the kernel, a dracut initramfs and a separate GRUB entry, *"Fedora Asahi – M3 GPU-Test 7.2.15"*. |
 | [scripts/install-plasma-session.sh](scripts/install-plasma-session.sh) | Loads the driver at boot and runs your Plasma session on the GPU, plasmashell (panel, pop-ups, on-screen displays) included, while the login screen stays on the CPU. Removes the plasmashell CPU drop-in of earlier versions. |
 | [scripts/g15-test-16gb.sh](scripts/g15-test-16gb.sh) | An optional step-by-step driver load on the text console, for the first test. |
 | [scripts/install-browser-launchers.sh](scripts/install-browser-launchers.sh), [files/g15-browser.in](files/g15-browser.in) | Makes the normal Firefox and Google Chrome (menu entries and commands, normal profiles) start with the right variables and switches; on another kernel they start as usual. |
@@ -218,6 +219,12 @@ First tested 2026-11-29, last updated 2026-12-23, on a MacBook Air M3 13",
 - **Audio and video in sync:** KWin times its compositing with GPU timer
   queries (mesa-0016), and the speaker filter reports its real latency
   (lsp-plugins-0001), so video in Chrome no longer lags its sound.
+- **Kernel 7.2.15** (since 2026-12-23; before, 7.2.2): desktop on the GPU,
+  Wi-Fi and the display service start cleanly. The btrfs error of 7.2.2
+  ([details](#from-kernel-722-to-7215)) has not come back in first use with
+  Chrome; that is not proof yet. Not tested on it so far: the camera, an
+  external monitor, sleep and the text mode with the local LLM; the results
+  above are from 7.2.2. The 7.2 series gets no more updates from kernel.org.
 - **Known problems:** the G15 Mesa silently skips drawing it doesn't support,
   so some KWin effects may come out blank. A GPU hang the firmware does not
   report stops the GPU after 30 s and needs a reboot. Sleep (s2idle) draws
@@ -279,23 +286,27 @@ podman run -d --name g15-compiler -v "$HOME/g15:$HOME/g15:z" g15-builder
 podman exec g15-compiler bash -c "PATH=/root/.rustup/toolchains/1.98.1-aarch64-unknown-linux-gnu/bin:\$PATH $HOME/g15/m3_gpu/kernel/build.sh $HOME/g15/kernel"
 ```
 
-### 4. Switch to the J613 kernel branch and rebuild the modules
+### 4. Switch to the J613 kernel branch and rebuild
 
 Upstream's `build.sh` checks that the source matches what was tested, so the
 J613 changes go in after the first build. They live as one commit per fix on
-branch `g15-j613` of [Vorsokratiker/linux](https://github.com/Vorsokratiker/linux/tree/g15-j613),
+branch `g15-j613-7.2.15` of [Vorsokratiker/linux](https://github.com/Vorsokratiker/linux/tree/g15-j613-7.2.15),
 on top of the same upstream base and `g15.patch` that `build.sh` sets up; the
-fetch downloads only those commits. Only some modules change (the GPU
-driver and its overlay, camera, display, Wi-Fi); the device trees are built
-too, and the external display (step 12) needs them.
+fetch downloads only those commits. The last commit takes the kernel from
+upstream's 7.2.2 to 7.2.15 (the official stable fixes, among them many
+security fixes and a btrfs fix, see [Status](#status)), so the kernel image,
+all modules and the device trees are built again. The external display
+(step 12) needs the device trees.
 
 ```sh
-git -C ~/g15/kernel/linux fetch https://github.com/Vorsokratiker/linux.git g15-j613
-git -C ~/g15/kernel/linux checkout -B g15-j613 FETCH_HEAD
+git -C ~/g15/kernel/linux fetch https://github.com/Vorsokratiker/linux.git g15-j613-7.2.15
+git -C ~/g15/kernel/linux checkout -f -B g15-j613-7.2.15 FETCH_HEAD   # -f: drops build.sh's uncommitted host build fix, which the branch contains
 podman exec g15-compiler bash -c "PATH=/root/.rustup/toolchains/1.98.1-aarch64-unknown-linux-gnu/bin:\$PATH make -C $HOME/g15/kernel/linux \
-    O=$HOME/g15/kernel/build LOCALVERSION= -j\$(nproc) modules dtbs"
+    O=$HOME/g15/kernel/build LOCALVERSION= olddefconfig"
+podman exec g15-compiler bash -c "PATH=/root/.rustup/toolchains/1.98.1-aarch64-unknown-linux-gnu/bin:\$PATH make -C $HOME/g15/kernel/linux \
+    O=$HOME/g15/kernel/build LOCALVERSION= -j\$(nproc) Image modules dtbs"
 podman exec g15-compiler bash -c "make -C $HOME/g15/kernel/linux O=$HOME/g15/kernel/build \
-    LOCALVERSION= INSTALL_MOD_PATH=$HOME/g15/module-stage modules_install"
+    LOCALVERSION= INSTALL_MOD_STRIP=1 INSTALL_MOD_PATH=$HOME/g15/module-stage modules_install"
 ```
 
 Each fix is one commit with its number in the subject (`git -C
@@ -376,9 +387,9 @@ it to the text console, reboot into it, and run the test script while filming
 the screen with a phone:
 
 ```sh
-sudo grubby --update-kernel=/boot/g15/Image --remove-args="systemd.unit=graphical.target rhgb quiet" \
+sudo grubby --update-kernel="TITLE=Fedora Asahi – M3 GPU-Test 7.2.15" --remove-args="systemd.unit=graphical.target rhgb quiet" \
     --args="systemd.unit=multi-user.target ignore_loglevel"
-# reboot, pick "Fedora Asahi – M3 GPU-Test", log in, then:
+# reboot, pick "Fedora Asahi – M3 GPU-Test 7.2.15", log in, then:
 sudo ~/g15/m3-air-fedora-asahi/scripts/g15-test-16gb.sh
 ```
 
@@ -393,7 +404,7 @@ Under the normal Fedora kernel:
 sudo ~/g15/m3-air-fedora-asahi/scripts/install-plasma-session.sh ~/g15/mesa
 ```
 
-Reboot, pick **"Fedora Asahi – M3 GPU-Test"** and log in with
+Reboot, pick **"Fedora Asahi – M3 GPU-Test 7.2.15"** and log in with
 **Plasma (Wayland)**. If you've tried other sessions, check the session
 choice on the login screen.
 
@@ -694,14 +705,43 @@ rebuild the container before rebuilding Mesa (`podman rm -f g15-compiler`,
 step 2, then in the container `meson setup --reconfigure` and `ninja install`
 in `~/g15/mesa-src/build`, then `scripts/fix-mesa-runpath.sh`).
 
+### From kernel 7.2.2 to 7.2.15
+
+Earlier versions of this repository installed Linux 7.2.2. Its btrfs could
+stop saving files: `is fixup with an empty fixup bitmap` in
+`journalctl -k`, `Structure needs cleaning` from `sync`, each time after
+Chrome had written its GPU cache. 7.2.15 is installed next to it, in
+`/boot/g15-7.2.15` (about 70 MB free space needed in `/boot`) and with its own
+boot entry. The Mesa build stays as it is.
+
+1. Do [step 4](#4-switch-to-the-j613-kernel-branch-and-rebuild): fetch, build
+   and install the modules into `~/g15/module-stage`.
+2. Boot Fedora's own kernel. It must be the default entry; if you changed
+   that: `sudo grubby --set-default=/boot/vmlinuz-$(uname -r)`.
+3. Run the installers again (the last one only if you use the display setup,
+   step 12):
+
+```sh
+sudo ~/g15/m3-air-fedora-asahi/scripts/install-kernel.sh ~/g15/kernel ~/g15/module-stage
+sudo ~/g15/m3-air-fedora-asahi/scripts/install-plasma-session.sh ~/g15/mesa
+sudo ~/g15/m3-air-fedora-asahi/scripts/install-display.sh ~/g15/m1n1-display/m1n1.bin ~/g15/kernel ~/g15/m3_gpu
+```
+
+The services now start on either kernel, so the 7.2.2 entry keeps working.
+Kernel options you added to it yourself, and a text-mode entry, are not
+carried over: copy them to the new entry. Once 7.2.15 has run well, remove
+the old kernel: `/boot/g15`, `/usr/lib/modules/7.2.2-display-driver-g15`,
+`/etc/g15/greeter-7.2.2-display-driver-g15.env` and the
+`*-7.2.2-display-driver-g15*.conf` entries in `/boot/loader/entries`.
+
 ### New fixes from this repository
 
-Fetch the branches again and rebuild (steps 4 and 5), then install only the
+With kernel 7.2.15 installed, fetch the branches again and rebuild (steps 4 and 5), then install only the
 changed modules:
 
 ```sh
-git -C ~/g15/kernel/linux fetch https://github.com/Vorsokratiker/linux.git g15-j613
-git -C ~/g15/kernel/linux checkout -f -B g15-j613 FETCH_HEAD
+git -C ~/g15/kernel/linux fetch https://github.com/Vorsokratiker/linux.git g15-j613-7.2.15
+git -C ~/g15/kernel/linux checkout -f -B g15-j613-7.2.15 FETCH_HEAD
 git -C ~/g15/mesa-src fetch https://github.com/Vorsokratiker/mesa.git g15-j613
 git -C ~/g15/mesa-src checkout -f -B g15-j613 FETCH_HEAD
 podman start g15-compiler
@@ -719,6 +759,13 @@ upstream part as `build.sh` does, then `git rebase --onto NEW_DISPLAY_COMMIT
 OLD_DISPLAY_COMMIT g15-j613` (kernel; the display commit is "J613 external
 display") or `--onto NEW_RENDER_COMMIT` (Mesa, "G15 render support"); git
 shows conflicts in place.
+
+For a stable release of the same series it is enough to merge the official
+changes, as was done for 7.2.15: fetch the tags `v7.2.2` and `v7.2.15` from
+kernel.org's stable tree and run `git merge-tree --write-tree
+--merge-base=v7.2.2 g15-j613 v7.2.15`. Where it conflicts, compare with
+Asahi's tag of the same version (`asahi-7.2.15-2`): Asahi's branch already had
+some of the fixes in another form.
 
 Always build with the rustc 1.98.1 toolchain on `PATH`, as above (the
 container's `$RUST_1981` is not set in every `podman exec` session, so the
@@ -782,10 +829,10 @@ then fails with "Failed to create gbm device" for every device.
 sudo ~/g15/m3-air-fedora-asahi/scripts/install-plasma-session.sh --undo
 ```
 
-To remove everything, also delete `/boot/g15`,
-`/usr/lib/modules/7.2.2-display-driver-g15`, `/etc/modprobe.d/g15.conf`,
+To remove everything, also delete `/boot/g15-7.2.15`,
+`/usr/lib/modules/7.2.15-display-driver-g15`, `/etc/modprobe.d/g15.conf`,
 `/etc/systemd/system/g15-load.service`, `/usr/local/sbin/g15-load`, `/etc/g15`
-and the `*7.2.2-display-driver-g15.conf` entry in `/boot/loader/entries`
+and the `*7.2.15-display-driver-g15.conf` entry in `/boot/loader/entries`
 (`--undo` already removed the session generator
 `/etc/systemd/user-environment-generators/70-g15-plasma`).
 
