@@ -1,0 +1,17 @@
+#version 450
+/* Everything vkbuffer binds: two sets, a uniform buffer, a dynamic storage
+ * buffer, a push constant offset and shared memory with a barrier. */
+layout(local_size_x = 32) in;
+layout(set = 0, binding = 0, std430) buffer Data { uint data[]; };
+layout(set = 0, binding = 1, std140) uniform Params { uvec4 add[4]; };
+layout(set = 1, binding = 0, std430) readonly buffer In { uint src[]; };
+layout(push_constant) uniform Push { uint pad; uint mul; };
+shared uint tmp[32];
+
+void main()
+{
+   uint i = gl_GlobalInvocationID.x, l = gl_LocalInvocationID.x;
+   tmp[l] = src[i];
+   barrier();
+   data[i] = data[i] * mul + tmp[31 - l] + add[i % 4][gl_WorkGroupID.x % 4];
+}
