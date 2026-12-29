@@ -61,7 +61,7 @@ fetch them. The other changes are files in this repository.
 | Kernel 0031 | `g15_pmp_cpu` also tells the PMP that the external display controller is powered (the DISPEXT bit of its powered-devices word), as macOS does. Without it, with the PMP running (0028, 0029), the external monitor was detected but stayed black: the controller's firmware never finished the mode switch (`set_digital_out_mode timed out`). The parameter `disp_report` chooses the bits. |
 | Kernel 0032 | The display driver did not recognise the display firmware's replies to its commands (firmware 14.7 marks them differently), so every command timed out and kept one of 16 slots. The first replug of a USB-C hub used them up, and the monitor stayed undetected until the next boot. The monitor now comes back after a replug, and its EDID can be read. |
 | Kernel 0033 | Doom 3 (dhewm3) killed the GPU: when a scene is too big for the tile memory the firmware renders it in parts, and it was not told where the stencil buffer is, so it wrote to address 0. 25 minutes of play with 12658 such renders since, no GPU error. |
-| Kernel 0034 | A constant depth bias (polygon offset) had no effect on 16-bit depth buffers: the driver ignored the command's flag for it. **Needs mesa-0092**, which so far is only on Mesa branch `g15-vulkan`; without it such offsets are far too large in OpenGL. |
+| Kernel 0034 | A constant depth bias (polygon offset) had no effect on 16-bit depth buffers: the driver ignored the command's flag for it. Needs mesa-0092: without it such offsets are far too large in OpenGL. |
 | Kernel 0035 | Renders with up to 2048 layers, for the Vulkan driver (multiview, layered clears). One-layer renders are unchanged. The kernel reports the limit after the existing GPU parameters; `g15_render_layers=0` turns it off. |
 | [patches/kernel-config-fedora-selinux.patch](patches/kernel-config-fedora-selinux.patch) | Fedora needs SELinux in the kernel. |
 | [patches/kernel-config-usb4.patch](patches/kernel-config-usb4.patch) | Builds the USB4/Thunderbolt and CIO reset drivers as modules, as Fedora's kernel does. Without them the USB-C port controllers wait forever for their `cio` supplier, so a monitor is never detected. |
@@ -149,6 +149,7 @@ fetch them. The other changes are files in this repository.
 | Mesa mesa-0081 | Fixes a memory leak: every copy done by a compute shader kept a reference to an upload buffer. llama.cpp with an expert model lost 0.5 MB per generated token. |
 | Mesa mesa-0082 | Converting the upper 16 bits of a word from half to full float needs no shift any more. OpenCL kernels with packed half-float tables run up to 9 % faster. `ASAHI_G15_UPPER_HALF=0` turns it off. |
 | Mesa mesa-0083 | The Alt+Tab window switcher was only a blurred panel after some logins. Mesa offered two 8-bit formats (DRM RGBA8888 and BGRA8888) that the G15 path refuses to render to, and KWin picks one of the offered formats at random for its own windows. The two are no longer offered. |
+| Mesa mesa-0092 | The OpenGL side of kernel 0034: a polygon offset on a 16-bit depth buffer is scaled the way the hardware expects it. Polygon, depth and shadow tests of piglit unchanged. The numbers 0084 to 0091 are Vulkan work on branch `g15-vulkan`. |
 | [container/Containerfile](container/Containerfile) | A Fedora 45 build container with the exact Rust 1.98.1 the kernel needs. |
 | [scripts/fix-mesa-runpath.sh](scripts/fix-mesa-runpath.sh) | KWin has the `cap_sys_nice` capability, so it ignores `LD_LIBRARY_PATH` and never found the G15 Mesa. This bakes the library path into the Mesa files. It also moves aside an old bundled `libexpat` that broke Python programs. |
 | [scripts/install-kernel.sh](scripts/install-kernel.sh) | Installs the kernel, a dracut initramfs and a separate GRUB entry, *"Fedora Asahi – M3 GPU-Test 7.2.15"*. |
@@ -354,7 +355,7 @@ podman exec g15-compiler ninja -C $HOME/g15/mesa-src/build install
 ```
 
 Each fix is one commit with its number in the subject, "(mesa-0001)" to
-"(mesa-0083)".
+"(mesa-0092)".
 
 Optional, OpenCL (rusticl, mesa-0043/0044): Fedora has no `libclc-devel`
 for LLVM 23, so give Mesa's build the SPIR-V libclc through a small
