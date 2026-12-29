@@ -59,6 +59,7 @@ fetch them. The other changes are files in this repository.
 | Kernel 0029 | New module `g15_pmp_cpu`: tells the power management processor (PMP) how much memory speed the CPUs need, as macOS does. With it the PMP can run all the time (started by `files/g15-load`), which switches on the 8 MB system level cache: the GPU reads 4 MB at 112 instead of 80 GB/s and 256 MB at 94 instead of 84. Without these requests the PMP slowed the CPUs to 21 GB/s; now they read at 98 (PMP off: 77). Idle power 6.3 instead of 7.1 W; sleep works. `sudo touch /etc/g15-load.no-pmp` and a reboot leave the PMP off. |
 | Kernel 0030 | The kernel's own text console was drawn but invisible: the display controller treats pixels with alpha 0 as black, and the console left that byte at 0. `appledrm` now gives the console an ARGB8888 buffer, so the kernel fills in an opaque alpha. Measured on a free console: all pixels opaque, none of the colored ones invisible. |
 | Kernel 0031 | `g15_pmp_cpu` also tells the PMP that the external display controller is powered (the DISPEXT bit of its powered-devices word), as macOS does. Without it, with the PMP running (0028, 0029), the external monitor was detected but stayed black: the controller's firmware never finished the mode switch (`set_digital_out_mode timed out`). The parameter `disp_report` chooses the bits. |
+| Kernel 0032 | The display driver did not recognise the display firmware's replies to its commands (firmware 14.7 marks them differently), so every command timed out and kept one of 16 slots. The first replug of a USB-C hub used them up, and the monitor stayed undetected until the next boot. The monitor now comes back after a replug, and its EDID can be read. |
 | [patches/kernel-config-fedora-selinux.patch](patches/kernel-config-fedora-selinux.patch) | Fedora needs SELinux in the kernel. |
 | [patches/kernel-config-usb4.patch](patches/kernel-config-usb4.patch) | Builds the USB4/Thunderbolt and CIO reset drivers as modules, as Fedora's kernel does. Without them the USB-C port controllers wait forever for their `cio` supplier, so a monitor is never detected. |
 | [patches/m1n1-0001-t8122-gpu-regions.patch](patches/m1n1-0001-t8122-gpu-regions.patch) | m1n1 skipped the GPU on the M3 ("unsupported chip"). It now copies the GPU memory regions from Apple's device tree into `/chosen` (`asahi,gpu-uat-*`) for patch 0007. `build-m1n1-display.sh` includes it. |
@@ -311,7 +312,7 @@ podman exec g15-compiler bash -c "make -C $HOME/g15/kernel/linux O=$HOME/g15/ker
 ```
 
 Each fix is one commit with its number in the subject (`git -C
-~/g15/kernel/linux log --oneline` lists them, "(0001)" to "(0031)").
+~/g15/kernel/linux log --oneline` lists them, "(0001)" to "(0032)").
 
 To check that the new addresses are in the module (it should print a line
 containing `0103fff7`):
@@ -560,16 +561,14 @@ the external display (kernel 0031): check that
 
 **Limits.** Only one USB-C plug orientation gives a picture: the M3 PHY code
 only knows one, and in the other the hub's USB devices come up but no
-picture. **Replugging** doesn't work yet: the monitor is only detected on
-the first plug after each boot (before or after booting). After the first
-unplug of a boot, the external display controller's firmware never finds the
-hub's DP-to-HDMI converter again (no `AppleDCPDP2HDMI` service), although
-the PHY, the USB-C controller and the hot-plug signal all behave exactly as
-on the first plug. With `appledrm.soft_poweroff_ext=0` the controller at
-least powers down cleanly on unplug and reacts to the next plug, but still
-finds no sink. Suspects: the PHY's DisplayPort block not being reset after
-the HBR2 setup, or the USB 3 side of the hub (every unplug logs "Failed to
-lock pipehandler"; upstream's test adapter had no USB 3).
+picture. **Replugging** the hub works since kernel 0032 (tested three times in
+a row, the picture is back about 10 seconds after plugging in). The driver
+never reuses the entries of closed firmware services, and each connect takes
+2 of 16. From the ninth connect after a boot (`too many enabled services!` in
+`dmesg`) the monitor's EDID should be missing; whether the picture still comes
+is untested. A reboot resets the count. Rarely, the hub's **USB devices** don't
+come up when it is plugged in while the system runs (cause unknown): plug the
+hub in again.
 
 **Undo:** `sudo ~/g15/m3-air-fedora-asahi/scripts/install-display.sh --undo`
 restores the m1n1 settings, rebuilds `boot.bin` from them and removes the
@@ -808,7 +807,7 @@ journalctl -b -1 _UID=$(id -u plasmalogin)         # the login screen
 | `Direct firmware load for apple/avd-fw-v4-t0.bin failed` | The decoder firmware is missing: `sudo dnf install avd-fw` (step 11). |
 | No Linux entry starts after `install-display.sh` | Restore m1n1 from macOS or Recovery: [docs/RECOVERY.md](docs/RECOVERY.md). |
 | Black desktop after login, login screen fine (display setup) | Hold the power button and start again: without `~/.config/g15-plasma-gpu` the next boot is on the CPU (Ctrl+Alt+F3 doesn't work there). "Failed to create gbm device" in the log means you switched renderers by logging out instead of rebooting. |
-| Monitor works once, not after replugging | Known limit ([step 12](#12-external-display-and-brightness-optional-changes-the-boot-loader)): reboot with the hub connected. |
+| Monitor works once, not after replugging | Kernel 0032 is missing (`dmesg` shows `received unhandled standard service message: 0 / 20`): update the kernel, or reboot with the hub connected. |
 | A browser window stays empty and the desktop gets mouse trails | The browser renders on G15 without the emulation, e.g. started as `/usr/bin/firefox` instead of the launcher (step 13). |
 | YouTube's picture lags behind the sound | CPU rendering can't keep up at 2560x1664: install the browser launcher (step 13). |
 | Video in Chrome is green | The VA-API driver isn't patched (Chrome's frames stay empty): use `build-libva-v4l2-request.sh`, not Fedora's `libva-v4l2-request` package. |

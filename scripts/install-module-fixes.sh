@@ -9,7 +9,8 @@
 #
 #   apple-isp.ko          camera fix (patch 0002)
 #   appledrm.ko           DisplayPort link at most HBR2 on M3 (patch 0003),
-#                         no_10bit_formats option (patch 0004)
+#                         no_10bit_formats option (patch 0004), monitor
+#                         back after a hub replug (0032)
 #   thunderbolt.ko, thunderbolt_apple.ko, reset-apple-cio.ko
 #                         USB4/CIO drivers (kernel-config-usb4.patch); without
 #                         them the USB-C PD controllers never probe, so no

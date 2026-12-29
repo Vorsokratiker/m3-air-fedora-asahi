@@ -1007,8 +1007,8 @@ known causes of a black GPU desktop there (compressed layouts and 10-bit
 targets), and the GPU desktop runs on it. The session still starts on the
 CPU renderer by default, because a black GPU desktop there cannot be left;
 `~/.config/g15-plasma-gpu` (or `g15-plasma-gpu-once` for one boot) asks for
-the GPU (README, step 12). Its other limits (replug,
-plug orientation, HBR2 only, in the README) are display-driver work outside
+the GPU (README, step 12). Its other limits (plug
+orientation, HBR2 only, in the README) are display-driver work outside
 this document.
 
 ## 10. The Neural Engine
