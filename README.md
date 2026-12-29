@@ -144,6 +144,7 @@ fetch them. The other changes are files in this repository.
 | Mesa mesa-0080 | Memory accesses with the same 64-bit base address share one register pair instead of copying it for every load. Matrix-vector kernels run 5 to 20 % faster, llama.cpp 0.5B generation 116.5 to 122.3 t/s, 1.5B 56.6 to 59.7. `ASAHI_G15_ADDRESS_PAIRS=0` turns it off. |
 | Mesa mesa-0081 | Fixes a memory leak: every copy done by a compute shader kept a reference to an upload buffer. llama.cpp with an expert model lost 0.5 MB per generated token. |
 | Mesa mesa-0082 | Converting the upper 16 bits of a word from half to full float needs no shift any more. OpenCL kernels with packed half-float tables run up to 9 % faster. `ASAHI_G15_UPPER_HALF=0` turns it off. |
+| Mesa mesa-0083 | The Alt+Tab window switcher was only a blurred panel after some logins. Mesa offered two 8-bit formats (DRM RGBA8888 and BGRA8888) that the G15 path refuses to render to, and KWin picks one of the offered formats at random for its own windows. The two are no longer offered. |
 | [container/Containerfile](container/Containerfile) | A Fedora 45 build container with the exact Rust 1.98.1 the kernel needs. |
 | [scripts/fix-mesa-runpath.sh](scripts/fix-mesa-runpath.sh) | KWin has the `cap_sys_nice` capability, so it ignores `LD_LIBRARY_PATH` and never found the G15 Mesa. This bakes the library path into the Mesa files. It also moves aside an old bundled `libexpat` that broke Python programs. |
 | [scripts/install-kernel.sh](scripts/install-kernel.sh) | Installs the kernel, a dracut initramfs and a separate GRUB entry, *"Fedora Asahi – M3 GPU-Test 7.2.15"*. |
@@ -344,7 +345,7 @@ podman exec g15-compiler ninja -C $HOME/g15/mesa-src/build install
 ```
 
 Each fix is one commit with its number in the subject, "(mesa-0001)" to
-"(mesa-0082)".
+"(mesa-0083)".
 
 Optional, OpenCL (rusticl, mesa-0043/0044): Fedora has no `libclc-devel`
 for LLVM 23, so give Mesa's build the SPIR-V libclc through a small
