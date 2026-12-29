@@ -1,7 +1,7 @@
 # Built by build.sh inside the container; needs vulkan-headers,
-# vulkan-loader-devel and glslang.
+# vulkan-loader-devel, glslang, and libglvnd-devel for gltri.
 CFLAGS ?= -O2 -g -Wall
-PROGS = vkinfo vkcompute vkbuffer vkcompile vktri
+PROGS = vkinfo vkcompute vkbuffer vkcompile vktri gltri vkwin vkcopy vkmrt vkbc vkimage vkindirect vklayers
 
 all: $(PROGS)
 
@@ -12,12 +12,33 @@ all: $(PROGS)
 
 vkcompute: index3.comp.h
 vkbuffer: mix.comp.h
-vktri: tri.vert.h tri.frag.h
+vkmrt: mrt.vert.h mrt.frag.h mrtu.frag.h mrti.frag.h
+stor.h: storgen.sh shaders/stor.comp
+	./storgen.sh
+
+vkindirect: ind.vert.h ind.frag.h ind.comp.h count.comp.h
+vklayers: layers.vert.h layers.frag.h
+vkimage: stor.h imgatomic.comp.h
+vktri: tri.vert.h tri.frag.h tex.vert.h tex.frag.h
+
+XDG = /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
+
+xdg-shell.h:
+	wayland-scanner client-header $(XDG) $@
+
+xdg-shell.c:
+	wayland-scanner private-code $(XDG) $@
+
+vkwin: vkwin.c vkutil.h xdg-shell.h xdg-shell.c tri.vert.h tri.frag.h
+	$(CC) $(CFLAGS) -I. -o $@ vkwin.c xdg-shell.c -lvulkan -lwayland-client
+
+gltri: gltri.c
+	$(CC) $(CFLAGS) -o $@ $< -lEGL -lGLESv2
 
 %: %.c vkutil.h
 	$(CC) $(CFLAGS) -I. -o $@ $< -lvulkan
 
 clean:
-	rm -f $(PROGS) *.comp.h *.vert.h *.frag.h *.body
+	rm -f $(PROGS) stor.h xdg-shell.* *.comp.h *.vert.h *.frag.h *.body
 
 .PHONY: all clean

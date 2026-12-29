@@ -1,0 +1,47 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+/* Built by storgen.sh per format: FMT, and the types of its class. PASS 0 writes the image,
+ * PASS 1 reads it as storage image and as texture. */
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, FMT) uniform IMAGE img;
+layout(set = 0, binding = 1) uniform SAMPLER tex;
+layout(set = 0, binding = 2) buffer Out { VEC o[]; };
+
+VEC value(ivec3 p)
+{
+#if KIND == 0
+   return vec4(float(p.x) / 74.0, float(p.y) / 52.0,
+               float((p.x * 7 + p.y * 3 + p.z * 11) % 32) / 31.0,
+               float(p.z + 1) / 4.0);
+#elif KIND == 1
+   return vec4(float(p.x) / 37.0 - 1.0, 1.0 - float(p.y) / 26.0,
+               float((p.x ^ p.y) & 15) / 7.5 - 1.0, float(p.z) - 1.0);
+#elif KIND == 2
+   return uvec4(p.x, p.y, (p.x * p.y) & 127, p.z + 1) & MASK;
+#else
+   return ivec4(p.x - 37, 26 - p.y, (p.x ^ p.y) - 64, p.z - 1);
+#endif
+}
+
+void main()
+{
+   ivec3 p = ivec3(gl_GlobalInvocationID);
+#if PASS == 0
+   /* The dispatch goes past the edge on purpose. */
+   imageStore(img, p, value(p));
+#else
+   ivec3 size = imageSize(img);
+   if (any(greaterThanEqual(p, size)))
+      return;
+   int i = 4 * (p.x + size.x * (p.y + size.y * p.z));
+   o[i] = imageLoad(img, p);
+   o[i + 1] = texelFetch(tex, p, 0);
+#if KIND < 2
+   vec3 uv = vec3((vec2(p.xy) + 0.75) / vec2(size.xy), p.z);
+   o[i + 2] = textureLodOffset(tex, uv, 0.0, ivec2(1, -1));
+#else
+   o[i + 2] = textureLod(tex, vec3((vec2(p.xy) + 0.5) / vec2(size.xy), p.z), 0.0);
+#endif
+   o[i + 3] = VEC(ivec4(textureSize(tex, 0), size.z));
+#endif
+}

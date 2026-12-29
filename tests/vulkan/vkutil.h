@@ -57,15 +57,21 @@ struct vk {
 /* All waits are bounded, so that a dead GPU ends the program. */
 #define VK_WAIT_NS (10ull * 1000 * 1000 * 1000)
 
+/* Feature structs for vk_open_ext. */
+static const void *vk_device_next __attribute__((unused));
+
 static inline void
-vk_open(struct vk *v, VkQueueFlags need)
+vk_open_ext(struct vk *v, VkQueueFlags need, const char *const *inst_ext,
+            unsigned inst_count, const char *const *dev_ext, unsigned dev_count)
 {
    memset(v, 0, sizeof *v);
    VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
                             .pApplicationName = "g15-vulkan-test",
                             .apiVersion = VK_API_VERSION_1_0};
    VkInstanceCreateInfo ici = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
-                               .pApplicationInfo = &app};
+                               .pApplicationInfo = &app,
+                               .enabledExtensionCount = inst_count,
+                               .ppEnabledExtensionNames = inst_ext};
    VkResult r = vkCreateInstance(&ici, NULL, &v->inst);
    if (r != VK_SUCCESS) {
       fprintf(stderr, "vkCreateInstance = %s\n", vkresult(r));
@@ -99,9 +105,16 @@ vk_open(struct vk *v, VkQueueFlags need)
       .queueFamilyIndex = v->family,
       .queueCount = 1,
       .pQueuePriorities = &prio};
+   VkPhysicalDeviceFeatures have, on = {0};
+   vkGetPhysicalDeviceFeatures(v->pdev, &have);
+   on.logicOp = have.logicOp;
    VkDeviceCreateInfo dci = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+                             .pNext = vk_device_next,
                              .queueCreateInfoCount = 1,
-                             .pQueueCreateInfos = &qci};
+                             .pQueueCreateInfos = &qci,
+                             .enabledExtensionCount = dev_count,
+                             .ppEnabledExtensionNames = dev_ext,
+                             .pEnabledFeatures = &on};
    VK(vkCreateDevice(v->pdev, &dci, NULL, &v->dev));
    vkGetDeviceQueue(v->dev, v->family, 0, &v->queue);
 
@@ -109,6 +122,12 @@ vk_open(struct vk *v, VkQueueFlags need)
       .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
       .queueFamilyIndex = v->family};
    VK(vkCreateCommandPool(v->dev, &pci, NULL, &v->pool));
+}
+
+static inline void
+vk_open(struct vk *v, VkQueueFlags need)
+{
+   vk_open_ext(v, need, NULL, 0, NULL, 0);
 }
 
 static inline void

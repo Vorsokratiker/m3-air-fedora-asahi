@@ -60,6 +60,9 @@ fetch them. The other changes are files in this repository.
 | Kernel 0030 | The kernel's own text console was drawn but invisible: the display controller treats pixels with alpha 0 as black, and the console left that byte at 0. `appledrm` now gives the console an ARGB8888 buffer, so the kernel fills in an opaque alpha. Measured on a free console: all pixels opaque, none of the colored ones invisible. |
 | Kernel 0031 | `g15_pmp_cpu` also tells the PMP that the external display controller is powered (the DISPEXT bit of its powered-devices word), as macOS does. Without it, with the PMP running (0028, 0029), the external monitor was detected but stayed black: the controller's firmware never finished the mode switch (`set_digital_out_mode timed out`). The parameter `disp_report` chooses the bits. |
 | Kernel 0032 | The display driver did not recognise the display firmware's replies to its commands (firmware 14.7 marks them differently), so every command timed out and kept one of 16 slots. The first replug of a USB-C hub used them up, and the monitor stayed undetected until the next boot. The monitor now comes back after a replug, and its EDID can be read. |
+| Kernel 0033 | Doom 3 (dhewm3) killed the GPU: when a scene is too big for the tile memory the firmware renders it in parts, and it was not told where the stencil buffer is, so it wrote to address 0. 25 minutes of play with 12658 such renders since, no GPU error. |
+| Kernel 0034 | A constant depth bias (polygon offset) had no effect on 16-bit depth buffers: the driver ignored the command's flag for it. **Needs mesa-0092**, which so far is only on Mesa branch `g15-vulkan`; without it such offsets are far too large in OpenGL. |
+| Kernel 0035 | Renders with up to 2048 layers, for the Vulkan driver (multiview, layered clears). One-layer renders are unchanged. The kernel reports the limit after the existing GPU parameters; `g15_render_layers=0` turns it off. |
 | [patches/kernel-config-fedora-selinux.patch](patches/kernel-config-fedora-selinux.patch) | Fedora needs SELinux in the kernel. |
 | [patches/kernel-config-usb4.patch](patches/kernel-config-usb4.patch) | Builds the USB4/Thunderbolt and CIO reset drivers as modules, as Fedora's kernel does. Without them the USB-C port controllers wait forever for their `cio` supplier, so a monitor is never detected. |
 | [patches/m1n1-0001-t8122-gpu-regions.patch](patches/m1n1-0001-t8122-gpu-regions.patch) | m1n1 skipped the GPU on the M3 ("unsupported chip"). It now copies the GPU memory regions from Apple's device tree into `/chosen` (`asahi,gpu-uat-*`) for patch 0007. `build-m1n1-display.sh` includes it. |
@@ -189,7 +192,12 @@ First tested 2026-11-29, last updated 2026-12-23, on a MacBook Air M3 13",
   GPU's matrix multiply-add instruction (`GL_MESA_simdgroup_matrix`). OpenCL 3.1 through rusticl runs
   (mesa-0043 to mesa-0082, optional build, step 5), and llama.cpp's OpenCL
   backend runs models on the GPU with a small patch
-  ([tests/opencl/llama.cpp](tests/opencl/llama.cpp/README.md)); no Vulkan yet.
+  ([tests/opencl/llama.cpp](tests/opencl/llama.cpp/README.md)).
+- **Vulkan:** in development on Mesa branch
+  [`g15-vulkan`](https://github.com/Vorsokratiker/mesa/commits/g15-vulkan), not
+  part of the steps below and not conformant. Compute, graphics, windows and
+  much of what games need run on the GPU; state and open points in
+  [docs/VULKAN-PLAN.md](docs/VULKAN-PLAN.md).
 - **Local LLM:** Qwen4-35B-A3B generates about 22.9 tokens/s on the GPU in
   text mode (empty context)
   ([qwen-home](https://github.com/Vorsokratiker/qwen-home) with [files/qwen-host-g15](files/qwen-host-g15/README.md),
@@ -312,7 +320,7 @@ podman exec g15-compiler bash -c "make -C $HOME/g15/kernel/linux O=$HOME/g15/ker
 ```
 
 Each fix is one commit with its number in the subject (`git -C
-~/g15/kernel/linux log --oneline` lists them, "(0001)" to "(0032)").
+~/g15/kernel/linux log --oneline` lists them, "(0001)" to "(0035)").
 
 To check that the new addresses are in the module (it should print a line
 containing `0103fff7`):

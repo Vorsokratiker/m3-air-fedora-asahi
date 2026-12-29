@@ -1,0 +1,16 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, r32ui) uniform uimage2D a[2];
+layout(set = 0, binding = 1, r32ui) uniform uimage3D vol;
+layout(set = 0, binding = 2) buffer Out { uint o[]; };
+void main()
+{
+   uvec2 id = gl_GlobalInvocationID.xy;
+   ivec2 p = ivec2(id & 15u);
+   /* a dynamic index that is uniform in a workgroup */
+   uint k = gl_WorkGroupID.x & 1u;
+   uint old = imageAtomicAdd(a[k], p, id.x + 1u);
+   imageAtomicMax(vol, ivec3(p, int(k)), id.x * 100u + id.y);
+   atomicAdd(o[k], old >= 0u ? 1u : 0u);
+   atomicMax(o[2], uint(imageSize(vol).z));
+}

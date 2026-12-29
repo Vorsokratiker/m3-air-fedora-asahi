@@ -49,15 +49,32 @@ the plan names the places, it does not replace reading them.
 | M1 exit test (GL on the GPU) | done 2026-12-29: 0 of 5920 piglit tests differ, OpenCL `cltest` passes, 0 GPU errors. `g15-j613` moved to mesa-0088 (source only, not built or installed). |
 | M2 code | done: mesa-0089 (compiler fix, also for GL), vk-0001 (fake G15), vk-0002 (compute driver). 1231 of 1259 llama.cpp shaders compile and submit on the fake G15. |
 | M2 exit test (first Vulkan jobs on the GPU) | done 2026-12-29: `vkinfo`, `vkcompute`, `vkbuffer` pass, no GPU errors. `~/codex/g15-build/vkreal.sh PROGRAM` runs on the real GPU and reports errors. |
+| M3 code | done 2026-12-29: vk-0003 (render passes, draws, submission; the fake G15 checks renders like the kernel). The triangle of `vktri` gives the same records as the OpenGL driver (`gltri`, compare with `dumpcmp.py`) except for addresses and API conventions. One RGBA8 target, optional D32F depth, triangles; no textures, blending, stencil, MSAA or indirect draws yet. |
+| M3 exit test (first render on the GPU) | done 2026-12-29: `vktri -l` plain, indexed, with depth, clear only and with 4000 draws in one render matches lavapipe (at most 1 of 255 off); 4600 more rounds identical, memory stable, no GPU errors. Triangle fans are untested. |
+| M4 (windows) | done on the CPU-rendered desktop, 2026-12-29: vk-0004 (swapchains). `vkwin` 600 frames and 10 swapchains; `vkcube` 10 minutes with a new window size every 4 s, memory constant, no GPU errors; also with `--use_staging`. Open: the same on the GPU-rendered desktop (**ask**). |
+| M5 (first parts, before the conformance suite) | done 2026-12-29, all run on the GPU and equal to lavapipe: vk-0005 textures and samplers (RGBA8/BGRA8 UNORM+SRGB, D32F, D16; constant indices, up to 16 per stage), D16 depth; vk-0006 copies buffer/image in both directions and image/image (a compute kernel that computes tiled addresses, byte-exact in `vkcopy`: mips, layers, 3D, offsets); vk-0007 blending, colour masks, logic ops, sRGB targets. mesa-0090: sampler border colour and cube seam bits were at their M4 place, so borders were always transparent black on M3, in OpenGL too (source only, not in the installed driver). |
+| M5 (render targets) | done 2026-12-29, run on the GPU and equal to lavapipe (`vkmrt`): vk-0008 up to 8 colour targets (32 bytes per pixel together) in R8, RG8, RGBA8, BGRA8, RGB10A2, RGBA16F, RGBA32F; vk-0009 depth-only renders, pipelines without a fragment shader; vk-0010 any mip level and layer as a target; vk-0011 stencil (S8, D32F S8); vk-0012 blits and clears of a part of the target. |
+| M5 next | first runs of the conformance suite (VK-GL-CTS 1.4.7.2 in `g15-build/vk-gl-cts`, built by `ctsbuild.sh`, run by `tests/vulkan/cts/cts.py`); integer and more colour formats, layered renders, MSAA, textures in compute, storage images, texel buffers, line and point topologies, indirect draws. |
+| M5 (for games) | done 2026-12-29, run on the GPU: mesa-0091, vk-0013; vk-0014 2 and 4 samples, resolves, alpha to coverage; vk-0015 32 more target formats (integer, 16-bit normalized, float); vk-0016 BC1 to BC7; vk-0017 textures and storage images in compute shaders; vk-0018 indirect draws and dispatches, also with counts written by a shader (`vkindirect`); vk-0021 texel buffers; vk-0022 storage images without a format |
+| M6 (conformance suite) | started 2026-12-29: `tests/vulkan/cts/cts.py [--gpu] OUT PATTERN...`, groups per extension in `g15-build/ctsext.sh`. vk-0019 input attachments and image barriers (found by the suite), vk-0020 secondary command buffers, resumed renders and 20 more extensions, each kept only after its group ran. `HK_G15_TEST_API_MINOR=3` reports Vulkan 1.3 for the suite only; without it most tests are skipped |
+| Open, refused with an error | more than 32 bytes per pixel, depth/stencil resolve, cube arrays, dynamic indices of sampled textures, vertex divisor 0, geometry and tessellation, stores in vertex and fragment shaders, dual-source blending, queries |
+| Kernel 0034, mesa-0092 | done 2026-12-29: `DBIAS_IS_INT` was accepted but ignored on G15, so a constant depth bias on D16 had no effect. The two belong together: with 0034 alone, a polygon offset of one unit moves Z16 to 0 or 1 in OpenGL. All 9 depth bias cases that apply pass. OpenGL build with only this fix: `g15-build/mesa-gl-d16-install`. Spill memory for vertex and fragment shaders needed no kernel change: vk-0023 only lifts our own gate |
+| mesa-0093 | done 2026-12-29: coarse derivatives (480 cases of `glsl.derivate` pass) |
+| mesa-0094 | done 2026-12-29: `textureGather` in all forms (762 cases pass) and multisampled input attachments (189 pass). Multisampled texture reads already worked |
+| mesa-0095 | done 2026-12-29: constant texel offsets in the sample instruction instead of an expansion that was wrong with mirrored wrapping (532 cases pass); crash of level queries on array textures. Shared with OpenGL, not tested there yet |
+| Kernel 0035, vk-0024 | done 2026-12-29, verified on the GPU: renders with 2 to 2048 layers, and multiview as one draw per view. Kernel: tilemap and TPC per layer, the layer table in the heap metadata, layer count and strides in the registers. The kernel reports the limit in `render_max_layers` behind the parameters (not a feature bit: the installed OpenGL driver wants exactly the bits it knows); Mesa offers multiview only with it. Conformance: multiview 403 pass, 0 fail (147 need features we do not offer; query tests left out), layered clears 0 fail. `vklayers`: up to 6 layers with colour, D32 and S8 and split (partial) renders, every pixel right. `g15_render_layers=0` turns it off. |
+| Open, unexplained | lines with 4 samples differ from lavapipe (`mrtcmp.sh 0 -M -L`, 540 channels) |
 
 Testing without the GPU: `~/codex/g15-build/vkshim.sh PROGRAM` runs a program
 on our driver with a fake G15 that applies the kernel's submission checks;
 `vkcorpus.sh piglit|ggml` does it for the shader corpus in `vk-corpus/`;
 `vkbuild.sh [-i]` builds (and installs into `mesa-vk-install`).
+With the GPU: `vkcmp.sh [vktri options]` renders with lavapipe and on the GPU
+and compares; `soak/soak.sh` is the 10-minute `vkcube` run with resizing.
 
 Left for later: every pipeline barrier ends a compute stream, so dependent
-dispatches cost one submission each (GL chains them, mesa-0015); images and
-indirect dispatch are refused until M5.
+dispatches cost one submission each (GL chains them, mesa-0015); images in
+compute shaders and indirect dispatch are refused until M5.
 
 ## 3. Rules for the work
 

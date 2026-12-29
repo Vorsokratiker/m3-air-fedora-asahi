@@ -1,0 +1,6 @@
+#version 450
+/* Copies draw or dispatch commands, so that the GPU has written them. */
+layout(local_size_x = 1) in;
+layout(set = 0, binding = 0) buffer A { uint src[]; };
+layout(set = 0, binding = 1) buffer B { uint dst[]; };
+void main() { dst[gl_GlobalInvocationID.x] = src[gl_GlobalInvocationID.x]; }
