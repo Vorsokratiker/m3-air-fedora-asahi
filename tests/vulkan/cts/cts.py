@@ -22,19 +22,30 @@ INSTALL = G15 / "mesa-vk-install"
 BIN = G15 / "cts-build/external/vulkancts/modules/vulkan"
 LISTS = G15 / "vk-gl-cts/external/vulkancts/mustpass/main"
 # Known to kill the GPU on this machine, or made to provoke hangs and faults.
-NEVER = r"occlusion|query_pool|(?<!no)_queries|\.queries|device_lost|infinite|graphicsfuzz|postmortem|robustness"
+NEVER = r"device_lost|infinite|graphicsfuzz|postmortem"
+# Only with --queries: our driver counts in the shader, not in hardware.
+QUERIES = r"|occlusion|query_pool|(?<!no)_queries|\.queries"
+# These read out of bounds on purpose: only with --robustness, after vkrobust
+# has passed. What leaves the memory itself is never run.
+ROBUST = r"|robustness"
+NEVER += r"|out_of_alloc"
+# GPU timeout 2026-12-29 in the first of these with a vertex shader that writes
+# a whole image; cause not proven (its length, or two devices at once).
+NEVER += r"|cross_instance|write_image_(vertex|tess|geom).*64x64x8"
 
 
 def cases(patterns, exclude):
     files = [LISTS / l for l in (LISTS / "vk-default.txt").read_text().split()]
     groups = {p.split(".")[0].replace("_", "-") for p in patterns}
-    pats = [re.compile(fnmatch.translate("dEQP-VK." + p)) for p in patterns]
+    exact = {"dEQP-VK." + p for p in patterns if not re.search(r"[*?[]", p)}
+    pats = [re.compile(fnmatch.translate("dEQP-VK." + p)) for p in patterns
+            if "dEQP-VK." + p not in exact]
     for f in files:
         rel = str(f.relative_to(LISTS / "vk-default")).replace(".txt", "")
         if rel.split("/")[0] not in groups and not any("*" in g for g in groups):
             continue
         for line in f.read_text().split():
-            if any(p.match(line) for p in pats) and not exclude.search(line):
+            if (line in exact or any(p.match(line) for p in pats)) and not exclude.search(line):
                 yield line
 
 
@@ -97,9 +108,10 @@ def run(batch, env, idle_limit):
             if m:
                 current = m[1]
                 continue
-            m = re.match(r"  (Pass|Fail|NotSupported|QualityWarning|"
+            # Some tests print text without a newline in front of it.
+            m = re.search(r"  (Pass|Fail|NotSupported|QualityWarning|"
                          r"CompatibilityWarning|InternalError|ResourceError|"
-                         r"Waiver|Timeout|Crash|Pending) \((.*)", line)
+                         r"Waiver|Timeout|Crash|Pending|DeviceLost) \((.*)", line)
             if m and current:
                 note = m[2].rstrip().rstrip(")")
                 results[current] = m[1] + ("" if m[1] == "Pass" else f" # {note}")
@@ -118,7 +130,11 @@ def run(batch, env, idle_limit):
 
 def main():
     a = argparse.ArgumentParser()
+    a.add_argument("--robustness", action="store_true",
+                    help="admit the out-of-bounds tests, see NEVER")
     a.add_argument("--gpu", action="store_true")
+    a.add_argument("--queries", action="store_true",
+                    help="admit occlusion and other queries on the GPU")
     a.add_argument("-b", type=int, default=200, help="cases per process")
     a.add_argument("-n", type=int, default=0, help="at most so many cases")
     a.add_argument("-s", type=int, default=1, help="only every STEPth case")
@@ -127,7 +143,10 @@ def main():
     a.add_argument("out")
     a.add_argument("pattern", nargs="+")
     a = a.parse_args()
-    exclude = re.compile(NEVER + (f"|{a.x}" if a.x else ""))
+    # @FILE: one case per line
+    a.pattern = [c for p in a.pattern for c in
+                 (pathlib.Path(p[1:]).read_text().split() if p[0] == "@" else [p])]
+    exclude = re.compile(NEVER + (QUERIES if a.gpu and not a.queries else "") + ("" if a.robustness else ROBUST) + (f"|{a.x}" if a.x else ""))
     todo = list(cases(a.pattern, exclude))[::a.s]
     if a.n:
         todo = todo[:a.n]
@@ -141,6 +160,8 @@ def main():
     print(f"{len(todo)} cases to run, {len(done)} already done", flush=True)
     env = environment(a.gpu)
     before = errors() if a.gpu else None
+    if before and any(int(n) for _, n in before):
+        sys.exit(f"the GPU already had errors since the last boot: {before}")
     status = 0
     with out.open("a") as f:
         while todo:

@@ -59,6 +59,8 @@ struct vk {
 
 /* Feature structs for vk_open_ext. */
 static const void *vk_device_next __attribute__((unused));
+static VkBool32 vk_robust __attribute__((unused)); /* robustBufferAccess */
+static uint32_t vk_api __attribute__((unused)) = VK_API_VERSION_1_0;
 
 static inline void
 vk_open_ext(struct vk *v, VkQueueFlags need, const char *const *inst_ext,
@@ -67,7 +69,7 @@ vk_open_ext(struct vk *v, VkQueueFlags need, const char *const *inst_ext,
    memset(v, 0, sizeof *v);
    VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
                             .pApplicationName = "g15-vulkan-test",
-                            .apiVersion = VK_API_VERSION_1_0};
+                            .apiVersion = vk_api};
    VkInstanceCreateInfo ici = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
                                .pApplicationInfo = &app,
                                .enabledExtensionCount = inst_count,
@@ -108,6 +110,9 @@ vk_open_ext(struct vk *v, VkQueueFlags need, const char *const *inst_ext,
    VkPhysicalDeviceFeatures have, on = {0};
    vkGetPhysicalDeviceFeatures(v->pdev, &have);
    on.logicOp = have.logicOp;
+   on.robustBufferAccess = vk_robust;
+   /* Some tests store from there. */
+   on.vertexPipelineStoresAndAtomics = have.vertexPipelineStoresAndAtomics;
    VkDeviceCreateInfo dci = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
                              .pNext = vk_device_next,
                              .queueCreateInfoCount = 1,
