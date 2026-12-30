@@ -1,0 +1,51 @@
+From 9601ce0a34c321041ecd90994a1d53863770d4b1 Mon Sep 17 00:00:00 2001
+Date: Wed, 30 Dec 2026 08:23:35 +0100
+Subject: [PATCH] asahi: admit the G15 opt-in, zero the parameters an old
+ kernel leaves out
+
+---
+ src/drm/asahi/asahi_renderer.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/src/drm/asahi/asahi_renderer.c b/src/drm/asahi/asahi_renderer.c
+index d684502..65327f5 100644
+--- a/src/drm/asahi/asahi_renderer.c
++++ b/src/drm/asahi/asahi_renderer.c
+@@ -32,6 +32,12 @@
+ #include "asahi_proto.h"
+ #include "asahi_renderer.h"
+ 
++/* Private interface of the M3 (G15) kernel: a client says that it knows the
++ * experimental submission contract, without that SUBMIT is refused.
++ */
++#define ASAHI_G15_OPT_IN_NR 13
++#define ASAHI_G15_OPT_IN_SIZE 8
++
+ /* We don't currently support high-priority queues. Could be lifted later. */
+ #define MAX_PRIORITY (DRM_ASAHI_PRIORITY_MEDIUM)
+ #define NR_TIMELINES (MAX_PRIORITY + 1)
+@@ -381,6 +387,12 @@ asahi_ccmd_ioctl_simple(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
+    case DRM_ASAHI_QUEUE_DESTROY:
+    case DRM_ASAHI_GET_TIME:
+       break;
++   case ASAHI_G15_OPT_IN_NR:
++      if (payload_len != ASAHI_G15_OPT_IN_SIZE) {
++         drm_log("invalid G15 opt-in size: %u", payload_len);
++         return -EINVAL;
++      }
++      break;
+    default:
+       drm_log("invalid ioctl: %08x (%u)", req->cmd, iocnr);
+       return -EINVAL;
+@@ -453,6 +465,8 @@ asahi_ccmd_get_params(struct drm_context *dctx, struct vdrm_ccmd_req *hdr)
+       return 0;
+    }
+ 
++   /* An older kernel writes less than the guest asked for. */
++   memset(rsp->payload, 0, req->params.size);
+    req->params.pointer = (uint64_t)(uintptr_t)rsp->payload;
+    rsp->ret = drmIoctl(dctx->fd, DRM_IOCTL_ASAHI_GET_PARAMS, &req->params);
+    return 0;
+-- 
+2.56.1
+
