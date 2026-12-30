@@ -16,3 +16,26 @@ home directory).
 renders and timestamps pass as ARM, x86_64 and i686 programs; vkcube shows the
 right picture. vkcube 1280x800 unthrottled: host 4950 fps, VM 907 (ARM) and 917
 (x86_64), about 0.9 ms more per frame.
+
+## Windows programs: Wine and DXVK
+
+| File | Use |
+|---|---|
+| `d3dtest.c` | Direct3D 11: compute, a textured, blended and depth-tested draw, both checked; then frames in a window |
+| `winerun.sh PROGRAM.exe` | runs a Windows program in the VM (FEX, Wine, DXVK, our driver) |
+| `wt.sh SECONDS PROGRAM.exe` | the same as a systemd unit, and stops the VM afterwards |
+| `mon.sh` | with `MON=1`: what a stuck Wine setup does |
+
+Fedora's x86_64 packages of Wine 11.23 and DXVK 2.7.1 are unpacked in
+`muvm/wine/root`, nothing is installed. Pitfalls:
+
+- `wine-common` is necessary. Without its `*.winmd` files the setup ("Wine
+  configuration is being updated") tries to copy them forever.
+- Fedora marks its DXVK DLLs as built into Wine, and then Wine does not accept
+  them as native ones. The copies in `wine/dxvk64` have the mark removed.
+- muvm hands a command to a VM that still runs, without the new settings.
+- `/tmp` in the VM is the `/tmp` of the host.
+
+2026-12-30: d3dtest passes at feature level 11_1, 640x480 at about 1240 fps,
+picture checked. Fedora has no 32-bit DXVK for x86_64, so 32-bit Direct3D is not
+tested.

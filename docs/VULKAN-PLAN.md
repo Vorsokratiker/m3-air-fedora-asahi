@@ -416,7 +416,8 @@ started earlier. Doom (2016) uses Vulkan directly, Doom Eternal Vulkan only,
 BioShock Infinite Direct3D 11 through DXVK (or its Linux OpenGL version).
 
 State 2026-12-30: route muvm chosen. ARM, x86_64 and i686 programs run in the VM
-on our driver, with windows (`tests/muvm/README.md`). Next: Wine with DXVK, then
+on our driver, with windows, and a Direct3D 11 test with Wine and DXVK
+(`tests/muvm/README.md`). Next:
 Steam.
 
 #### The two routes (checked 2026-12-29, decision open)
