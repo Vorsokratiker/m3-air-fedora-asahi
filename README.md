@@ -765,6 +765,20 @@ the old kernel: `/boot/g15`, `/usr/lib/modules/7.2.2-display-driver-g15`,
 `/etc/g15/greeter-7.2.2-display-driver-g15.env` and the
 `*-7.2.2-display-driver-g15*.conf` entries in `/boot/loader/entries`.
 
+### Login screen on the GPU
+
+After a logout the login screen (plasmalogin) draws on the CPU, which
+stutters badly with two large screens. This puts it on the GPU:
+
+```sh
+~/g15/m3-air-fedora-asahi/scripts/install-greeter-gpu.sh ~/g15/mesa
+```
+
+It copies the OpenGL driver to `/usr/local/lib/g15-mesa`, because the login
+screen cannot read your home folder. Run it again after every Mesa update and
+after `install-plasma-session.sh`, which puts the CPU setting back. Back to
+the CPU: `sudo touch /etc/g15/greeter-cpu`.
+
 ### New fixes from this repository
 
 With kernel 7.2.15 installed, fetch the branches again and rebuild (steps 4 and 5), then install only the

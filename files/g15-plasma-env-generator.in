@@ -4,8 +4,9 @@
 #   /etc/systemd/user-environment-generators/70-g15-plasma
 # On the G15 kernel, puts the Plasma session of normal users (uid >= 1000) on
 # the G15 Mesa: KWin, plasmashell and every app started from the session.
-# The plasmalogin greeter (a system user) is left alone; it stays on the CPU
-# renderer through its own drop-in (files/g15-greeter.conf).
+# The plasmalogin greeter (a system user) is left alone; it uses the CPU
+# renderer (files/g15-greeter.conf) or, with scripts/install-greeter-gpu.sh,
+# the GPU (files/g15-greeter-env-generator).
 # On any other kernel this prints nothing.
 #
 # Kill switch: touch ~/.config/g15-plasma-cpu  -> session uses the CPU renderer.

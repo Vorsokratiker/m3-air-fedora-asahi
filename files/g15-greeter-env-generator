@@ -1,0 +1,47 @@
+#!/bin/bash
+# systemd user environment generator, installed by
+# scripts/install-greeter-gpu.sh as
+#   /etc/systemd/user-environment-generators/71-g15-greeter
+# On the G15 kernel, puts the plasmalogin greeter (login screen after a
+# logout) on the GPU, with the copy of the G15 Mesa in /usr/local/lib/g15-mesa
+# (the greeter user cannot read home directories). Without the GPU or that
+# copy the greeter uses the CPU renderer. On other kernels: prints nothing.
+#
+# Back to the CPU renderer: sudo touch /etc/g15/greeter-cpu
+rel=$(uname -r)
+case "$rel" in *-display-driver-g15) ;; *) exit 0 ;; esac
+[ "$(id -un)" = plasmalogin ] || exit 0
+# The old CPU setup (files/g15-greeter.env) is still installed: it decides.
+[ ! -e "/etc/g15/greeter-$rel.env" ] || exit 0
+
+mesa=/usr/local/lib/g15-mesa
+echo KWIN_FORCE_SW_CURSOR=1
+if [ -e /etc/g15/greeter-cpu ] || ! grep -q '^asahi ' /proc/modules ||
+   [ ! -r "$mesa/50_g15_mesa.json" ]; then
+    echo GBM_ALWAYS_SOFTWARE=1
+    echo LIBGL_ALWAYS_SOFTWARE=1
+    exit 0
+fi
+echo "LD_LIBRARY_PATH=$mesa/lib"
+echo "GBM_BACKENDS_PATH=$mesa/lib/gbm"
+echo "__EGL_VENDOR_LIBRARY_FILENAMES=$mesa/50_g15_mesa.json"
+echo ASAHI_G15_GRAPHICS=1
+echo KWIN_COMPOSE=O2ES
+# Same choice as in g15-plasma-env-generator.in: scan out on the Apple display
+# controllers only (else on the boot framebuffer), never on the GPU node.
+apple= other=
+for card in /sys/class/drm/card[0-9]*; do
+    case "$card" in *-*) continue ;; esac
+    case "$(basename "$(readlink -f "$card/device/driver")")" in
+        asahi) ;;
+        apple-drm) apple="${apple:+$apple:}/dev/dri/${card##*/}" ;;
+        *) other="${other:+$other:}/dev/dri/${card##*/}" ;;
+    esac
+done
+devs=${apple:-$other}
+[ -z "$devs" ] || echo "KWIN_DRM_DEVICES=$devs"
+if grep -qw 'appledrm.no_10bit_formats=1' /proc/cmdline; then
+    echo allow_rgb10_configs=false
+    [ -z "$apple" ] || echo KWIN_DRM_PREFER_COLOR_DEPTH=24
+fi
+exit 0
