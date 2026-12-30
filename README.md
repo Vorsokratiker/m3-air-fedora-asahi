@@ -152,7 +152,8 @@ fetch them. The other changes are files in this repository.
 | Mesa mesa-0081 | Fixes a memory leak: every copy done by a compute shader kept a reference to an upload buffer. llama.cpp with an expert model lost 0.5 MB per generated token. |
 | Mesa mesa-0082 | Converting the upper 16 bits of a word from half to full float needs no shift any more. OpenCL kernels with packed half-float tables run up to 9 % faster. `ASAHI_G15_UPPER_HALF=0` turns it off. |
 | Mesa mesa-0083 | The Alt+Tab window switcher was only a blurred panel after some logins. Mesa offered two 8-bit formats (DRM RGBA8888 and BGRA8888) that the G15 path refuses to render to, and KWin picks one of the offered formats at random for its own windows. The two are no longer offered. |
-| Mesa mesa-0092 | The OpenGL side of kernel 0034: a polygon offset on a 16-bit depth buffer is scaled the way the hardware expects it. Polygon, depth and shadow tests of piglit unchanged. The numbers 0084 to 0091 are Vulkan work on branch `g15-vulkan`. |
+| Mesa mesa-0092 | The OpenGL side of kernel 0034: a polygon offset on a 16-bit depth buffer is scaled the way the hardware expects it. Polygon, depth and shadow tests of piglit unchanged. The numbers 0084 to 0091 are Vulkan work. |
+| Mesa mesa-0093 to mesa-0103 | Fixes found while building the Vulkan driver, in the compiler and libraries that OpenGL shares with it. The important ones: a register that was reused too early and could crash the GPU firmware (0097), spilled values that overwrote results of atomics (0096), depth 0 for everything in some shaders (0098). Also coarse derivatives, `textureGather`, texel offsets, gradients of cube maps, R11G11B10 vertices, and colours with an interpolation qualifier under flat shading. About 13,000 piglit tests: no regression. |
 | [container/Containerfile](container/Containerfile) | A Fedora 45 build container with the exact Rust 1.98.1 the kernel needs. |
 | [scripts/fix-mesa-runpath.sh](scripts/fix-mesa-runpath.sh) | KWin has the `cap_sys_nice` capability, so it ignores `LD_LIBRARY_PATH` and never found the G15 Mesa. This bakes the library path into the Mesa files. It also moves aside an old bundled `libexpat` that broke Python programs. |
 | [scripts/install-kernel.sh](scripts/install-kernel.sh) | Installs the kernel, a dracut initramfs and a separate GRUB entry, *"Fedora Asahi – M3 GPU-Test 7.2.15"*. |
@@ -197,10 +198,10 @@ First tested 2026-11-29, last updated 2026-12-23, on a MacBook Air M3 13",
   (mesa-0043 to mesa-0082, optional build, step 5), and llama.cpp's OpenCL
   backend runs models on the GPU with a small patch
   ([tests/opencl/llama.cpp](tests/opencl/llama.cpp/README.md)).
-- **Vulkan:** in development on Mesa branch
-  [`g15-vulkan`](https://github.com/Vorsokratiker/mesa/commits/g15-vulkan), not
-  part of the steps below and not conformant. Compute, graphics, windows and
-  much of what games need run on the GPU; state and open points in
+- **Vulkan:** in development, in the same Mesa branch `g15-j613`, but not built
+  by the steps below, off unless `HK_G15=1` is set, and not conformant.
+  Compute, graphics, windows and much of what games need run on the GPU; state
+  and open points in
   [docs/VULKAN-PLAN.md](docs/VULKAN-PLAN.md).
 - **Local LLM:** Qwen4-35B-A3B generates about 22.9 tokens/s on the GPU in
   text mode (empty context)
@@ -358,7 +359,8 @@ podman exec g15-compiler ninja -C $HOME/g15/mesa-src/build install
 ```
 
 Each fix is one commit with its number in the subject, "(mesa-0001)" to
-"(mesa-0092)".
+"(mesa-0103)"; "vk-" numbers are the Vulkan driver, which these steps do
+not build.
 
 Optional, OpenCL (rusticl, mesa-0043/0044): Fedora has no `libclc-devel`
 for LLVM 23, so give Mesa's build the SPIR-V libclc through a small
