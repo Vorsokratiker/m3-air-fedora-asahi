@@ -59,6 +59,9 @@ def errors():
     return found
 
 
+SHADERS = collections.Counter()
+
+
 def environment(gpu):
     env = {k: v for k, v in os.environ.items()
            if k not in ("LIBGL_ALWAYS_SOFTWARE", "GBM_ALWAYS_SOFTWARE",
@@ -104,6 +107,11 @@ def run(batch, env, idle_limit):
                 p.wait()
         out.seek(0)
         for line in out:
+            # With AGX_APPLE9_STATS=1: how many shaders spilled registers
+            m = re.search(r"APPLE9_CODEGEN .* saves=(\d+)", line)
+            if m:
+                SHADERS["spilled" if int(m[1]) else "not spilled"] += 1
+                continue
             m = re.match(r"Test case '(.*)'\.\.", line)
             if m:
                 current = m[1]
@@ -182,6 +190,8 @@ def main():
                 print("device lost near " + " ".join(list(results)[-2:]))
     count = collections.Counter(done.values())
     print(", ".join(f"{k} {v}" for k, v in count.most_common()))
+    if SHADERS:
+        print("shaders:", dict(SHADERS))
     sys.exit(status)
 
 

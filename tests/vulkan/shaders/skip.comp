@@ -1,0 +1,44 @@
+#version 450
+layout(local_size_x = 32) in;
+layout(set = 0, binding = 0) buffer In { uint d[]; } a;
+layout(set = 0, binding = 1) buffer Out { uint d[]; } o;
+layout(push_constant) uniform P { uint mode; } p;
+/* Conditions that hold for whole subgroups, for a part, for none. */
+void main()
+{
+   uint i = gl_GlobalInvocationID.x, g = i / 32u, x = a.d[i & 4095u], s = x;
+   uint sel = p.mode == 0u ? g : p.mode == 1u ? i : p.mode == 2u ? 1u : 0u;
+   for (uint n = 0u; n < 12u; ++n) {
+      uint c = (sel + n) & 7u;
+      if (c < 2u) {
+         for (uint k = 0u; k < 16u; ++k)
+            s = s * 1664525u + a.d[(s ^ k) & 4095u];
+         if ((s & 4u) != 0u) {
+            s ^= a.d[(i + n) & 4095u];
+            for (uint k = 0u; k < 6u; ++k) {
+               s += (s >> 3) * a.d[(s + k) & 4095u];
+               if ((s & 15u) == 3u) break;
+               s ^= s << 5;
+            }
+         } else {
+            s += 77u * a.d[(s >> 4) & 4095u];
+            s ^= s >> 7; s *= 48271u; s ^= s >> 11; s *= 69621u; s ^= s >> 9;
+         }
+         if (c == 1u && (s & 0x700u) == 0x300u) {
+            s += a.d[n]; s ^= s >> 5; s *= 1103515245u; s ^= s >> 6;
+            s *= 22695477u; s ^= s >> 13; s += a.d[n + 1u] * 3u;
+            break;
+         }
+      } else if (c == 5u) {
+         s += a.d[(s >> 2) & 4095u] ^ a.d[(s >> 9) & 4095u];
+         if ((sel & 16u) != 0u) {
+            s = s * 7u + a.d[(s >> 3) & 4095u];
+            s ^= s >> 9; s *= 134775813u; s ^= s << 3; s += a.d[s & 63u];
+            continue;
+         }
+         s ^= 0x5a5au;
+      }
+      s = s * 3u + n;
+   }
+   o.d[i] = s;
+}
