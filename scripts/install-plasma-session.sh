@@ -22,6 +22,7 @@ image=/boot/g15-7.2.15/Image
 if [[ ${1:-} == --undo ]]; then
     rm -f "$gen"
     systemctl disable g15-load.service
+    rm -f /etc/systemd/system/user@.service.d/70-g15-gpu-first.conf
     for unit in plasma-login-kwin_wayland.service plasma-login.service plasma-wallpaper.service; do
         rm -f "/etc/systemd/user/$unit.d/70-g15-greeter.conf"
     done
@@ -48,6 +49,10 @@ grep -q '^install asahi /bin/false' /etc/modprobe.d/g15.conf
 install -Dm 0755 "$files/g15-load" /usr/local/sbin/g15-load
 install -Dm 0644 "$files/g15-load.service" /etc/systemd/system/g15-load.service
 restorecon /usr/local/sbin/g15-load /etc/systemd/system/g15-load.service
+# User managers wait for the GPU (login after a logout was a black screen).
+order=/etc/systemd/system/user@.service.d/70-g15-gpu-first.conf
+install -Dm 0644 "$files/g15-user-manager-order.conf" "$order"
+restorecon -R "$(dirname "$order")"
 systemctl daemon-reload
 systemctl enable g15-load.service
 
