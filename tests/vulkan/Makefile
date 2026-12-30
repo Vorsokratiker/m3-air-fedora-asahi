@@ -1,7 +1,7 @@
 # Built by build.sh inside the container; needs vulkan-headers,
 # vulkan-loader-devel, glslang, and libglvnd-devel for gltri.
 CFLAGS ?= -O2 -g -Wall
-PROGS = vkinfo vkcompute vkbuffer vkcompile vktri gltri vkwin vkcopy vkmrt vkbc vkimage vkindirect vklayers vkstores vkrobust vkvert vksamples vktime vksize vkpass vkskip vkgeom
+PROGS = vkinfo vkcompute vkbuffer vkcompile vktri gltri vkwin vkcopy vkmrt vkbc vkimage vkindirect vklayers vkstores vkrobust vkvert vksamples vktime vksize vkpass vkskip vkgeom vkmerge
 
 all: $(PROGS)
 

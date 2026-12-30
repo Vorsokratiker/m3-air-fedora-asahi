@@ -1,9 +1,11 @@
 /* What a render pass costs: N passes one after the other, each loads and
  * stores its target and clears a small square with a draw, by size of the
  * target. And N dispatches of vkCmdFillBuffer. A barrier follows each.
- * Usage: vkpass [passes [rounds]] */
+ * Usage: [GENERAL=1] vkpass [passes [rounds]] */
 #include "vkutil.h"
 #include <time.h>
+
+static int general; /* the driver merges passes with the other layouts */
 
 static double
 ms(void)
@@ -68,7 +70,9 @@ test(struct vk *v, bool depth, unsigned w, unsigned h, int passes, int rounds)
          .initialLayout =
             i ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED,
          .finalLayout = VK_IMAGE_LAYOUT_GENERAL};
-      VkAttachmentReference ref = {0, VK_IMAGE_LAYOUT_GENERAL};
+      VkAttachmentReference ref = {0, general ? VK_IMAGE_LAYOUT_GENERAL
+                                   : depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                                           : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
       VkSubpassDescription sub = {.colorAttachmentCount = !depth,
                                   .pColorAttachments = &ref,
                                   .pDepthStencilAttachment =
@@ -134,6 +138,7 @@ main(int argc, char **argv)
 {
    const int passes = argc > 1 ? atoi(argv[1]) : 20;
    const int rounds = argc > 2 ? atoi(argv[2]) : 5;
+   general = getenv("GENERAL") != NULL;
    struct vk v;
    vk_open(&v, VK_QUEUE_GRAPHICS_BIT);
 
