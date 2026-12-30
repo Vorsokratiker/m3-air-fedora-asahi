@@ -83,9 +83,11 @@ chrome)
     # ANGLE needs a robust ES 3.0 context with MAX_SAMPLES >= 4 (G15 has
     # real 2x/4x MSAA since mesa-0037).
     export ASAHI_G15_FAKE_ROBUSTNESS=1
+    # WebRtcPipeWireCamera: take the camera through PipeWire, so that Chrome
+    # gets the picture of the camera-denoise service, if that is installed.
+    features=WebRtcPipeWireCamera
     # Hardware video decoding: VA-API through libva-v4l2_request to the
     # M3's AVD decoder (H.264, HEVC, VP9, AV1), if the driver is installed.
-    vaapi=
     if [ -r "$VA_DRIVER_DIR/v4l2_request_drv_video.so" ]; then
         export LIBVA_DRIVERS_PATH=$VA_DRIVER_DIR LIBVA_DRIVER_NAME=v4l2_request
         # The AVD rejects frames of real-world AV1 (YouTube): offer no AV1
@@ -93,12 +95,12 @@ chrome)
         # send VP9 (bit-exact in hardware) block AV1 with the enhanced-h264ify
         # extension (Chrome no longer has a switch for its AV1 decoder).
         export V4L2R_DISABLE_AV1=1
-        vaapi="--enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,VaapiIgnoreDriverChecks"
+        features="$features,AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,VaapiIgnoreDriverChecks"
     fi
     # No --force-color-profile=srgb: G15 renders Chrome's half-float
     # (RGBA16F) layers since mesa-0031. Page content and canvases are drawn
     # on the GPU since mesa-0006 (stencil-only targets, plan row 5).
     exec "$CHROME" --ignore-gpu-blocklist \
-        --ozone-platform=wayland $vaapi "$@"
+        --ozone-platform=wayland --enable-features="$features" "$@"
     ;;
 esac
