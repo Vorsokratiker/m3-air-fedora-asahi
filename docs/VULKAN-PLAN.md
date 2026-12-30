@@ -91,9 +91,11 @@ compute shaders and indirect dispatch are refused until M5.
 
 ## 3. Rules for the work
 
-1. **Where to work.** Create the worktree once:
-   `git -C ~/codex/g15-build/mesa-src worktree add ../mesa-vk g15-vulkan`.
-   All Vulkan work happens in `~/codex/g15-build/mesa-vk`. Never build or
+1. **Where to work.** All Vulkan work happens in the worktree
+   `~/codex/g15-build/mesa-vk`. The branch `g15-vulkan` was merged into
+   `g15-j613` and deleted on 2026-12-30. `g15-j613` is checked out in
+   `mesa-src`, so `mesa-vk` has no branch of its own (detached); if it is
+   missing: `git -C ~/codex/g15-build/mesa-src worktree add --detach ../mesa-vk g15-j613`. Never build or
    install into `mesa-src/build` or `mesa-install`: the running desktop loads
    that Mesa.
 2. **Build** in the container (`podman start g15-compiler`; it mounts
@@ -138,12 +140,12 @@ compute shaders and indirect dispatch are refused until M5.
    it. A draw that cannot be encoded sets the device lost
    (`vk_device_set_lost` with the reason); it is never dropped and never sent
    half-built.
-7. **Commits.** One commit per step on `g15-vulkan`, subject ending in
-   `(vk-00NN)`, counted from 0001. Compiler or library fixes that also help
-   GL go on `g15-j613` as the next `(mesa-00NN)`, and `g15-vulkan` is rebased
-   onto it. Code or tables taken from Aurora: say so in the commit message and
+7. **Commits.** One commit per step in `mesa-vk`, with the next number
+   `vk-00NN` in the subject, or `mesa-00NN` for compiler or library fixes that
+   also help GL. After the tests, move `g15-j613` forward to it:
+   `git -C ~/codex/g15-build/mesa-src merge --ff-only COMMIT`. Code or tables taken from Aurora: say so in the commit message and
    add the credit to `NOTICE` in this repository (Aurora's Mesa is MIT).
-   Kernel changes are numbered commits on the kernel's `g15-j613`, built with
+   Kernel changes are numbered commits on the kernel's `g15-j613-7.2.15`, built with
    rustc 1.98.1 (see README), and need the user's OK plus a reboot.
 8. **Downloads** over a few hundred MB (the Vulkan conformance suite with its
    data, games, Steam) need the user's OK first.
@@ -432,8 +434,7 @@ then Steam itself and the games.
    `scripts/check-after-upgrade.sh`; Fedora's `asahi_icd` must not win).
    Install with copy-then-rename, never in place while the desktop runs.
 2. README section and fix table, row 11 marked done with the measured state,
-   `NOTICE` credits, push `g15-vulkan` to the fork (shallow-push steps in the
-   memory note "Fork branches"), then merge into `g15-j613`.
+   `NOTICE` credits, push `g15-j613` to the fork.
 
 ## 7. Risks, in order of weight
 
