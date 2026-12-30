@@ -57,6 +57,13 @@ echo "LD_LIBRARY_PATH=$G15_MESA/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 echo "GBM_BACKENDS_PATH=$G15_MESA/lib/gbm"
 echo "__EGL_VENDOR_LIBRARY_FILENAMES=$G15_MESA/50_g15_mesa.json"
 echo ASAHI_G15_GRAPHICS=1
+# Vulkan: our driver, if scripts/install-vulkan.sh put it there. Off again:
+#   touch ~/.config/g15-no-vulkan
+icd=$G15_MESA/share/vulkan/icd.d/asahi_icd.aarch64.json
+if [ -r "$icd" ] && [ ! -e "$HOME/.config/g15-no-vulkan" ]; then
+    echo HK_G15=1
+    echo "VK_DRIVER_FILES=$icd"
+fi
 # The G15 Mesa offers GLES 3.0 but desktop GL only at 2.1: run KWin on GLES.
 echo KWIN_COMPOSE=O2ES
 # simpledrm has no cursor plane; the hardware cursor path left trails.
@@ -69,7 +76,7 @@ echo KWIN_FORCE_SW_CURSOR=1
 tenbit=
 grep -qw 'appledrm.no_10bit_formats=1' /proc/cmdline || tenbit=1
 [ -n "$tenbit" ] || echo allow_rgb10_configs=false
-# GTK4: no Vulkan on G15 and its GL renderer draws blank windows; use cairo.
+# GTK4: its GL renderer draws blank windows, Vulkan is not tested; use cairo.
 echo GSK_RENDERER=cairo
 # Scan out only on display devices, never on the GPU's own node (it has no
 # screen). Prefer the Apple display controllers (j613 display driver); without

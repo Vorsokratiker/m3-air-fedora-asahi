@@ -9,7 +9,7 @@ acc(){ sudo -n cat /sys/kernel/debug/asahi/g15_accounting | grep -oE '(crashed|c
 printf '#!/bin/bash\ncd %q\nexec > %q 2>&1\n%s\necho "guest rc=$?"\n' "$PWD" "$W/vm.out" "${CMD:-$(printf '%q ' "$@")}" > $W/job.sh; chmod +x $W/job.sh
 A=$(acc); S=$(date '+%F %T'); L=$W/virgl/lib64; [ "$HOSTVIRGL" = system ] && L=
 env -u LD_PRELOAD LD_LIBRARY_PATH=$L timeout ${T:-60} muvm --mem=${MEM:-4096} --gpu-mode=drm \
-  -e LD_LIBRARY_PATH=$I/lib -e HK_G15=1 -e ASAHI_G15_GRAPHICS=1 -e MESA_SHADER_CACHE_DISABLE=1 \
+  -e LD_LIBRARY_PATH=$I/lib -e HK_G15=1 -e ASAHI_G15_GRAPHICS=1 -e MESA_SHADER_CACHE_DISABLE=${NOCACHE:-1} \
   -e VK_DRIVER_FILES=$I/share/vulkan/icd.d/asahi_icd.aarch64.json $EXTRA -- $W/job.sh < /dev/null > $W/host.out 2>&1
 echo "muvm rc=$?"; cat $W/vm.out | tail -${N:-40}; echo "-- host:"; grep -v "environment variable\|IPv6" $W/host.out | tail -15
 B=$(acc); echo "GPU before: $A"; echo "GPU after:  $B"; sudo -n journalctl -k --since "$S" --no-pager | grep -iE 'asahi' | grep -iE "fault|timeout|crash|error|refus|inval" | tail -8; [ "$A" = "$B" ]

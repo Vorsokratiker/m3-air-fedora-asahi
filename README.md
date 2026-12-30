@@ -66,6 +66,7 @@ fetch them. The other changes are files in this repository.
 | Kernel 0036 | Renders with more than 32 bytes per pixel (up to 128, over all samples), with smaller tiles. For the Vulkan driver; other renders are unchanged. |
 | Kernel 0037 | GPU timestamps for the Vulkan driver: the end time of a render or compute job, in nanoseconds of the clock of `DRM_IOCTL_ASAHI_GET_TIME`, written before the job's fence signals. The kernel reports it after the existing GPU parameters. OpenGL keeps its CPU times. |
 | Kernel 0038 | Long vertex shaders no longer count as hung. The firmware gives a vertex phase 10 polls without visible progress (fragment 40, compute 250); a loop over 16,384 texels in one vertex shader is slower, and the timeout ended in a firmware crash until the next boot. Now 100, the value Aurora uses; module parameter `g15_ta_progress`. The conformance case that crashed the GPU passes 9 of 9 times |
+| Kernel 0039 | Size of the GPU's buffer for vertex data (TVB), for programs with a lot of geometry: `/sys/kernel/debug/asahi/g15_tvb_blocks` (40 to 360) sets it for render queues created afterwards. The hardware used only 1.4 MB, so large passes were rendered in parts: 200,000 triangles on an 8192x8192 depth target take 8.5 ms with 160 blocks instead of 33.4 ms, a frame of DOOM (2016) 48 ms of GPU time instead of 72 ms. The default is unchanged. |
 | [patches/kernel-config-fedora-selinux.patch](patches/kernel-config-fedora-selinux.patch) | Fedora needs SELinux in the kernel. |
 | [patches/kernel-config-usb4.patch](patches/kernel-config-usb4.patch) | Builds the USB4/Thunderbolt and CIO reset drivers as modules, as Fedora's kernel does. Without them the USB-C port controllers wait forever for their `cio` supplier, so a monitor is never detected. |
 | [patches/m1n1-0001-t8122-gpu-regions.patch](patches/m1n1-0001-t8122-gpu-regions.patch) | m1n1 skipped the GPU on the M3 ("unsupported chip"). It now copies the GPU memory regions from Apple's device tree into `/chosen` (`asahi,gpu-uat-*`) for patch 0007. `build-m1n1-display.sh` includes it. |
@@ -198,10 +199,12 @@ First tested 2026-11-29, last updated 2026-12-23, on a MacBook Air M3 13",
   (mesa-0043 to mesa-0082, optional build, step 5), and llama.cpp's OpenCL
   backend runs models on the GPU with a small patch
   ([tests/opencl/llama.cpp](tests/opencl/llama.cpp/README.md)).
-- **Vulkan:** in development, in the same Mesa branch `g15-j613`, but not built
-  by the steps below, off unless `HK_G15=1` is set, and not conformant.
-  Compute, graphics, windows and much of what games need run on the GPU; state
-  and open points in
+- **Vulkan:** works, from the same Mesa branch `g15-j613`; optional build in
+  step 5, then the default for the Plasma session. It reports Vulkan 1.3 but is
+  not conformant (samples of the conformance tests pass, not a complete run).
+  Windows games run in a small VM (muvm, FEX, Wine): DOOM (2016) at a steady
+  24 fps at about 1280x768, limited by heat
+  ([tests/muvm](tests/muvm/README.md)). State and open points in
   [docs/VULKAN-PLAN.md](docs/VULKAN-PLAN.md).
 - **Local LLM:** Qwen4-35B-A3B generates about 22.9 tokens/s on the GPU in
   text mode (empty context)
@@ -359,8 +362,22 @@ podman exec g15-compiler ninja -C $HOME/g15/mesa-src/build install
 ```
 
 Each fix is one commit with its number in the subject, "(mesa-0001)" to
-"(mesa-0103)"; "vk-" numbers are the Vulkan driver, which these steps do
-not build.
+"(mesa-0103)"; "vk-" numbers are the Vulkan driver (a few of them also change
+the shared shader compiler).
+
+Optional, Vulkan: a second build of the same source, copied next to the OpenGL
+driver:
+
+```sh
+podman exec g15-compiler sh -c "cd $HOME/g15/mesa-src && meson setup build-vk \
+    -Dprefix=$HOME/g15/mesa-vk -Dlibdir=lib -Dvulkan-drivers=asahi -Dgallium-drivers= \
+    -Dplatforms=x11,wayland -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=false \
+    -Dgles1=disabled -Dgles2=disabled -Dllvm=enabled && ninja -C build-vk install"
+~/g15/m3-air-fedora-asahi/scripts/install-vulkan.sh ~/g15/mesa-vk ~/g15/mesa
+```
+
+The session of step 8 then uses it for every Vulkan program;
+`touch ~/.config/g15-no-vulkan` turns that off at the next login.
 
 Optional, OpenCL (rusticl, mesa-0043/0044): Fedora has no `libclc-devel`
 for LLVM 23, so give Mesa's build the SPIR-V libclc through a small

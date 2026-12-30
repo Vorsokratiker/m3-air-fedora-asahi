@@ -417,8 +417,12 @@ BioShock Infinite Direct3D 11 through DXVK (or its Linux OpenGL version).
 
 State 2026-12-30: route muvm chosen. ARM, x86_64 and i686 programs run in the VM
 on our driver, with windows, and a Direct3D 11 test with Wine and DXVK
-(`tests/muvm/README.md`). Next:
-Steam.
+(`tests/muvm/README.md`). DOOM (2016, GOG) is playable: 9 fps at first, now a
+steady 24 fps at about 1280x768. What helped: the size of the vertex buffer
+(kernel 0039), a submit thread (vk-0083), masked code that no lane needs is
+skipped (vk-0079), and a frame limit against overheating (vk-0087). Merging of
+render passes (vk-0086) makes a merged pass almost free, but its gain in the
+game is not proven. Next: Steam, Doom Eternal, BioShock Infinite.
 
 #### The two routes (checked 2026-12-29, decision open)
 
@@ -434,6 +438,11 @@ Recommendation: the VM. Downloads needed: about 1 GB for the root file system,
 then Steam itself and the games.
 
 ### M8. Default on, install, publish
+State 2026-12-30: the Plasma session sets `HK_G15=1` and our driver file
+(`scripts/install-vulkan.sh`, `files/g15-plasma-env-generator.in`); off with
+`~/.config/g15-no-vulkan`. The opt-in in the code stays, so programs outside the
+session do not get the driver by accident.
+
 1. Remove the `HK_G15` opt-in; install the Vulkan driver file system-wide the
    same way the GL driver is installed (extend `scripts/` and
    `scripts/check-after-upgrade.sh`; Fedora's `asahi_icd` must not win).

@@ -6,7 +6,7 @@ cat > $W/wine/run.sh <<X
 export WINEPREFIX=${PREFIX:-/tmp/prefix} WINEDEBUG=${WINEDEBUG:-fixme-all} WINESERVER=$R/bin/wineserver64 PATH=$R/bin:\$PATH
 export WINEDLLPATH=$R/lib64/wine-wow64/wine DXVK_LOG_LEVEL=${DXVK_LOG_LEVEL:-info} DXVK_LOG_PATH=none $WENV
 O="winemenubuilder.exe=d;mscoree=d;mshtml=d"
-[ -n "$MON" ] && @HOME@/codex/g15-build/muvm/mon.sh &
+[ -n "$MON" ] && $W/mon.sh &
 if [ ! -f \$WINEPREFIX/.ready ]; then
   S=\$WINEPREFIX/drive_c/windows/system32; mkdir -p \$S \$WINEPREFIX/drive_c/windows/syswow64
   cp $W/wine/root/usr/x86_64-w64-mingw32/sys-root/mingw/bin/*.dll \$S/
