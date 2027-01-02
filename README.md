@@ -170,7 +170,7 @@ fetch them. The other changes are files in this repository.
 | [patches/lsp-plugins-0001-loud-comp-latency.patch](patches/lsp-plugins-0001-loud-comp-latency.patch) | Audio ahead of the picture in Chrome on the speakers. asahi-audio's speaker filter uses LSP's loudness compensation, which after every start reported 7680 samples of latency instead of 1024: the speaker sink claimed 165 ms where the real delay is 26 ms, and Chrome, which subtracts it, showed video about 130 ms behind its audio, each time playback started after the speakers had gone idle (seeking re-synced it). With the patch the sink reports 1264 samples after every start; the sound itself is unchanged. Build and install: [step 14](#14-optional-mirrored-monitor-and-speaker-latency). |
 | [patches/libva-v4l2-request-0001-apple-avd-chrome.patch](patches/libva-v4l2-request-0001-apple-avd-chrome.patch), [scripts/build-libva-v4l2-request.sh](scripts/build-libva-v4l2-request.sh) | Fixes megi's VA-API driver for V4L2 stateless decoders so Chrome decodes video on the M3's AVD: frames Chrome imports before decoding stayed empty (green), AV1 buffers in Chrome's order were dropped, a teardown race crashed ffmpeg. Fedora's packaged version is from 2019 and doesn't work. |
 | [scripts/install-module-fixes.sh](scripts/install-module-fixes.sh) | Puts the rebuilt camera, display and USB4 modules into a G15 kernel you already installed. |
-| [scripts/check-after-upgrade.sh](scripts/check-after-upgrade.sh) | Run after `dnf upgrade`, before rebooting: checks that the G15 Mesa and the VA-API driver still find their Fedora libraries (an LLVM update removes `libLLVM.so.N`), that `boot.bin` still has the J613 m1n1, that the G15 boot entry and modules survived, and whether the patched speaker plugin or the browser entries are stale. Reads only; says what to rebuild. |
+| [scripts/check-after-upgrade.sh](scripts/check-after-upgrade.sh) | With `--before`: would the next `dnf upgrade` break something? Without: run after `dnf upgrade`, before rebooting: checks that the G15 Mesa, its copy for the login screen, the Vulkan driver and the VA-API driver still find their Fedora libraries (an LLVM update removes `libLLVM.so.N`), that `boot.bin` still has the J613 m1n1, that the G15 boot entry and modules survived, and whether the patched speaker plugin or the browser entries are stale. Reads only; says what to rebuild. |
 | [scripts/install-upgrade-hook.sh](scripts/install-upgrade-hook.sh) | Makes dnf run the check above after every transaction (dnf5 actions plugin, `libdnf5-plugin-actions`). The hook only reads and never fails a transaction. |
 | [scripts/build-m1n1-display.sh](scripts/build-m1n1-display.sh) | Builds Fedora's own m1n1 plus upstream's display patch and m1n1-0001 (GPU memory regions) in a throwaway container, with Fedora's spec and flags. |
 | [scripts/backup-boot.sh](scripts/backup-boot.sh), [docs/RECOVERY.md](docs/RECOVERY.md) | Backs up the boot loader, including a copy that macOS or Recovery can restore without Linux, and the steps to do that. |
@@ -720,7 +720,17 @@ driver. Before rebooting, run:
 ~/g15/m3-air-fedora-asahi/scripts/check-after-upgrade.sh
 ```
 
-It only reads, and says for each FAIL what to rebuild. To have dnf run it
+To find out *before* an upgrade whether it would break something:
+
+```sh
+~/g15/m3-air-fedora-asahi/scripts/check-after-upgrade.sh --before
+```
+
+It asks dnf what the upgrade would do, installs nothing, and names every
+library that our drivers need and that would be gone, and updates that touch
+the boot loader, the kernel or the speaker plugin.
+
+The check only reads, and says for each FAIL what to rebuild. To have dnf run it
 after every transaction instead (dnf5's actions plugin; dnf then ends with
 one line, or with the full report when something broke):
 
